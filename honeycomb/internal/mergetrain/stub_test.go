@@ -16,6 +16,11 @@ type stubGit struct {
 
 	baseSHA string
 	baseErr error
+	// fetchBaseAnswers is what FetchBase answers, one for each call; the last
+	// answer repeats once the list is used up. A test that leaves it out gets
+	// baseSHA every time.
+	fetchBaseAnswers []string
+	fetchBaseCalls   int
 
 	fetchRefSHA string
 	fetchRefErr error
@@ -35,6 +40,14 @@ func (s *stubGit) FetchBase(_ context.Context, _ string, _ string, _ string) (st
 	defer s.mu.Unlock()
 	if s.baseErr != nil {
 		return "", s.baseErr
+	}
+	if last := len(s.fetchBaseAnswers) - 1; last >= 0 {
+		at := s.fetchBaseCalls
+		if at > last {
+			at = last
+		}
+		s.fetchBaseCalls++
+		return s.fetchBaseAnswers[at], nil
 	}
 	if s.baseSHA == "" {
 		return "1111111111111111111111111111111111111111", nil

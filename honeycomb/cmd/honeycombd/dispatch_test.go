@@ -694,3 +694,62 @@ func TestAWaitEndsWhenTheTaskAsksTheUser(t *testing.T) {
 		t.Errorf("after the answer = %+v", got)
 	}
 }
+
+// TestAWaitGoesOnWhileTheTaskAsksTheUser pins what a wait for a task means: a
+// task that waits for the user in its own conversation has not come to rest,
+// because its agent goes on as soon as the answer comes. The wait of get_task
+// therefore lasts until the task ends or the time is up, and the answer names
+// the question.
+func TestAWaitGoesOnWhileTheTaskAsksTheUser(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	task := parent.start("ask")
+	begun := time.Now()
+	got := parent.get(task.TaskID, 1)
+	if got.Status != taskWaiting || got.Question == "" {
+		t.Errorf("task = %+v, want it waiting for the user and naming the question", got)
+	}
+	if waited := time.Since(begun); waited < 900*time.Millisecond {
+		t.Errorf("a wait of a second for a task that asks the user ended after %v, want the whole second", waited)
+	}
+}
+
+// TestATaskNamesTheScopeALaterWaveIsCheckedAgainst hands one task out with the
+// scope paths it may touch: a wave that would write the same file while that
+// task works is refused whole, so the scope of a single task is part of the
+// same check the scope of a batch is held to.
+func TestATaskNamesTheScopeALaterWaveIsCheckedAgainst(t *testing.T) {
+	d := swarmDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	raw, err := json.Marshal(map[string]any{
+		"token": parent.token, "agent": "tester", "text": "hang", "scopePaths": []string{"worker/a.go"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.daemon.handleDispatchStart(context.Background(), raw)
+	if err != nil {
+		t.Fatalf("a task with a scope of its own = %v", err)
+	}
+	task, ok := out.(dispatchTask)
+	if !ok || task.TaskID == "" {
+		t.Fatalf("the task = %+v, want the one that started", out)
+	}
+	d.until("the task works", func() bool {
+		now, err := d.daemon.taskNow(task.TaskID)
+		return err == nil && now.Status == taskRunning
+	})
+
+	_, err = swarmStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: []swarmTaskParams{
+		{Text: "say hi", ScopePaths: []string{"worker/a.go"}},
+	}})
+	if swarmCode(err) != codeRefused {
+		t.Fatalf("a wave that writes the file of a task that works = %v, want a refusal", err)
+	}
+	other := swarmMustStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: []swarmTaskParams{
+		{Text: "say hi", ScopePaths: []string{"worker/b.go"}},
+	}})
+	if len(other.Tasks) != 1 {
+		t.Errorf("the wave that touches another file started %d tasks, want one", len(other.Tasks))
+	}
+}
