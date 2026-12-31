@@ -33,6 +33,10 @@ const (
 	EvidenceHandoff = "handoff"
 	// EvidenceReview records a reviewer verdict.
 	EvidenceReview = "review"
+	// EvidenceCompletion records the structured completion report a dispatched
+	// run posted for a work item. It is server issued: the server checked the
+	// report against the work item and the verification evidence it quotes.
+	EvidenceCompletion = "completion"
 )
 
 // Ruling topics. A ruling evidence row waives exactly one gate and names that

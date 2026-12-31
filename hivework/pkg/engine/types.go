@@ -332,6 +332,22 @@ type CompleteWorkInput struct {
 	AcceptanceResults []AcceptanceResult `json:"acceptanceResults,omitempty"`
 }
 
+// ReportCompletionInput carries the structured completion report a dispatched
+// run posts for one work item.
+type ReportCompletionInput struct {
+	WorkID          string                    `json:"workId"`
+	ExpectedVersion int                       `json:"expectedVersion"`
+	Actor           string                    `json:"actor"`
+	Report          protocol.CompletionReport `json:"report"`
+}
+
+// ReportCompletionResult is what the server recorded for one completion report.
+type ReportCompletionResult struct {
+	Work     Work                      `json:"work"`
+	Evidence Evidence                  `json:"evidence"`
+	Report   protocol.CompletionReport `json:"report"`
+}
+
 // KnowledgeSearchInput describes a hybrid memory search. Text feeds the BM25
 // channel and QueryVector feeds the cosine channel; either may be omitted.
 type KnowledgeSearchInput struct {

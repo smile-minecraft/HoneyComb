@@ -256,6 +256,10 @@ func (c *cli) run(args []string) int {
 		return c.cmdDispatch(args[1:])
 	case "resource":
 		return c.runResourceCommand(args[1:])
+	case "storage":
+		return c.runStorageCommand(args[1:])
+	case "checkpoint":
+		return c.runCheckpointCommand(args[1:])
 	case "pr":
 		return c.cmdPR(args[1:])
 	case "session":
