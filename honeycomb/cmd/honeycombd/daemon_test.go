@@ -28,6 +28,36 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
+// startTimeout bounds one daemon start. Opening the data directory runs the
+// sqlite migration and the knowledge snapshot setup, which a busy Windows
+// runner can stretch past testTimeout; ordinary waits keep their shorter bound.
+const startTimeout = 30 * time.Second
+
+// startContext builds the bounded context of one daemon start. It stays
+// bounded, so a daemon that never starts fails the test instead of hanging it.
+func startContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// remoteTimeout bounds the calls a test makes over the paired-device listener.
+// A paired device reads the list of sessions through the authenticated
+// listener, which a busy machine answers slower than one call of the local
+// socket, and a test that pairs and reads has several of those in a row.
+const remoteTimeout = 30 * time.Second
+
+// remoteContext builds the bounded context of a test that reads through the
+// paired-device listener. It stays bounded, so a listener that never answers
+// fails the test instead of hanging it.
+func remoteContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // testTime is the fixed clock the suite runs on.
 var testTime = time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
 
@@ -74,7 +104,7 @@ func startTestDaemon(t *testing.T, mutate func(*Config)) *testDaemon {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(testContext(t)); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	t.Cleanup(func() {
@@ -98,7 +128,6 @@ func startTestDaemon(t *testing.T, mutate func(*Config)) *testDaemon {
 // isolation leftovers of an earlier boot are swept while every other entry of the
 // temp root stays.
 func TestDaemonKeepsWorktreesAndACPTempInsideTheDataDir(t *testing.T) {
-	ctx := testContext(t)
 	dir := t.TempDir()
 	tmpDir := filepath.Join(dir, tmpDirName)
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
@@ -128,7 +157,7 @@ func TestDaemonKeepsWorktreesAndACPTempInsideTheDataDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(ctx); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	t.Cleanup(func() { _ = daemon.Close(context.Background()) })
@@ -201,7 +230,6 @@ func writeTestNotifications(t *testing.T, dir string, unread ...client.Notificat
 // TestDaemonServesTheDesktopControlPlaneOverAUnixSocket pins the four methods
 // the desktop shell calls first, against a real daemon on a real unix socket.
 func TestDaemonServesTheDesktopControlPlaneOverAUnixSocket(t *testing.T) {
-	ctx := testContext(t)
 	dir := t.TempDir()
 	writeTestNotifications(t, dir,
 		client.NotificationPush{Title: "One", Domain: "work"}, client.NotificationPush{Title: "Two", Domain: "work"},
@@ -214,10 +242,11 @@ func TestDaemonServesTheDesktopControlPlaneOverAUnixSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(ctx); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	t.Cleanup(func() { _ = daemon.Close(context.Background()) })
+	ctx := testContext(t)
 
 	info, err := os.Stat(daemon.SocketPath())
 	if err != nil {
@@ -293,7 +322,6 @@ func TestDaemonServesTheDesktopControlPlaneOverAUnixSocket(t *testing.T) {
 // TestMarkReadPersistsAcrossRestart proves an acknowledgement survives a
 // daemon restart, which is what makes the desktop badge stable.
 func TestMarkReadPersistsAcrossRestart(t *testing.T) {
-	ctx := testContext(t)
 	dir := t.TempDir()
 	writeTestNotifications(t, dir, client.NotificationPush{Title: "One"}, client.NotificationPush{Title: "Two"})
 
@@ -302,9 +330,10 @@ func TestMarkReadPersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := first.Start(ctx); err != nil {
+	if err := first.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
+	ctx := testContext(t)
 	local, err := client.NewLocalClient(client.LocalConfig{SocketPath: first.SocketPath()})
 	if err != nil {
 		t.Fatalf("NewLocalClient() error = %v", err)
@@ -321,7 +350,7 @@ func TestMarkReadPersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() after restart error = %v", err)
 	}
-	if err := second.Start(ctx); err != nil {
+	if err := second.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() after restart error = %v", err)
 	}
 	defer func() { _ = second.Close(context.Background()) }()
@@ -336,8 +365,8 @@ func TestMarkReadPersistsAcrossRestart(t *testing.T) {
 // runtime event reaches a client through the gateway event log, and a client
 // that already saw sequence one resumes after it.
 func TestRuntimeEventsReachClientsAndResumeFromLastSeq(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 	rt := started.daemon.Runtime()
 	if rt == nil {
 		t.Fatal("Runtime() = nil, want the opened runtime")
@@ -425,10 +454,10 @@ func waitForEvents(t *testing.T, ctx context.Context, local *client.LocalClient,
 // security boundary: the TCP listener refuses an unauthenticated caller, a
 // paired device reads the daemon, and it may not mint pairing codes.
 func TestAuthenticatedListenerNeedsADeviceTokenAndServesTheReadOnlySubset(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, func(cfg *Config) {
 		cfg.Address = "127.0.0.1:0"
 	})
+	ctx := testContext(t)
 	address := started.daemon.Address()
 	if address == "" {
 		t.Fatal("Address() is empty, want the loopback listener")
@@ -502,7 +531,7 @@ func TestAddressWildcardIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	err = daemon.Start(testContext(t))
+	err = daemon.Start(startContext(t))
 	if err == nil {
 		_ = daemon.Close(context.Background())
 		t.Fatal("Start() with a wildcard address succeeded, want a refusal")
@@ -515,8 +544,8 @@ func TestAddressWildcardIsRefused(t *testing.T) {
 // TestStartTwiceReportsAlreadyRunning pins the guard against starting one
 // daemon twice.
 func TestStartTwiceReportsAlreadyRunning(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 	if err := started.daemon.Start(ctx); !errors.Is(err, ErrAlreadyRunning) {
 		t.Fatalf("second Start() error = %v, want %v", err, ErrAlreadyRunning)
 	}
@@ -525,7 +554,6 @@ func TestStartTwiceReportsAlreadyRunning(t *testing.T) {
 // TestCloseStopsEverythingAndIsIdempotent proves a closed daemon removes its
 // socket, refuses a late Start and closes twice cleanly.
 func TestCloseStopsEverythingAndIsIdempotent(t *testing.T) {
-	ctx := testContext(t)
 	daemon, err := New(Config{
 		DataDir:    t.TempDir(),
 		SocketPath: filepath.Join(shortSocketDir(t), testSocketName),
@@ -533,9 +561,10 @@ func TestCloseStopsEverythingAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(ctx); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
+	ctx := testContext(t)
 	socket := daemon.SocketPath()
 	if err := daemon.Close(ctx); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -552,7 +581,6 @@ func TestCloseStopsEverythingAndIsIdempotent(t *testing.T) {
 }
 
 func TestDaemonCloseDoesNotRemoveAnotherDaemonsSocket(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
 	liveSocket := started.daemon.SocketPath()
 
@@ -564,15 +592,15 @@ func TestDaemonCloseDoesNotRemoveAnotherDaemonsSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(rejected) error = %v", err)
 	}
-	if err := rejected.Start(ctx); err == nil {
-		_ = rejected.Close(ctx)
+	if err := rejected.Start(startContext(t)); err == nil {
+		_ = rejected.Close(testContext(t))
 		t.Fatal("Start(rejected) succeeded, want wildcard address refusal")
 	}
 
 	if _, err := os.Lstat(liveSocket); err != nil {
 		t.Fatalf("live socket %q vanished after rejected daemon closed: %v", liveSocket, err)
 	}
-	health, err := started.client.Health(ctx)
+	health, err := started.client.Health(testContext(t))
 	if err != nil || !health.Healthy() {
 		t.Fatalf("live daemon Health() = (%+v, %v), want healthy", health, err)
 	}
@@ -603,7 +631,6 @@ func leaveStaleSocket(t *testing.T, path string) {
 // socket another daemon serves is refused, and that the refusal leaves the
 // serving daemon and its socket untouched.
 func TestSecondDaemonOnTheSameSocketIsRefused(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
 	liveSocket := started.daemon.SocketPath()
 
@@ -611,18 +638,18 @@ func TestSecondDaemonOnTheSameSocketIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() of the second daemon error = %v", err)
 	}
-	if err := second.Start(ctx); !errors.Is(err, gateway.ErrAddressInUse) {
+	if err := second.Start(startContext(t)); !errors.Is(err, gateway.ErrAddressInUse) {
 		_ = second.Close(context.Background())
 		t.Fatalf("Start() of a second daemon on %q error = %v, want gateway.ErrAddressInUse", liveSocket, err)
 	}
-	if err := second.Close(ctx); err != nil {
+	if err := second.Close(testContext(t)); err != nil {
 		t.Fatalf("Close() of the refused daemon error = %v", err)
 	}
 
 	if _, err := os.Lstat(liveSocket); err != nil {
 		t.Fatalf("live socket %q vanished after the refused second daemon: %v", liveSocket, err)
 	}
-	health, err := started.client.Health(ctx)
+	health, err := started.client.Health(testContext(t))
 	if err != nil || !health.Healthy() {
 		t.Fatalf("the first daemon Health() = (%+v, %v) after the refused second daemon, want healthy", health, err)
 	}
@@ -683,7 +710,7 @@ func TestStartSurvivesALeftoverSocketAndLockFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() over the leftovers error = %v", err)
 	}
-	if err := daemon.Start(testContext(t)); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		_ = daemon.Close(context.Background())
 		t.Fatalf("Start() over the leftovers error = %v", err)
 	}
@@ -703,7 +730,6 @@ func TestStartSurvivesALeftoverSocketAndLockFile(t *testing.T) {
 // TestCloseRemovesTheSocketAndTheDataDirectoryReopens proves a clean shutdown
 // leaves no socket file and frees the data directory for the next daemon.
 func TestCloseRemovesTheSocketAndTheDataDirectoryReopens(t *testing.T) {
-	ctx := testContext(t)
 	dir := t.TempDir()
 	socket := filepath.Join(shortSocketDir(t), testSocketName)
 
@@ -711,10 +737,10 @@ func TestCloseRemovesTheSocketAndTheDataDirectoryReopens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := first.Start(ctx); err != nil {
+	if err := first.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
-	if err := first.Close(ctx); err != nil {
+	if err := first.Close(testContext(t)); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
 	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
@@ -725,7 +751,7 @@ func TestCloseRemovesTheSocketAndTheDataDirectoryReopens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() after the shutdown error = %v", err)
 	}
-	if err := second.Start(ctx); err != nil {
+	if err := second.Start(startContext(t)); err != nil {
 		_ = second.Close(context.Background())
 		t.Fatalf("Start() after the shutdown error = %v", err)
 	}
@@ -736,7 +762,7 @@ func TestCloseRemovesTheSocketAndTheDataDirectoryReopens(t *testing.T) {
 		t.Fatalf("NewLocalClient() error = %v", err)
 	}
 	defer func() { _ = local.Close() }()
-	health, err := local.Health(ctx)
+	health, err := local.Health(testContext(t))
 	if err != nil || !health.Healthy() {
 		t.Fatalf("Health() after the restart = (%+v, %v), want healthy", health, err)
 	}
@@ -746,8 +772,8 @@ func TestCloseRemovesTheSocketAndTheDataDirectoryReopens(t *testing.T) {
 // only the socket file the daemon created: a path another daemon took over
 // survives.
 func TestDaemonCloseKeepsASocketAnotherDaemonTookOver(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 	socket := started.daemon.SocketPath()
 
 	if err := os.Remove(socket); err != nil {

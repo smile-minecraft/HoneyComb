@@ -18,14 +18,8 @@ func TestPullRequestBackAfterPushFailureReloadsChangedFiles(t *testing.T) {
 	env.onErr("git push origin ", "fatal: network down")
 	model, tt := prPanel(t, env)
 	click(t, tt, "Create pull request")
-	if err := tt.Focus("Pull request title"); err != nil {
-		t.Fatalf("Focus(Pull request title): %v", err)
-	}
-	tt.Type("Add the panel")
-	if err := tt.Focus("Commit message"); err != nil {
-		t.Fatalf("Focus(Commit message): %v", err)
-	}
-	tt.Type("Add the panel")
+	typeIntoField(t, tt, "Pull request title", "Add the panel", func() string { return model.prState().title.Peek() })
+	typeIntoField(t, tt, "Commit message", "Add the panel", func() string { return model.prState().message.Peek() })
 	click(t, tt, "Create pull request")
 	prWaitTexts(t, tt, "The pull request could not be opened", "Stopped at: Pushing the branch")
 	env.mu.Lock()
@@ -39,6 +33,11 @@ func TestPullRequestBackAfterPushFailureReloadsChangedFiles(t *testing.T) {
 	prWaitTexts(t, tt, "Pull requests list", "Create pull request")
 	click(t, tt, "Create pull request")
 	prWaitTexts(t, tt, "Commit message")
+	// The form reads the changed files again as it comes back, and the answer
+	// lands a moment after the form shows: the list is waited for.
+	waitUntil(t, tt, 3*time.Second, func() bool {
+		return len(model.ChangedFiles()) == 0
+	}, "the changed files are read again as empty")
 	if got := len(model.ChangedFiles()); got != 0 {
 		t.Fatalf("changed files after coming back = %d, want the list read again as empty", got)
 	}

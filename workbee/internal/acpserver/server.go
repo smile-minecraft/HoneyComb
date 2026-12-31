@@ -622,7 +622,7 @@ func (s *Server) handleSessionSteer(params json.RawMessage) (any, *rpcError) {
 		Text:          instruction,
 		Status:        "running",
 	})
-	return steerResult{SessionID: sessionID, RunID: runID, Steered: true}, nil
+	return steerResult{SessionID: sessionID, Accepted: true, RunID: runID, Steered: true}, nil
 }
 
 // buildRunSpec builds the bee run of one prompt. The tracking attribution of the
@@ -827,8 +827,13 @@ type steerParams struct {
 // steerResult reports the steering instruction the active run accepted.
 type steerResult struct {
 	SessionID string `json:"sessionId"`
-	RunID     string `json:"runId,omitempty"`
-	Steered   bool   `json:"steered"`
+	// Accepted is the ACP session/steer answer a host reads to know the
+	// instruction reached the running turn.
+	Accepted bool   `json:"accepted"`
+	RunID    string `json:"runId,omitempty"`
+	// Steered is the flag earlier WorkBee versions answered with; it stays so
+	// a client written against them keeps reading the same answer.
+	Steered bool `json:"steered"`
 }
 
 type agentInfo struct {

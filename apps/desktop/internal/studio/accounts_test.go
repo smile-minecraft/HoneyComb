@@ -526,23 +526,59 @@ func openAccountsSettings(t *testing.T, tt *ui.Tester) {
 	press(t, tt, "Settings section Accounts")
 }
 
+// accountPressTimeout bounds the presses and the typing of one element of the
+// accounts section: the page is scrolled to it again for as long as an answer
+// of the daemon keeps moving it.
+const accountPressTimeout = 3 * time.Second
+
 // pressAccount scrolls the settings page to an element of the accounts
 // section and clicks it.
+//
+// The page can move between the scroll and the press: an answer of the daemon
+// lands, the section grows, and the element is out of the window or under
+// something else by the time the press is made. The page is scrolled to it
+// again and the press made again; an element that never takes the press still
+// fails the test.
 func pressAccount(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
-	reveal(t, tt, "Settings body", name)
-	press(t, tt, name)
+	deadline := time.Now().Add(accountPressTimeout)
+	for {
+		reveal(t, tt, "Settings body", name)
+		tt.Frame()
+		err := tt.Click(name)
+		if err == nil {
+			tt.Frame()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("press %q: %v (texts %q)", name, err, tt.Texts())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // typeAccount scrolls to a field of the accounts section and types into it.
+//
+// A field the section rebuilt while it was being revealed is focused again, so
+// the words land in the field the test is about, and a field that never takes
+// the focus fails the test.
 func typeAccount(t *testing.T, tt *ui.Tester, field, text string) {
 	t.Helper()
-	reveal(t, tt, "Settings body", field)
-	if err := tt.Focus(field); err != nil {
-		t.Fatalf("focus %q: %v (texts %q)", field, err, tt.Texts())
+	deadline := time.Now().Add(accountPressTimeout)
+	for {
+		reveal(t, tt, "Settings body", field)
+		tt.Frame()
+		err := tt.Focus(field)
+		if err == nil {
+			tt.Type(text)
+			tt.Frame()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("focus %q: %v (texts %q)", field, err, tt.Texts())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	tt.Type(text)
-	tt.Frame()
 }
 
 // TestAccountsSectionListsEveryAgentAndItsAccounts checks the settings page

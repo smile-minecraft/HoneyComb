@@ -18,6 +18,10 @@ const MethodSessionSteer = "session/steer"
 type SteerResult struct {
 	// Accepted reports whether the running turn took the steering message.
 	Accepted bool `json:"accepted"`
+	// Steered is the alias earlier WorkBee ACP servers answer with instead of
+	// Accepted. Steer folds it into Accepted, so a steer that reached the
+	// running turn is never read as a refused one.
+	Steered bool `json:"steered,omitempty"`
 	// SessionID echoes the steered session, defaulting to the requested id.
 	SessionID string `json:"sessionId,omitempty"`
 	// TurnID names the turn that took the message when the agent reports one.
@@ -71,6 +75,9 @@ func (c *Client) Steer(ctx context.Context, sessionID string, text string) (Stee
 			return SteerResult{}, fmt.Errorf("%w: provider %q does not support %s: %w", ErrUnsupported, c.caps.ID, MethodSessionSteer, err)
 		}
 		return SteerResult{}, err
+	}
+	if result.Steered {
+		result.Accepted = true
 	}
 	if strings.TrimSpace(result.SessionID) == "" {
 		result.SessionID = trimmedSession

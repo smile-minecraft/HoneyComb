@@ -38,7 +38,7 @@ func newGatewayHarness(t *testing.T, dir string) *gatewayHarness {
 		t.Fatalf("New() error = %v", err)
 	}
 	declareTestAgent(t, daemon)
-	if err := daemon.Start(testContext(t)); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	local, err := client.NewLocalClient(client.LocalConfig{SocketPath: daemon.SocketPath()})

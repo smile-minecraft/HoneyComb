@@ -175,7 +175,7 @@ func restartAgentDaemonAs(t *testing.T, old *agentDaemon, defaultAgent string) *
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(testContext(t)); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	t.Cleanup(func() {

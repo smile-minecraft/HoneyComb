@@ -953,11 +953,23 @@ func TestSendAttachmentOnlyMessageStartsASessionNamedAfterItsFile(t *testing.T) 
 		return false
 	}, "a message of one file starts a session named after it")
 
+	// The session is listed as soon as it is made, and the message of the send
+	// that made it is stored a moment after: the transcript is read again until
+	// the message is there, the way the window reads it, and the deadline keeps
+	// a message that never arrives a failure.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	messages, err := link.Messages(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("Messages(%s): %v", sessionID, err)
+	var messages []daemonlink.SessionMessage
+	for {
+		read, err := link.Messages(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("Messages(%s): %v", sessionID, err)
+		}
+		messages = read
+		if len(messages) == 1 || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if len(messages) != 1 {
 		t.Fatalf("the new session holds %d messages, want 1", len(messages))

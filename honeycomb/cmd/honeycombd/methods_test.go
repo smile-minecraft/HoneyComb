@@ -21,8 +21,8 @@ func rpcCode(err error) int {
 // pairing.revoke over the trusted socket. The device credential never appears in
 // a list answer.
 func TestPairingLifecycle(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 
 	raw, err := started.client.Call(ctx, client.MethodPairingCreate, map[string]string{"name": "laptop"})
 	if err != nil {
@@ -109,8 +109,8 @@ func TestPairingLifecycle(t *testing.T) {
 // TestThemeMethods pins theme.get and theme.set, including the refusal of an
 // unknown theme and the persistence of the accepted one.
 func TestThemeMethods(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 
 	raw, err := started.client.Call(ctx, client.MethodThemeGet, nil)
 	if err != nil {
@@ -148,8 +148,8 @@ func TestThemeMethods(t *testing.T) {
 
 // TestPluginMethods pins plugin.list and the refusal of an unknown plugin id.
 func TestPluginMethods(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 
 	raw, err := started.client.Call(ctx, client.MethodPluginList, nil)
 	if err != nil {
@@ -178,8 +178,8 @@ func TestPluginMethods(t *testing.T) {
 
 // TestMarkReadRefusesAnUnderflow pins the refusal instead of a silent clamp.
 func TestMarkReadRefusesAnUnderflow(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 
 	err := started.client.MarkRead(ctx, client.ReadAck{Count: 5})
 	if err == nil {
@@ -197,8 +197,8 @@ func TestMarkReadRefusesAnUnderflow(t *testing.T) {
 // TestMethodsRejectMalformedParams pins the invalid-params answer of a request
 // whose payload does not match the method.
 func TestMethodsRejectMalformedParams(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
 
 	for _, method := range []string{
 		client.MethodWorkList,

@@ -375,18 +375,27 @@ func TestProcessRuntimeStopsAfterRestartBudget(t *testing.T) {
 func TestProcessRuntimeReportsStartFailure(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "starts.log")
 	fixture := writeProcessPlugin(t, "com.example.proc", processBehavior{Mode: "crash-on-start", CounterFile: counter})
+	// A busy Windows runner can spend seconds creating the freshly written mock
+	// executable before it runs at all, so the handshake deadline sits far above
+	// that startup noise and the failure has to come from the exit itself.
+	limits := fastProcessLimits(ProcessTransportStdio)
+	limits.HandshakeTimeout = 30 * time.Second
 	runtime, err := newProcessRuntime("com.example.proc", fixture.Dir, fixture.Entry, fixture.Manifest,
-		fastProcessLimits(ProcessTransportStdio), nil)
+		limits, nil)
 	if err != nil {
 		t.Fatalf("newProcessRuntime() error = %v", err)
 	}
 	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
 	started := time.Now()
-	if err := runtime.Start(context.Background()); err == nil {
+	err = runtime.Start(context.Background())
+	if err == nil {
 		t.Fatal("Start() = nil error, want the startup failure")
 	}
-	if elapsed := time.Since(started); elapsed >= 1500*time.Millisecond {
-		t.Fatalf("Start() took %s to report immediate exit, want prompt failure before handshake timeout", elapsed)
+	if errors.Is(err, ErrRuntimeTimeout) {
+		t.Fatalf("Start() error = %v, want the plugin exit reported, not the handshake deadline", err)
+	}
+	if elapsed := time.Since(started); elapsed >= limits.HandshakeTimeout/2 {
+		t.Fatalf("Start() took %s to report immediate exit, want prompt failure before the %s handshake timeout", elapsed, limits.HandshakeTimeout)
 	}
 	if _, err := runtime.Invoke(context.Background(), Invocation{Kind: InvocationCommand, Name: "proc.echo"}); !errors.Is(err, ErrRuntimeUnavailable) {
 		t.Fatalf("Invoke() error = %v, want ErrRuntimeUnavailable", err)
@@ -408,11 +417,21 @@ func TestProcessRuntimeUDSStartFailureReapsChild(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
 	started := time.Now()
-	if err := runtime.Start(context.Background()); err == nil {
+	err = runtime.Start(context.Background())
+	if err == nil {
 		t.Fatal("Start() = nil error, want UDS startup failure")
 	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("UDS Start() took %s, want prompt cleanup after handshake timeout", elapsed)
+	if !errors.Is(err, ErrRuntimeTimeout) {
+		t.Fatalf("Start() error = %v, want the handshake deadline", err)
+	}
+	if !strings.Contains(err.Error(), "did not connect within 150ms") {
+		t.Fatalf("Start() error = %v, want it to name the 150ms handshake deadline", err)
+	}
+	// The budget allows for the slow process creation of a busy Windows runner;
+	// the 150ms deadline firing, not the 5s default, is what the error above
+	// pins, and a cleanup that hangs still fails here.
+	if elapsed := time.Since(started); elapsed >= 15*time.Second {
+		t.Fatalf("UDS Start() took %s, want prompt cleanup after the handshake timeout", elapsed)
 	}
 }
 

@@ -865,10 +865,10 @@ func TestCapabilityMCPTestProbesThroughThePool(t *testing.T) {
 // TestCapabilitySurfaceSplitsReadsFromWrites pins the boundary a paired device
 // meets: it reads what this computer governs and may not change one thing.
 func TestCapabilitySurfaceSplitsReadsFromWrites(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, func(cfg *Config) {
 		cfg.Address = "127.0.0.1:0"
 	})
+	ctx := testContext(t)
 	cleanupCanonicalSkills(t, started.dir)
 	address := started.daemon.Address()
 	if address == "" {

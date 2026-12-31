@@ -354,6 +354,12 @@ func TestBotLiveResetRestartsTheSessionAndKeepsTheWorkspace(t *testing.T) {
 	if got := model.status.Peek(); !strings.Contains(got, "The files in the bot workspace are kept.") {
 		t.Fatalf("status = %q, want the note that the files of the bot workspace stay", got)
 	}
+	// The transcript of the session is read again after the reset, and the
+	// conversation says what the reset kept only once it has landed: until then
+	// the stage shows the transcript on its way.
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return !model.transcriptLoading()
+	}, "the transcript of the reset conversation has landed")
 	if !tt.HasText(model.emptyConversationText()) {
 		t.Fatalf("the reset conversation says nothing about what the reset kept: %q", tt.Texts())
 	}

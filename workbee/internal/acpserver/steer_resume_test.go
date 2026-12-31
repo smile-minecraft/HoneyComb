@@ -364,6 +364,9 @@ func TestSessionSteerRedirectsTheRunningPromptWithoutStoppingIt(t *testing.T) {
 	if steered["steered"] != true {
 		t.Fatalf("session/steer result = %v, want the instruction accepted", steered)
 	}
+	if steered["accepted"] != true {
+		t.Fatalf("session/steer result = %v, want the accepted flag the host reads", steered)
+	}
 	if steered["runId"] != active.RunID {
 		t.Fatalf("session/steer runId = %v, want the active run %q", steered["runId"], active.RunID)
 	}

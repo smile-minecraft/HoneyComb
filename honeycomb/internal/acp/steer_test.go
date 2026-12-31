@@ -25,6 +25,9 @@ type steerAgent struct {
 	// steerUnknownMethod makes session/steer answer JSON-RPC method not found,
 	// which is how an agent refuses a method it does not implement.
 	steerUnknownMethod bool
+	// steerSteeredFlag makes session/steer answer the WorkBee shape
+	// {"steered": true} instead of {"accepted": true}.
+	steerSteeredFlag bool
 
 	writeMu sync.Mutex
 	enc     *json.Encoder
@@ -97,6 +100,13 @@ func (a *steerAgent) serve(in io.Reader, out io.Writer) error {
 				"accepted":  true,
 				"sessionId": params.SessionID,
 				"turnId":    steerTestTurnID,
+			}
+			if a.steerSteeredFlag {
+				result = map[string]any{
+					"steered":   true,
+					"sessionId": params.SessionID,
+					"runId":     steerTestTurnID,
+				}
 			}
 			if err := a.respond(message.ID, result); err != nil {
 				return err
@@ -339,6 +349,27 @@ func TestSteerUnknownMethodIsUnsupported(t *testing.T) {
 	}
 	if steers := agent.steeredParams(); len(steers) != 1 {
 		t.Fatalf("agent received %d session/steer requests, want 1", len(steers))
+	}
+}
+
+// TestSteerReadsTheWorkBeeSteeredFlag checks the answer of a WorkBee ACP
+// server: it reports the accepted steer with a steered flag instead of
+// accepted, and the host must read that as the running turn taking the
+// message, not as a refused steer that falls back to interrupting the turn.
+func TestSteerReadsTheWorkBeeSteeredFlag(t *testing.T) {
+	agent := newSteerAgent()
+	agent.steerSteeredFlag = true
+	client, ctx, sessionID := steerTestClient(t, steerCapabilities("workbee", true), agent)
+
+	result, err := client.Steer(ctx, sessionID, "focus on the lilies")
+	if err != nil {
+		t.Fatalf("Steer() error: %v", err)
+	}
+	if !result.Accepted {
+		t.Error("SteerResult.Accepted = false, want true for a steered answer")
+	}
+	if result.SessionID != sessionID {
+		t.Errorf("SteerResult.SessionID = %q, want %q", result.SessionID, sessionID)
 	}
 }
 
