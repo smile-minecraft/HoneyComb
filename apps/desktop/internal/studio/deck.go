@@ -293,6 +293,17 @@ func (m *Model) deckContentKey() deckKey {
 	return key
 }
 
+// deckTabChromeWidth is what a tab spends on its padding, the icon and the gap
+// between the icon and the title; deckTabCloseWidth is what the close control
+// of the tab takes beside that; deckTabTitleMinWidth is the narrowest a title is
+// allowed to get: room for a couple of letters and the ellipsis that says the
+// rest is cut.
+const (
+	deckTabChromeWidth   = 16 + 14 + 5
+	deckTabCloseWidth    = 5 + 14
+	deckTabTitleMinWidth = 20
+)
+
 // deckTab draws one tab of the strip.
 //
 // A tab gives way to the strip instead of pushing the tabs beside it out of the
@@ -301,7 +312,7 @@ func (m *Model) deckContentKey() deckKey {
 // long their titles are and however wide the typeface draws them.
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
-	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Tooltip(m.t(tab.Title)).Style(
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(func() string { return m.t(tab.Title) }).Tooltip(m.tDyn(tab.Title)).Style(
 		s.Height(32), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Radius(cornerControl), s.Overflow(s.Clip),
 		// A tab shrinks down to its icon and the padding around it, and no
@@ -329,6 +340,10 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 			m.jellyChipShadow(),
 		)
 	} else {
+		// A tab the deck is not on shares what the strip holds evenly with the
+		// tabs beside it, so a long title never takes the room a short one
+		// needs to stay readable.
+		el.Style(s.Grow(1), s.Basis(0))
 		m.hoverFill(el, cornerControl)
 	}
 	el.Children(func() {
@@ -350,8 +365,11 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		if m.deckTabHintDot(tab, active) {
 			m.deckHintDot()
 		}
-		if !tab.Pinned {
-			closeTab := asButton(ui.Row()).Label("Close "+tab.Title).Tooltip(func() string { return m.tf("Close %s", tab.Title) }).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() { m.closeDeckTab(tab) })
+		// The close control belongs to the tab on screen: a tab the strip
+		// shrinks to keep the rest of the deck visible gives its width to its
+		// title first, so a crowded strip still says which tab is which.
+		if !tab.Pinned && active {
+			closeTab := asButton(ui.Row()).Label(func() string { return m.tf("Close %s", m.t(tab.Title)) }).Tooltip(func() string { return m.tf("Close %s", m.t(tab.Title)) }).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() { m.closeDeckTab(tab) })
 			closeTab.ContextMenu(func(menu *ui.Menu) {
 				menu.Item(m.t("Close tab")).OnClick(func() { m.closeDeckTab(tab) })
 			})

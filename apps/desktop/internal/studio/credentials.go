@@ -79,7 +79,7 @@ func (m *Model) reentryForm(plan daemonlink.SubscriptionPlan) {
 func (m *Model) reenterCredential(plan daemonlink.SubscriptionPlan) {
 	value := strings.TrimSpace(m.registry.reentry.Peek())
 	if value == "" {
-		m.registry.notice.Set("Enter the key of " + planTitle(plan) + " first.")
+		m.registry.notice.Set(m.tf("Enter the key of %s first.", planTitle(plan)))
 		return
 	}
 	if !m.updatePlan(plan, func(updated *daemonlink.SubscriptionPlan) {
@@ -93,5 +93,5 @@ func (m *Model) reenterCredential(plan daemonlink.SubscriptionPlan) {
 	}
 	m.registry.reentry.Set("")
 	m.registry.reentryPlan.Set("")
-	m.registry.notice.Set("Saved the key of " + planTitle(plan) + ".")
+	m.registry.notice.Set(m.tf("Saved the key of %s.", planTitle(plan)))
 }

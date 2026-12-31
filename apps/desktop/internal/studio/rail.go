@@ -62,6 +62,16 @@ const (
 	railJellyRadius = 9
 )
 
+// railSlotLabel names one rail slot for assistive technology and for the
+// tooltip beside it, in the language the window runs in. A project keeps the
+// name the person gave it.
+func (m *Model) railSlotLabel(kind rail.Kind, label string) func() string {
+	if kind == rail.KindProject {
+		return func() string { return label }
+	}
+	return m.tDyn(label)
+}
+
 // railSlot draws one rail slot as a plump Jelly squircle tile with springy
 // hover and press motion.
 func (m *Model) railSlot(slot rail.Slot) {
@@ -90,7 +100,8 @@ func (m *Model) railSlot(slot rail.Slot) {
 			p.Fill(ui.Rect{X: r.X - 4, Y: r.Y + (r.H-height)/2, W: 8, H: height}, col, 4)
 		}
 	}).Children(func() {
-		button := asButton(ui.Box()).Current(current(active)).Label(slot.Label).Tooltip(slot.Label).TooltipPlacement(ui.Placement{Side: ui.SideRight, Offset: 10}).Style(
+		name := m.railSlotLabel(kind, slot.Label)
+		button := asButton(ui.Box()).Current(current(active)).Label(name).Tooltip(name).TooltipPlacement(ui.Placement{Side: ui.SideRight, Offset: 10}).Style(
 			s.Width(rail.ButtonSize), s.Height(rail.ButtonSize), s.NoShrink(true),
 			s.Radius(railJellyRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 			s.Background(func() s.Color {

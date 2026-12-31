@@ -95,7 +95,7 @@ func (m *Model) declareLost(ctx context.Context) {
 			lost.restarts = append(recent, now)
 			m.reviveDaemon(ctx, lost.pauses[len(recent)])
 		} else {
-			m.live.reason = m.tf("It keeps stopping, so it was not started again. Its log is honeycombd.log in %s.", m.daemon.DataDir)
+			m.live.reason = m.tf("It keeps stopping, so it was not started again. Its log is honeycombd.log in %s.", m.DataDir())
 		}
 	}
 	lost.shown.Set(true)

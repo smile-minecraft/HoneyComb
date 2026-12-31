@@ -45,7 +45,7 @@ func never() bool { return false }
 func (m *Model) bellButton() {
 	ui.Dynamic(func() {
 		shell := m.read()
-		button := m.iconButton("bell", "Notifications", func() bool { return m.read().Notifications().IsOpen() }, func() {
+		button := m.iconButton("bell", m.t("Notifications"), func() bool { return m.read().Notifications().IsOpen() }, func() {
 			m.clickRail(rail.KindNotificationBell, "")
 		})
 		button.Style(s.Height(iconButtonSize))
@@ -81,7 +81,7 @@ func (m *Model) searchButton() {
 	if m.shell.Platform() == app.PlatformMacOS {
 		shortcut = "Cmd K"
 	}
-	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Tooltip(m.tDyn("Search or jump to")).Style(
+	button := asButton(ui.Row()).Label(func() string { return m.tf("Command palette  %s", shortcut) }).Tooltip(m.tDyn("Search or jump to")).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(34), s.Margin(0, 8), s.Padding(0, 11), s.Radius(cornerPill),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
