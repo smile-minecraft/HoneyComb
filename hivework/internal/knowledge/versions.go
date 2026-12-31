@@ -152,6 +152,13 @@ func (s *Service) Revert(ctx context.Context, knowledgeID string, version int64,
 			return err
 		}
 
+		// The content being reverted to is validated before the write, so a
+		// version that lost its content is rejected instead of being stored and
+		// reported after the commit.
+		if err := validateRevertTarget(target, version, knowledgeID); err != nil {
+			return err
+		}
+
 		now, stamp := nowStamp()
 		nextVersion := current.CurrentVersion + 1
 		scopePaths, err := marshalStringList(target.ScopePaths)
@@ -160,6 +167,19 @@ func (s *Service) Revert(ctx context.Context, knowledgeID string, version int64,
 		}
 		tags, err := marshalStringList(target.Tags)
 		if err != nil {
+			return err
+		}
+
+		reverted := current
+		reverted.Title = target.Title
+		reverted.Description = target.Description
+		reverted.Body = target.Body
+		reverted.ScopePaths = target.ScopePaths
+		reverted.Tags = target.Tags
+		reverted.CurrentVersion = nextVersion
+		reverted.UpdatedAt = now
+		reverted.UpdatedBy = actor
+		if err := validateCandidateEntry(reverted); err != nil {
 			return err
 		}
 
@@ -186,15 +206,7 @@ func (s *Service) Revert(ctx context.Context, knowledgeID string, version int64,
 			return err
 		}
 
-		stored = current
-		stored.Title = target.Title
-		stored.Description = target.Description
-		stored.Body = target.Body
-		stored.ScopePaths = target.ScopePaths
-		stored.Tags = target.Tags
-		stored.CurrentVersion = nextVersion
-		stored.UpdatedAt = now
-		stored.UpdatedBy = actor
+		stored = reverted
 		return s.appendEntryEvent(ctx, tx, EventKnowledgeReverted, stored, map[string]any{
 			"knowledge_id":     stored.KnowledgeID,
 			"layer":            string(stored.Layer),
@@ -206,10 +218,18 @@ func (s *Service) Revert(ctx context.Context, knowledgeID string, version int64,
 	if err != nil {
 		return protocol.KnowledgeEntry{}, err
 	}
-	if err := checkStoredEntry(stored); err != nil {
-		return protocol.KnowledgeEntry{}, err
-	}
 	return stored, nil
+}
+
+// validateRevertTarget rejects a version snapshot that carries no content to
+// restore: an incomplete legacy import can leave an empty snapshot behind, and
+// reverting to it would wipe the entry.
+func validateRevertTarget(target Revision, version int64, knowledgeID string) error {
+	if strings.TrimSpace(target.Title) == "" {
+		return fmt.Errorf("%w: version %d of entry %q keeps no title, so it cannot be reverted to",
+			store.ErrInvalidArgument, version, knowledgeID)
+	}
+	return nil
 }
 
 // entryIDOf resolves the row id of an entry, reporting ErrNotFound for an

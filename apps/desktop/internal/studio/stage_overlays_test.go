@@ -138,8 +138,10 @@ func TestHexCardPopoverReplacesTheCanvasCard(t *testing.T) {
 }
 
 // TestHexCardPopoverOwnsThePressesOverIt proves the popover swallows a press
-// inside its own rectangle, so the map under it never reads that press as a
-// press outside the card and clears the selection the popover shows.
+// inside the panel it painted, so the map under it never reads that press as a
+// press outside the card and clears the selection the popover shows. The room
+// the layout reserves for the tallest card reaches past the panel: a press on
+// the tiles that room covers belongs to the tile, not to the popover.
 func TestHexCardPopoverOwnsThePressesOverIt(t *testing.T) {
 	model, tt := newTestWindow(t)
 	overlayHexCard(t, model, tt)
@@ -147,11 +149,19 @@ func TestHexCardPopoverOwnsThePressesOverIt(t *testing.T) {
 	if !ok {
 		t.Fatal("the map has a card but no popover rectangle")
 	}
-	if !model.stageOverlayPress(float32(rect.X+rect.Width/2), float32(rect.Y+rect.Height/2)) {
+	panel := box(t, tt, "Hex card popover")
+	canvas := model.stageCanvasEl.Bounds()
+	if !model.stageOverlayPress(panel.X-canvas.X+panel.W/2, panel.Y-canvas.Y+panel.H/2) {
 		t.Error("a press inside the popover reaches the map under it")
 	}
 	if model.stageOverlayPress(2, 2) {
 		t.Error("a press on the header was swallowed by the popover")
+	}
+	below := float32(rect.Y + rect.Height - 4)
+	if below > panel.Y-canvas.Y+panel.H {
+		if model.stageOverlayPress(float32(rect.X+rect.Width/2), below) {
+			t.Error("a press on the tiles below the panel was swallowed by the room reserved for it")
+		}
 	}
 	if _, still := model.Shell().Stage().HexMap().Card(); !still {
 		t.Error("routing a press over the popover closed the hex card")

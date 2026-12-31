@@ -119,10 +119,12 @@ func TestConversationMessageRetrySendsTheSamePromptAgain(t *testing.T) {
 	tt.Frame()
 
 	entries := model.Shell().Stage().Conversation().Entries()
-	if len(entries) != before+1 {
-		t.Fatalf("pressing Retry left %d entries, want the %d of the transcript plus the prompt it sent again", len(entries), before)
+	// The demo workspace answers the prompt it was sent, so the send adds the
+	// prompt and the answer that follows it.
+	if len(entries) != before+2 {
+		t.Fatalf("pressing Retry left %d entries, want the %d of the transcript plus the prompt it sent again and its answer", len(entries), before)
 	}
-	last := entries[len(entries)-1]
+	last := entries[len(entries)-2]
 	if last.Kind != stage.EntryBotMessage || !last.Message.FromUser {
 		t.Fatalf("the entry Retry added is %v, want the prompt the reader sent", last.Kind)
 	}

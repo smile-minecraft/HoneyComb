@@ -721,6 +721,7 @@ func (d *Daemon) deleteSession(ctx context.Context, p client.SessionDeleteReques
 	// The folder of images of the session goes with it; another session keeps
 	// its own copy of any image it holds.
 	d.dropSessionAttachments(removed.ID)
+	d.forgetSessionUsage(removed.ID)
 	d.dispatch.forget(removed.ID)
 	d.publish(eventSessionDeleted, map[string]string{"sessionId": removed.ID, "projectId": removed.ProjectID})
 	for _, child := range children {

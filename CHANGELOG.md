@@ -4,7 +4,24 @@ All notable changes to HoneyComb are documented in this file.
 
 ## [Unreleased]
 
-User-visible changes on `main` after `0.3.0`.
+User-visible changes on `main` after `0.3.1`.
+
+## [0.3.1] - 2026-12-31
+
+### Fixed
+
+- Release archives: `honeycomb-companion` reported `dev` in every published archive, because the GoReleaser build for it injected no version. It now carries `-X main.Version={{ .Version }}`, the snapshot smoke runs all eight host binaries (the companion was missing from that list), and both smokes fail when the companion reports anything but the version it was built with.
+- Studio DMG release job: the job imported a signing certificate and notary credentials into a temporary keychain and left it behind. It now deletes the keychain and restores the login keychain search list in a final `if: always()` step, as the Companion job already did, and the workflow comment names every job that holds `contents: write`.
+- Test suites ran under the default 10 minute timeout on every release, so the slowest packages (`honeycombd`, `studio`, `worktree`) aborted the run instead of reporting a failure. `scripts/test.sh`, the CI test jobs and `scripts/verify.sh` now pass `-timeout 30m`.
+- Standalone builds: `honeycomb/go.mod` was missing the indirect requirements and `go.sum` entries its own `hivework` dependency needs (`modernc.org/sqlite` and its dependencies), and `apps/desktop/go.mod` did not require the `honeycomb` module it imports. Both modules now build, vet, and test outside the workspace, and `scripts/verify.sh isolation` covers all six modules with a scratch `-modfile` instead of a `replace` directive in a tracked `go.mod`.
+
+### Documentation
+
+- `docs/cli.md` and `CONTRIBUTING.md` documented a `GOWORK=off go build` inside a module directory that cannot resolve `pkg/protocol`. They now document `bash scripts/verify.sh isolation`, which stage runs it, and the order in which module-scoped tags become publishable.
+- `docs/cli.md` now documents `honeycombd mcp-cap`, lists `steer_task` among the dispatch tools, and describes the manual `workflow_dispatch` release trigger (companion upload only, inputs `version` and `build_number`) that both it and `CONTRIBUTING.md` had described as tag-only.
+- New `workbee/README.md`: building and running the Go `workbee` on its own, its environment variables, and how its commands differ from the Rust `0.6.0` CLI.
+- `README.md` and `README.zh-TW.md` named `0.2.0` as the current release and stated the attachment limits of an older build (4 images, 10 MB); they now name `0.3.1` and the limits the app enforces (8 attachments, 3840 KiB per image, 10 MiB per other file, 20 MiB total).
+- The GoReleaser configuration no longer claims that module-scoped tags build with `GOWORK=off`; it states that the release builds from the workspace until `pkg/protocol` carries a published version.
 
 ## [0.3.0] - 2026-12-30
 

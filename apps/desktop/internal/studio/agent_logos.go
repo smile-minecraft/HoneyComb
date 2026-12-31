@@ -315,22 +315,24 @@ func (m *Model) agentLogoElement(logo agentLogo, width, height float32, colorTok
 	ui.Image(logo.svg).Style(s.Width(width), s.Height(height), s.NoShrink(true))
 }
 
-// The chat portrait is local: the AI girl is drawn by the window itself, in the
-// palette of the model family the message came from. Provider marks remain in
-// the picker and the sidebar.
+// The chat portrait is local: the Q-style companion the hive already shows is
+// cut down to one headshot, in the palette of the model family the message came
+// from. Provider marks remain in the picker and the sidebar.
 //
-// Every kind is parsed once and cached, so a transcript entry paints an avatar
-// the window already holds instead of parsing one per frame.
+// Every kind is parsed once and cached, so a transcript entry, a plan card and a
+// kanban card paint an avatar the window already holds instead of parsing one
+// per frame.
 var chatPortraits = sync.OnceValue(func() map[assets.MascotKind]agentLogo {
 	out := make(map[assets.MascotKind]agentLogo)
 	for _, kind := range assets.ListMascotKinds() {
-		out[kind] = parseAgentLogo(assets.AvatarSVG(kind))
+		out[kind] = parseAgentLogo(assets.CompanionSVG(kind))
 	}
 	return out
 })
 
-// agentAvatarPortrait returns the cached AI-girl avatar of one model family, and
-// the default HoneyComb / Grok Bot portrait for a family the window has none for.
+// agentAvatarPortrait returns the cached companion headshot of one model family,
+// and the default HoneyComb / Grok Bot portrait for a family the window has none
+// for.
 func agentAvatarPortrait(kind assets.MascotKind) agentLogo {
 	portraits := chatPortraits()
 	if portrait, ok := portraits[kind]; ok && portrait.valid() {
@@ -351,8 +353,8 @@ func (m *Model) chatKind(author, sessionID string) assets.MascotKind {
 }
 
 // agentAvatarView paints the chat avatar of one message author: the same
-// full-bleed circular AI-girl plate for an agent, a HoneyComb system message and
-// a domain bot, in the palette of the model family the transcript picked.
+// Q-style companion headshot for an agent, a HoneyComb system message and a
+// domain bot, in the palette of the model family the transcript picked.
 func (m *Model) agentAvatarView(kind assets.MascotKind) {
 	if portrait := agentAvatarPortrait(kind); portrait.valid() {
 		m.agentLogoElement(portrait, conversationAvatar, conversationAvatar, "textPrimary")

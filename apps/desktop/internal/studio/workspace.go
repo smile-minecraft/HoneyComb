@@ -387,6 +387,17 @@ func (m *Model) selectDiff(path string) {
 	m.selectDiffFor(m.ws, path)
 }
 
+// selectDemoDiff points the diff viewer at one file of the demo workspace. The
+// demo holds one change, so a file outside it has none, and the viewer says so
+// instead of showing the change of a file the person is not looking at.
+func (m *Model) selectDemoDiff(path string) {
+	if path == m.demo.DiffPath {
+		m.files.diffPath, m.files.diffOld, m.files.diffNew = path, m.demo.DiffOld, m.demo.DiffNew
+		return
+	}
+	m.files.diffPath, m.files.diffOld, m.files.diffNew = path, "", ""
+}
+
 // selectDiffFor loads the diff of one file of a folder into that folder's
 // state.
 func (m *Model) selectDiffFor(ws *workspaceState, path string) {
@@ -433,6 +444,11 @@ func (m *Model) openFileInEditor(path string) {
 		return
 	}
 	ws := m.ws
+	if ws.root == "" {
+		// A demo workspace has no git to ask: it holds the one change it shows,
+		// and a file outside that change has none of its own.
+		m.selectDemoDiff(path)
+	}
 	if ws.root != "" {
 		text := ws.files.text(path)
 		m.shell.Deck().SetFileContent(path, text)

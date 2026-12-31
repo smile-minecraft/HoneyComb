@@ -177,6 +177,9 @@ func (s *Service) refreshTransition(ctx context.Context, tx *sql.Tx, w *Work, in
 // The rules are:
 //   - the first claim binds owner, worktree, branch, session and lease, and
 //     freezes the acceptance criteria;
+//   - a first claim is refused with DEPENDENCIES_UNSATISFIED while any
+//     dependency is not done, so the dependency graph is enforced by the claim
+//     itself and not only by the work_ready listing;
 //   - the same owner claiming again renews the lease;
 //   - another owner facing an unexpired lease is rejected with
 //     WORK_ALREADY_CLAIMED;
@@ -195,6 +198,12 @@ func (s *Service) claimGate(ctx context.Context, tx *sql.Tx, w *Work, in UpdateI
 	}
 	if owner == "" {
 		return claimOutcome{}, newError(CodeInvalidArgument, "owner is required to claim a work item", map[string]any{"work_id": w.WorkID})
+	}
+
+	if w.Status != StatusInProgress {
+		if err := s.ensureDependenciesComplete(ctx, tx, w); err != nil {
+			return claimOutcome{}, err
+		}
 	}
 
 	ttl := defaultLeaseTTL
@@ -239,6 +248,33 @@ func (s *Service) claimGate(ctx context.Context, tx *sql.Tx, w *Work, in UpdateI
 	w.AcceptanceFrozen = true
 	outcome.leaseTill = leaseTill
 	return outcome, nil
+}
+
+// ensureDependenciesComplete refuses a claim while any dependency is not done.
+// A dependency whose row cannot be loaded counts as unfinished: its state
+// cannot be verified, so the claim waits instead of guessing.
+func (s *Service) ensureDependenciesComplete(ctx context.Context, tx dbtx, w *Work) error {
+	pending := make([]string, 0, len(w.DependsOn))
+	for _, dependencyID := range w.DependsOn {
+		dependency, err := loadWork(ctx, tx, dependencyID)
+		if err != nil {
+			if !HasCode(err, CodeNotFound) {
+				return err
+			}
+			pending = append(pending, dependencyID)
+			continue
+		}
+		if dependency.Status != StatusDone {
+			pending = append(pending, dependencyID)
+		}
+	}
+	if len(pending) > 0 {
+		return newError(CodeDependenciesUnsatisfied, "every dependency must be done before the work is claimed", map[string]any{
+			"work_id":     w.WorkID,
+			"unsatisfied": pending,
+		})
+	}
+	return nil
 }
 
 // hasEvidenceKind reports whether any evidence row carries the given kind.

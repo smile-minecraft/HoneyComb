@@ -106,17 +106,31 @@ func (s *Service) ReviewWork(ctx context.Context, in ReviewInput) (ReviewResult,
 			return err
 		}
 
+		// The verdict is bound to the worktree state the reviewer looked at.
+		// Completion compares this fingerprint with the current one, so a change
+		// made after the approval cannot ride on it.
+		fingerprint := ""
+		if worktreePath := strings.TrimSpace(w.WorktreePath); worktreePath != "" {
+			value, fingerprintErr := s.git.Fingerprint(ctx, worktreePath)
+			if fingerprintErr != nil {
+				return fingerprintErr
+			}
+			fingerprint = value
+		}
+
 		reviewEvidence := Evidence{
-			ProjectID: w.ProjectID,
-			WorkID:    w.WorkID,
-			Kind:      EvidenceReview,
-			Actor:     reviewer,
-			Summary:   strings.TrimSpace(in.Summary),
+			ProjectID:    w.ProjectID,
+			WorkID:       w.WorkID,
+			Kind:         EvidenceReview,
+			Actor:        reviewer,
+			Summary:      strings.TrimSpace(in.Summary),
+			WorktreeHash: fingerprint,
 			Details: map[string]any{
 				"verdict":          verdict,
 				"reviewer":         reviewer,
 				"reviewed_version": w.Version,
 				"summary":          strings.TrimSpace(in.Summary),
+				"worktree_hash":    fingerprint,
 			},
 			CreatedAt: now,
 		}
@@ -159,6 +173,7 @@ func (s *Service) ReviewWork(ctx context.Context, in ReviewInput) (ReviewResult,
 			"summary":          strings.TrimSpace(in.Summary),
 			"reject_streak":    streak,
 			"reviewed_version": in.ExpectedVersion,
+			"worktree_hash":    fingerprint,
 			"evidence_id":      reviewEvidence.EvidenceID,
 		}, now); err != nil {
 			return err
@@ -212,8 +227,9 @@ func rejectStreak(evidence []Evidence) int {
 
 // CompleteWork closes a reviewed work item out: the acceptance criteria must be
 // satisfied, a passing server issued verification must exist for the current
-// worktree fingerprint, and the latest review must be an approval from someone
-// other than the owner.
+// worktree fingerprint, the latest review must be an approval from someone
+// other than the owner, and that approval must have been recorded against the
+// worktree state being completed.
 func (s *Service) CompleteWork(ctx context.Context, in CompleteInput) (Work, error) {
 	if strings.TrimSpace(in.WorkID) == "" {
 		return Work{}, newError(CodeInvalidArgument, "work id is required", nil)
@@ -225,13 +241,16 @@ func (s *Service) CompleteWork(ctx context.Context, in CompleteInput) (Work, err
 	if actor == "" {
 		return Work{}, newError(CodeInvalidArgument, "actor is required", nil)
 	}
-	completedCommit := strings.TrimSpace(in.CompletedCommit)
-	if completedCommit == "" {
+	if strings.TrimSpace(in.CompletedCommit) == "" {
 		return Work{}, newError(CodeInvalidArgument, "completed_commit is required to complete a work item", map[string]any{"work_id": in.WorkID})
+	}
+	completedCommit, err := validateCommitSHA(completedCommitField, in.CompletedCommit)
+	if err != nil {
+		return Work{}, err
 	}
 
 	var result Work
-	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
 		w, err := loadWork(ctx, tx, in.WorkID)
 		if err != nil {
@@ -299,6 +318,17 @@ func (s *Service) CompleteWork(ctx context.Context, in CompleteInput) (Work, err
 				"worktree_hash": fingerprint,
 			})
 		}
+		// The approval is bound to the worktree state the reviewer saw. A tree
+		// that changed after the review needs a fresh verdict, even when a new
+		// verification run passed on it.
+		if reviewedHash := approvalWorktreeHash(evidence); reviewedHash != fingerprint {
+			return newError(CodeReviewStale, "the approval was recorded for another worktree state; request a review of the current tree", map[string]any{
+				"work_id":                w.WorkID,
+				"reviewed_by":            w.ReviewedBy,
+				"reviewed_worktree_hash": reviewedHash,
+				"worktree_hash":          fingerprint,
+			})
+		}
 
 		resolution := strings.TrimSpace(in.Resolution)
 		if resolution == "" {
@@ -331,6 +361,26 @@ func (s *Service) CompleteWork(ctx context.Context, in CompleteInput) (Work, err
 		return Work{}, err
 	}
 	return result, nil
+}
+
+// approvalWorktreeHash returns the worktree fingerprint the latest review
+// verdict was recorded against, or the empty string when the latest review is
+// not an approval or carries no fingerprint at all.
+func approvalWorktreeHash(evidence []Evidence) string {
+	for i := len(evidence) - 1; i >= 0; i-- {
+		item := evidence[i]
+		if item.Kind != EvidenceReview {
+			continue
+		}
+		if strings.ToLower(stringify(item.Details["verdict"])) != VerdictApprove {
+			return ""
+		}
+		if hash := strings.TrimSpace(item.WorktreeHash); hash != "" {
+			return hash
+		}
+		return strings.TrimSpace(stringify(item.Details["worktree_hash"]))
+	}
+	return ""
 }
 
 // resolveAcceptanceResults merges the supplied acceptance results with the

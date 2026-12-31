@@ -277,6 +277,7 @@ func (s *mergeTrainService) running(ctx context.Context) (*mergetrain.Train, err
 		MergeMethod:            string(policy.MergeMethod),
 		MaxBatchSize:           policy.MaxBatchSize,
 		DeleteBranchAfterMerge: policy.DeleteBranchAfterMerge,
+		RebaseTimeout:          time.Duration(policy.RebaseTimeoutSeconds) * time.Second,
 		Now:                    s.d.now,
 		Logf: func(format string, args ...any) {
 			s.d.logger.Warn("merge train", "detail", fmt.Sprintf(format, args...))
@@ -540,7 +541,11 @@ func mergeTrainBranchOf(entry mergetrain.Entry) string {
 
 // mergeTrainItemState maps the state of a queue entry onto the state a snapshot
 // names. A pull request the train refused is reported by what refused it, so a
-// conflict and red checks stay apart.
+// conflict, a scope violation and red checks stay apart, and the reason a
+// forward-only snapshot has no name of its own for travels in the reason text:
+// a head that moved is not a red check, and calling it one sends the reader to
+// the wrong place. Such an entry is reported the way an entry a caller took back
+// is: it is out of the queue and has to be enqueued again.
 func mergeTrainItemState(entry mergetrain.Entry) protocol.MergeTrainItemState {
 	switch entry.State {
 	case mergetrain.StateMerged:
@@ -553,8 +558,10 @@ func mergeTrainItemState(entry mergetrain.Entry) protocol.MergeTrainItemState {
 			return protocol.MergeTrainStateScopeViolation
 		case mergetrain.ReasonMergeConflict:
 			return protocol.MergeTrainStateConflict
-		default:
+		case mergetrain.ReasonChecksFailed:
 			return protocol.MergeTrainStateChecksFailed
+		default:
+			return protocol.MergeTrainStateCanceled
 		}
 	default:
 		return protocol.MergeTrainStateQueued
@@ -631,7 +638,7 @@ func (s *mergeTrainService) enqueue(ctx context.Context, in mergeTrainEnqueue) (
 
 // cancel withdraws one pull request from the train. A pull request that is not
 // waiting is answered as not found: what landed or was refused stays as history.
-func (s *mergeTrainService) cancel(ctx context.Context, projectID string, number int, entryID string) (mergetrain.Entry, error) {
+func (s *mergeTrainService) cancel(ctx context.Context, projectID string, number int, entryID string, reason string) (mergetrain.Entry, error) {
 	train, err := s.running(ctx)
 	if err != nil {
 		return mergetrain.Entry{}, refused(err)
@@ -650,9 +657,9 @@ func (s *mergeTrainService) cancel(ctx context.Context, projectID string, number
 		cancelled bool
 	)
 	if id := strings.TrimSpace(entryID); id != "" {
-		entry, cancelled, err = train.CancelEntry(id)
+		entry, cancelled, err = train.CancelEntryWithReason(id, reason)
 	} else {
-		entry, cancelled, err = train.Cancel(number)
+		entry, cancelled, err = train.CancelWithReason(number, reason)
 	}
 	if err != nil {
 		if errors.Is(err, mergetrain.ErrNotFound) {
@@ -787,6 +794,7 @@ func (d *Daemon) handlePRTrainEnqueue(ctx context.Context, params json.RawMessag
 			Branch:      item.BranchName,
 			Title:       item.Title,
 			WorkID:      item.WorkID,
+			ScopePaths:  item.ScopePaths,
 			BaseBranch:  req.BaseBranch,
 			RequestedBy: "local",
 		}); err != nil {
@@ -831,7 +839,7 @@ func (d *Daemon) handlePRTrainCancel(ctx context.Context, params json.RawMessage
 	if err := mergeTrainIs(train, req.TrainID, req.BaseBranch); err != nil {
 		return nil, err
 	}
-	if _, err := d.mergeTrain.cancel(ctx, "", req.PullRequestNumber, ""); err != nil {
+	if _, err := d.mergeTrain.cancel(ctx, "", req.PullRequestNumber, "", req.Reason); err != nil {
 		return nil, err
 	}
 	snapshot, err := d.mergeTrain.snapshotOf(train)
@@ -907,7 +915,9 @@ func (b mergeTrainBackend) TrainStatus(ctx context.Context, projectID string) (c
 
 // CancelPR implements capbroker.MergeTrainBackend.
 func (b mergeTrainBackend) CancelPR(ctx context.Context, req capbroker.MergeTrainCancelRequest) (capbroker.MergeTrainEntry, error) {
-	entry, err := b.d.mergeTrain.cancel(ctx, req.ProjectID, req.PRNumber, req.EntryID)
+	// The broker names no reason: the Lead tool that reaches this has no field
+	// for one, so the entry keeps the wording the train gives a cancel.
+	entry, err := b.d.mergeTrain.cancel(ctx, req.ProjectID, req.PRNumber, req.EntryID, "")
 	if err != nil {
 		return capbroker.MergeTrainEntry{}, err
 	}
@@ -916,15 +926,16 @@ func (b mergeTrainBackend) CancelPR(ctx context.Context, req capbroker.MergeTrai
 
 // mergeTrainBrokerEntry is one entry of the queue as the broker reports it.
 func mergeTrainBrokerEntry(entry mergetrain.Entry, projectID string) capbroker.MergeTrainEntry {
+	// The broker reads the state of the entry itself rather than the state a
+	// snapshot names, so a pull request the train refused is reported as failed
+	// whatever refused it.
 	status := capbroker.MergeTrainEntryQueued
-	switch mergeTrainItemState(entry) {
-	case protocol.MergeTrainStateMerged:
+	switch entry.State {
+	case mergetrain.StateMerged:
 		status = capbroker.MergeTrainEntryMerged
-	case protocol.MergeTrainStateCanceled:
+	case mergetrain.StateCancelled:
 		status = capbroker.MergeTrainEntryCancelled
-	case protocol.MergeTrainStateQueued:
-		status = capbroker.MergeTrainEntryQueued
-	default:
+	case mergetrain.StateRejected:
 		status = capbroker.MergeTrainEntryFailed
 	}
 	out := capbroker.MergeTrainEntry{

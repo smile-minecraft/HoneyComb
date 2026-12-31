@@ -9,8 +9,11 @@ import (
 	"time"
 )
 
-// DefaultTimeout bounds one JSON-RPC request when a config leaves it zero.
-const DefaultTimeout = 15 * time.Second
+// DefaultTimeout bounds one JSON-RPC request when a config leaves it zero. One
+// request is not one lookup: dispatching a swarm hands out every task it names,
+// which copies a working directory per task, so a bound that fits a single call
+// would cut a batch that is still working.
+const DefaultTimeout = 60 * time.Second
 
 // DefaultRPCAddress is the loopback port honeycombd prefers.
 const DefaultRPCAddress = "127.0.0.1:7727"

@@ -92,6 +92,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 func (s *Server) catalog() []*tool {
 	return []*tool{
 		s.statusTool(),
+		s.projectRegisterTool(),
 		s.workCreateTool(),
 		s.workGetTool(),
 		s.workListTool(),
@@ -152,6 +153,31 @@ func (s *Server) statusTool() *tool {
 			"listLimit": integerProperty("Cap how many in-progress and in-review work items are returned."),
 		}),
 		handle: s.handleStatus,
+	}
+}
+
+// projectRegisterTool exposes project registration. Without it a fresh
+// database has no project, and work_create rejects every call.
+func (s *Server) projectRegisterTool() *tool {
+	return &tool{
+		name:  "project_register",
+		title: "Register project",
+		description: "Register a repository as a project so work items can be created in it. Naming the " +
+			"domain by slug creates it when it does not exist yet, which is how a fresh database is " +
+			"brought to a state where work_create works. Repeating the call with the same project " +
+			"identifier refreshes the row.",
+		annotations: writeAnnotations("Register project", false, true),
+		schema: objectSchema(map[string]any{
+			"projectId":   stringProperty("Identifier to use instead of a generated one."),
+			"name":        stringProperty("Project name."),
+			"domainId":    stringProperty("Existing domain the project belongs to."),
+			"domainSlug":  stringProperty("Domain slug; the domain is created when it is missing."),
+			"domainName":  stringProperty("Display name of a domain created by domainSlug."),
+			"rootPath":    stringProperty("Repository root of the project."),
+			"commonDir":   stringProperty("Git common directory of the repository."),
+			"leadProfile": stringProperty("Lead profile the project routes work to."),
+		}, "name"),
+		handle: s.handleProjectRegister,
 	}
 }
 
@@ -313,13 +339,15 @@ func (s *Server) workCompleteTool() *tool {
 		name:  "work_complete",
 		title: "Complete work item",
 		description: "Close out an approved work item by recording the commit that landed and the outcome " +
-			"of every acceptance criterion. Completion is terminal: it cannot be undone by a later call.",
+			"of every acceptance criterion. The approval must have been recorded for the current worktree " +
+			"state, and a passing server issued verification must exist for it. Completion is terminal: it " +
+			"cannot be undone by a later call.",
 		annotations: writeAnnotations("Complete work item", true, false),
 		schema: objectSchema(map[string]any{
 			"workId":          stringProperty("Work item identifier."),
 			"expectedVersion": integerProperty("Version the caller read."),
 			"actor":           stringProperty("Identity completing the work."),
-			"completedCommit": stringProperty("Commit that landed the change."),
+			"completedCommit": stringProperty("Full 40- or 64-character hex SHA of the commit that landed the change."),
 			"resolution":      stringProperty("How the work was resolved."),
 			"acceptanceResults": map[string]any{
 				"type":        "array",

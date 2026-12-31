@@ -404,10 +404,13 @@ func (m *Model) resourceEfficiencySection() {
 		}
 	}
 	if state.known {
-		if state.telemetryKnown {
+		if m.sectionIs("Resource limits") {
+			m.resourceControlCard(state)
+		} else if state.telemetryKnown {
 			m.resourceTelemetryCard(state)
+		} else {
+			m.settingsHint("Telemetry unavailable")
 		}
-		m.resourceControlCard(state)
 	}
 	m.resourceErrorRow(state)
 }

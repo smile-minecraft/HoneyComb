@@ -15,6 +15,10 @@ import (
 // summaries, so every value of one summary starts in the same column.
 const resourceLabelWidth = 26
 
+// resourceBudgetSetAttempts bounds how often a change is read and repeated when
+// another writer changed the budget in between.
+const resourceBudgetSetAttempts = 3
+
 // resourceBudgetFlagNames names every flag hc resource budget set accepts, in
 // the order the usage text lists them. A command line has to carry at least one
 // of them, otherwise it would store back the policy it just read.
@@ -46,6 +50,9 @@ type resourceAPI interface {
 	// ResourceBudgetSet replaces the machine-wide resource budget and returns
 	// it as the daemon stores it.
 	ResourceBudgetSet(ctx context.Context, policy protocol.ResourceBudgetPolicy) (client.ResourceBudgetView, error)
+	// ResourceBudgetSetAt replaces the machine-wide resource budget, unless
+	// another writer changed it since expectedVersion was read.
+	ResourceBudgetSetAt(ctx context.Context, policy protocol.ResourceBudgetPolicy, expectedVersion int64) (client.ResourceBudgetView, error)
 	// ResourceStatus returns what the daemon observes of this machine right now.
 	ResourceStatus(ctx context.Context) (client.ResourceStatus, error)
 }
@@ -115,7 +122,7 @@ func (c *cli) cmdResourceStatus(args []string) int {
 	fs := flag.NewFlagSet("hc resource status", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the status as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -155,7 +162,7 @@ func (c *cli) cmdResourceBudgetGet(args []string) int {
 	fs := flag.NewFlagSet("hc resource budget get", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the budget as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -222,7 +229,7 @@ func (c *cli) cmdResourceBudgetSet(args []string) int {
 	inProcessWorkBee := fs.Bool("in-process-workbee", protocol.DefaultInProcessWorkBee,
 		"run WorkBee inside the host process instead of a child process per worker")
 	asJSON := fs.Bool("json", false, "print the stored budget as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -242,57 +249,67 @@ func (c *cli) cmdResourceBudgetSet(args []string) int {
 	}
 	defer func() { _ = daemon.Close() }()
 
-	current, err := daemon.ResourceBudgetGet(ctx)
-	if err != nil {
-		c.errorf("read the resource budget: %v", err)
-		return exitError
-	}
-	next := current.Policy.Normalize()
-	if seen["upstream-mcp-idle-seconds"] {
-		next.UpstreamMCPIdleSeconds = *upstreamMCPIdleSeconds
-	}
-	if seen["max-tool-result-bytes"] {
-		next.MaxToolResultBytes = *maxToolResultBytes
-	}
-	if seen["lead-idle-seconds"] {
-		next.LeadIdleSeconds = *leadIdleSeconds
-	}
-	if seen["subagent-idle-seconds"] {
-		next.SubagentIdleSeconds = *subagentIdleSeconds
-	}
-	if seen["ephemeral-idle-seconds"] {
-		next.EphemeralIdleSeconds = *ephemeralIdleSeconds
-	}
-	if seen["global-heavy-exec-slots"] {
-		next.GlobalHeavyExecSlots = *globalHeavyExecSlots
-	}
-	if seen["toolchain-jobs-per-agent"] {
-		next.ToolchainJobsPerAgent = *toolchainJobsPerAgent
-	}
-	if seen["min-free-memory-ratio"] {
-		next.MinFreeMemoryRatio = *minFreeMemoryRatio
-	}
-	if seen["clean-worktree-ttl-seconds"] {
-		next.CleanWorktreeTTLSeconds = *cleanWorktreeTTLSeconds
-	}
-	if seen["share-toolchain-cache"] {
-		next.ShareToolchainCache = resourceFlagBool(*shareToolchainCache)
-	}
-	if seen["prefer-http-virtual-mcp"] {
-		next.PreferHTTPVirtualMCP = resourceFlagBool(*preferHTTPVirtualMCP)
-	}
-	if seen["in-process-workbee"] {
-		next.InProcessWorkBee = resourceFlagBool(*inProcessWorkBee)
-	}
-	next = next.Normalize()
-	if err := next.Validate(); err != nil {
-		return c.usagef("resource budget set: %v", err)
-	}
+	// A budget another writer changed between the read and the write is read
+	// again and the change repeated, so two changes made at the same time both
+	// land instead of one overwriting the other.
+	var stored client.ResourceBudgetView
+	for attempt := 1; ; attempt++ {
+		current, readErr := daemon.ResourceBudgetGet(ctx)
+		if readErr != nil {
+			c.errorf("read the resource budget: %v", readErr)
+			return exitError
+		}
+		next := current.Policy.Normalize()
+		if seen["upstream-mcp-idle-seconds"] {
+			next.UpstreamMCPIdleSeconds = *upstreamMCPIdleSeconds
+		}
+		if seen["max-tool-result-bytes"] {
+			next.MaxToolResultBytes = *maxToolResultBytes
+		}
+		if seen["lead-idle-seconds"] {
+			next.LeadIdleSeconds = *leadIdleSeconds
+		}
+		if seen["subagent-idle-seconds"] {
+			next.SubagentIdleSeconds = *subagentIdleSeconds
+		}
+		if seen["ephemeral-idle-seconds"] {
+			next.EphemeralIdleSeconds = *ephemeralIdleSeconds
+		}
+		if seen["global-heavy-exec-slots"] {
+			next.GlobalHeavyExecSlots = *globalHeavyExecSlots
+		}
+		if seen["toolchain-jobs-per-agent"] {
+			next.ToolchainJobsPerAgent = *toolchainJobsPerAgent
+		}
+		if seen["min-free-memory-ratio"] {
+			next.MinFreeMemoryRatio = *minFreeMemoryRatio
+		}
+		if seen["clean-worktree-ttl-seconds"] {
+			next.CleanWorktreeTTLSeconds = *cleanWorktreeTTLSeconds
+		}
+		if seen["share-toolchain-cache"] {
+			next.ShareToolchainCache = resourceFlagBool(*shareToolchainCache)
+		}
+		if seen["prefer-http-virtual-mcp"] {
+			next.PreferHTTPVirtualMCP = resourceFlagBool(*preferHTTPVirtualMCP)
+		}
+		if seen["in-process-workbee"] {
+			next.InProcessWorkBee = resourceFlagBool(*inProcessWorkBee)
+		}
+		next = next.Normalize()
+		if err := next.Validate(); err != nil {
+			return c.usagef("resource budget set: %v", err)
+		}
 
-	stored, err := daemon.ResourceBudgetSet(ctx, next)
-	if err != nil {
-		c.errorf("write the resource budget: %v", err)
-		return exitError
+		written, setErr := daemon.ResourceBudgetSetAt(ctx, next, current.Version)
+		if setErr == nil {
+			stored = written
+			break
+		}
+		if !client.IsRefused(setErr) || attempt >= resourceBudgetSetAttempts {
+			c.errorf("write the resource budget: %v", setErr)
+			return exitError
+		}
 	}
 	if *asJSON {
 		if err := c.printJSON(stored); err != nil {
@@ -319,7 +336,7 @@ func (c *cli) cmdResourceBudgetReset(args []string) int {
 	fs := flag.NewFlagSet("hc resource budget reset", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the stored budget as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

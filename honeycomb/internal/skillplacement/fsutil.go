@@ -55,16 +55,25 @@ func isScratchName(name string) bool {
 }
 
 // copyTree copies a package directory, reproducing every regular file and its
-// permission bits exactly so the copy digest equals the canonical digest.
-func copyTree(src, dst string) error {
+// permission bits exactly so the copy digest equals the canonical digest. It
+// leaves out exactly what PackageDigest leaves out, through the one rule both
+// follow, so a copy can never hold less than the digest measured nor fail on an
+// entry the digest never looked at. Every entry left out is reported as a
+// warning.
+func copyTree(src, dst string) ([]string, error) {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return fmt.Errorf("skillplacement: create staging directory: %w", err)
+		return nil, fmt.Errorf("skillplacement: create staging directory: %w", err)
+	}
+	srcAbs, absErr := filepath.Abs(src)
+	if absErr != nil {
+		return nil, fmt.Errorf("skillplacement: resolve %s: %w", src, absErr)
 	}
 	type dirMode struct {
 		path string
 		mode os.FileMode
 	}
 	dirs := make([]dirMode, 0, 4)
+	warnings := make([]string, 0, 2)
 	err := filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -77,7 +86,11 @@ func copyTree(src, dst string) error {
 			return relErr
 		}
 		out := filepath.Join(dst, rel)
-		if entry.Type()&os.ModeSymlink != 0 {
+		if skip, skipSubtree, reason := packageEntrySkip(srcAbs, path, entry); skip {
+			warnings = append(warnings, fmt.Sprintf("%s: %s, the copy leaves it out", filepath.ToSlash(rel), reason))
+			if skipSubtree {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if entry.IsDir() {
@@ -89,9 +102,6 @@ func copyTree(src, dst string) error {
 				return infoErr
 			}
 			dirs = append(dirs, dirMode{path: out, mode: info.Mode().Perm()})
-			return nil
-		}
-		if !entry.Type().IsRegular() {
 			return nil
 		}
 		info, infoErr := entry.Info()
@@ -120,16 +130,16 @@ func copyTree(src, dst string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Directory modes are applied deepest first so a read-only directory never
 	// blocks the chmod of one of its children.
 	for i := len(dirs) - 1; i >= 0; i-- {
 		if chmodErr := os.Chmod(dirs[i].path, dirs[i].mode); chmodErr != nil {
-			return chmodErr
+			return nil, chmodErr
 		}
 	}
-	return nil
+	return warnings, nil
 }
 
 // removeAllForce removes a path that this package owns. Links are removed

@@ -260,6 +260,85 @@ func TestCapabilityMCPUpsertRefusesABadServer(t *testing.T) {
 	}
 }
 
+// TestCapabilityMCPUpsertRefusesAnUnknownScope pins the scope check of the write
+// side: a scope the broker would refuse never reaches the document, so a server
+// the firewall can not load is never listed as one the daemon holds.
+func TestCapabilityMCPUpsertRefusesAnUnknownScope(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
+	for name, payload := range map[string]client.MCPServerUpsert{
+		"a scope without a key": {ID: "issues", Enabled: true, Command: "mcp-issues", Scopes: []string{"bogus"}},
+		"a disabled server with an unknown scope": {
+			ID: "issues", Enabled: false, Command: "mcp-issues", Scopes: []string{"domain:general", "bogus"},
+		},
+	} {
+		if _, err := started.client.Call(ctx, client.MethodMCPUpsert, payload); !errors.Is(err, client.ErrRPC) {
+			t.Fatalf("%s: mcp.upsert error = %v, want a refusal", name, err)
+		}
+	}
+	if servers := started.daemon.capabilities.Servers(); len(servers) != 0 {
+		t.Fatalf("the store holds %+v, want no server", servers)
+	}
+	if _, err := os.Stat(filepath.Join(started.dir, "capabilities.json")); err == nil {
+		t.Fatal("capabilities.json was written for a refused server")
+	}
+	var views []client.ManagedMCPServerView
+	capabilityInto(t, started.client, client.MethodMCPList, nil, &views)
+	if len(views) != 0 {
+		t.Fatalf("mcp.list = %+v, want nothing stored", views)
+	}
+	// The scope check never refuses a server the broker accepts.
+	capabilityInto(t, started.client, client.MethodMCPUpsert, client.MCPServerUpsert{
+		ID: "issues", Enabled: true, Command: "mcp-issues", Scopes: []string{"domain:general"},
+	}, nil)
+}
+
+// TestCapabilityMCPUpsertHidesASecretWithAPlainName pins the promise of a key the
+// caller sent as a secret: its value stays out of the answer, the document and
+// every later read, even when the name of the key reads like a plain variable.
+func TestCapabilityMCPUpsertHidesASecretWithAPlainName(t *testing.T) {
+	const secret = "swordfish-of-the-mcp-server"
+	started := startTestDaemon(t, nil)
+	raw := capabilityInto(t, started.client, client.MethodMCPUpsert, client.MCPServerUpsert{
+		ID:        "issues",
+		Enabled:   true,
+		Command:   "mcp-issues",
+		SecretEnv: map[string]string{"S": secret},
+	}, nil)
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("the mcp.upsert answer carries the plaintext of the secret: %s", raw)
+	}
+	var view client.ManagedMCPServerView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode the mcp.upsert answer: %v", err)
+	}
+	if !slices.Contains(view.SecretEnvKeys, "S") {
+		t.Fatalf("secret env keys = %v, want S named as a secret", view.SecretEnvKeys)
+	}
+	if _, ok := view.Env["S"]; ok {
+		t.Fatalf("the view names the value of the secret: %+v", view.Env)
+	}
+	document := capabilitiesDocument(t, started.dir)
+	if strings.Contains(document, secret) {
+		t.Fatalf("capabilities.json holds the secret: %s", document)
+	}
+	stored := started.daemon.capabilities.Servers()
+	if len(stored) != 1 || stored[0].Env["S"] != secret {
+		t.Fatalf("the stored servers = %+v, want the secret in the secret store", stored)
+	}
+	// A later write of the same server keeps the declared secret a secret.
+	capabilityInto(t, started.client, client.MethodMCPUpsert, client.MCPServerUpsert{
+		ID: "issues", Enabled: true, Command: "mcp-issues",
+	}, nil)
+	if document = capabilitiesDocument(t, started.dir); strings.Contains(document, secret) {
+		t.Fatalf("the second write put the secret in capabilities.json: %s", document)
+	}
+	stored = started.daemon.capabilities.Servers()
+	if len(stored) != 1 || stored[0].Env["S"] != secret {
+		t.Fatalf("the second write dropped the declared secret: %+v", stored)
+	}
+}
+
 // TestCapabilitySkillSurfaceRoundTrip drives the skill half of the surface: a
 // canonical skill is written, listed, read, turned off, sourced and removed.
 func TestCapabilitySkillSurfaceRoundTrip(t *testing.T) {
@@ -639,6 +718,103 @@ func TestCapabilityImportPreviewAndApply(t *testing.T) {
 	}
 	if _, err := started.client.Call(testContext(t), client.MethodCapabilityImportPreview, client.CapabilityImportPreviewParams{}); !errors.Is(err, client.ErrRPC) {
 		t.Fatalf("a preview without sources error = %v, want a refusal", err)
+	}
+}
+
+// TestCapabilityImportKeepsADisabledServerAndRestoresMaskedArguments proves a
+// server a source declares disabled is imported as a disabled server, and that
+// the argument and the URL the preview masked are stored as the source wrote
+// them: the preview is what a person sees, the store holds what runs.
+func TestCapabilityImportKeepsADisabledServerAndRestoresMaskedArguments(t *testing.T) {
+	apiKey := "sk-" + strings.Repeat("a", 16)
+	started := startTestDaemon(t, nil)
+	cleanupCanonicalSkills(t, started.dir)
+
+	root := t.TempDir()
+	configPath := filepath.Join(root, ".claude.json")
+	config := `{
+  "mcpServers": {
+    "paused": {
+      "command": "mcp-paused",
+      "args": ["--stdio", "--api-key", "` + apiKey + `"],
+      "disabled": true
+    },
+    "remote": {
+      "url": "https://mcp.example.test/sse?api_key=` + apiKey + `",
+      "disabled": true
+    }
+  }
+}`
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	sources := []client.CapabilityImportSource{{Path: configPath, Format: "claude-json", Label: "claude"}}
+
+	previewRaw := capabilityInto(t, started.client, client.MethodCapabilityImportPreview,
+		client.CapabilityImportPreviewParams{Sources: sources}, nil)
+	if strings.Contains(string(previewRaw), apiKey) {
+		t.Fatalf("the preview carries a plaintext credential: %s", previewRaw)
+	}
+	var preview client.CapabilityImportPreviewResult
+	if err := json.Unmarshal(previewRaw, &preview); err != nil {
+		t.Fatalf("decode the preview: %v", err)
+	}
+	if len(preview.MCP.Servers) != 2 {
+		t.Fatalf("the MCP preview = %+v, want both servers", preview.MCP.Servers)
+	}
+	for _, server := range preview.MCP.Servers {
+		if server.Preview.Status != client.CapabilityImportStatusDisabled {
+			t.Fatalf("candidate %s = %q, want disabled", server.Preview.Name, server.Preview.Status)
+		}
+		if server.Preview.Name == "paused" {
+			if got := server.Preview.Args[2]; got != "***" {
+				t.Errorf("the masked argument = %q, want a placeholder", got)
+			}
+			if len(server.Preview.SecretArgIndexes) != 1 || server.Preview.SecretArgIndexes[0] != 2 {
+				t.Errorf("secret argument positions = %v, want the one masked argument", server.Preview.SecretArgIndexes)
+			}
+		}
+		if server.Preview.Name == "remote" && !server.Preview.SecretURL {
+			t.Errorf("the masked url = %q, want it marked", server.Preview.URL)
+		}
+	}
+
+	var applied client.CapabilityImportApplyResult
+	capabilityInto(t, started.client, client.MethodCapabilityImportApply, client.CapabilityImportApplyParams{Sources: sources}, &applied)
+	if len(applied.Imported) != 2 || len(applied.Failed) != 0 {
+		t.Fatalf("the apply imported %+v (failed %+v), want both candidates", applied.Imported, applied.Failed)
+	}
+	stored := map[string]struct {
+		enabled bool
+		args    []string
+		url     string
+	}{}
+	for _, server := range started.daemon.capabilities.Servers() {
+		stored[server.ID] = struct {
+			enabled bool
+			args    []string
+			url     string
+		}{enabled: server.Enabled, args: server.Args, url: server.URL}
+	}
+	paused, ok := stored["paused"]
+	if !ok {
+		t.Fatalf("the disabled server was not stored: %+v", stored)
+	}
+	if paused.enabled {
+		t.Error("the server the source declared disabled was stored enabled")
+	}
+	if len(paused.args) != 3 || paused.args[2] != apiKey {
+		t.Errorf("stored args = %v, want the raw argument the preview masked", paused.args)
+	}
+	remote, ok := stored["remote"]
+	if !ok {
+		t.Fatalf("the disabled remote server was not stored: %+v", stored)
+	}
+	if remote.enabled {
+		t.Error("the remote server the source declared disabled was stored enabled")
+	}
+	if !strings.Contains(remote.url, apiKey) {
+		t.Errorf("stored url = %q, want the raw url the preview masked", remote.url)
 	}
 }
 

@@ -549,7 +549,18 @@ func (s *accountCapabilitySync) recoverLocked() error {
 	if s.recovered {
 		return nil
 	}
-	recovery, err := skillplacement.Recover(s.d.skillStateDir())
+	// The journals name the skills directories their staging folders live in.
+	// Only the folders of the accounts this daemon manages are swept: a state file
+	// that names any other folder is reported and left alone.
+	managed := make([]string, 0, len(s.d.accounts.list()))
+	for _, account := range s.d.accounts.list() {
+		folder, folderErr := s.accountFolder(account)
+		if folderErr != nil {
+			continue
+		}
+		managed = append(managed, filepath.Join(folder, accountSkillsDirName))
+	}
+	recovery, err := skillplacement.Recover(s.d.skillStateDir(), managed...)
 	for _, problem := range recovery.Errors {
 		s.warn("skill placement recovery", client.Account{}, errors.New(problem))
 	}

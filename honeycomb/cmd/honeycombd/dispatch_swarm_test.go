@@ -53,7 +53,7 @@ func swarmCode(err error) int {
 	if errors.As(err, &answer) {
 		return answer.Code
 	}
-	return swarmCode(err)
+	return 0
 }
 
 // swarmBool is a flag a swarm call may leave out.
@@ -511,7 +511,9 @@ func TestASwarmCallNeedsTheTokenOfItsConversation(t *testing.T) {
 }
 
 // TestTheSwarmQuotaIsReadAndWritten pins the two-pool quota of the daemon: what
-// it answers before anything is set, what it refuses, and what it keeps.
+// it answers before anything is set, what it refuses, and what it keeps. The
+// quota travels the one registered path (dispatch.quota.set), so what is stored
+// is also what this boot enforces and what the shells are told.
 func TestTheSwarmQuotaIsReadAndWritten(t *testing.T) {
 	d := swarmDaemon(t)
 	view, err := d.daemon.handleSwarmQuotaGet(context.Background(), nil)
@@ -533,7 +535,7 @@ func TestTheSwarmQuotaIsReadAndWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.daemon.handleSwarmQuotaSet(context.Background(), bad); swarmCode(err) != codeInvalidParams {
+	if _, err := d.daemon.handleDispatchQuotaSetNow(context.Background(), bad); swarmCode(err) != codeInvalidParams {
 		t.Errorf("a quota above the ceiling = %v, want invalid params", err)
 	}
 
@@ -542,7 +544,7 @@ func TestTheSwarmQuotaIsReadAndWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := d.daemon.handleSwarmQuotaSet(context.Background(), raw)
+	set, err := d.daemon.handleDispatchQuotaSetNow(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,5 +569,107 @@ func TestTheSwarmPoolOfAnAgent(t *testing.T) {
 		if got := swarmPoolOf(agent); got != want {
 			t.Errorf("swarmPoolOf(%q) = %q, want %q", agent, got, want)
 		}
+	}
+}
+
+// TestABatchHoldsNoMoreThanAConversationMayRunInItsPool pins the bound of a
+// batch against the quota of one conversation: a wave wider than what the
+// conversation may run in the pool of its agent is refused whole and says which
+// bound it broke, and raising the quota is what makes the wider wave fit.
+func TestABatchHoldsNoMoreThanAConversationMayRunInItsPool(t *testing.T) {
+	d := swarmDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	wide := protocol.DefaultWorkBeePerSession + 1
+	_, err := swarmStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: swarmTasks("", "worker", wide)})
+	if swarmCode(err) != codeRefused || !strings.Contains(err.Error(), "workbee pool") {
+		t.Fatalf("a batch of %d tasks = %v, want a refusal that names the pool", wide, err)
+	}
+	if want := fmt.Sprintf("holds at most %d tasks", protocol.DefaultWorkBeePerSession); !strings.Contains(err.Error(), want) {
+		t.Errorf("the refusal = %v, want it to name the %q a conversation may run", err, want)
+	}
+	if children := d.daemon.sessions.Children(parent.session.ID); len(children) != 0 {
+		t.Fatalf("a batch that was refused started %+v", children)
+	}
+	if usage := d.daemon.swarmUsage(); usage.WorkBee.Reserved != 0 || usage.WorkBee.Running != 0 {
+		t.Fatalf("the pool holds %+v after a refused batch, want it free", usage.WorkBee)
+	}
+
+	// The same wave fits once the person raises what a conversation may run.
+	raised := protocol.SwarmConcurrencyPolicy{
+		WorkBeePerSession: protocol.DefaultWorkBeePerSession + 4, WorkBeeOverall: protocol.DefaultWorkBeeOverall,
+		PeerPerSession: protocol.DefaultPeerPerSession, PeerOverall: protocol.DefaultPeerOverall,
+	}
+	if err := d.daemon.dispatch.swarm().setPolicy(raised); err != nil {
+		t.Fatal(err)
+	}
+	if wave := swarmMustStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: swarmTasks("", "worker", wide)}); len(wave.Tasks) != wide {
+		t.Errorf("the batch started %d tasks, want %d", len(wave.Tasks), wide)
+	}
+}
+
+// TestATaskThatOnlyReadsTakesNoSlotOfItsPool fills the WorkBee pool of a
+// conversation and then hands out a wave of tasks that only read: a task that
+// reads waits for no slot of the pool, so the wave starts while the pool is
+// full and holds none of it.
+func TestATaskThatOnlyReadsTakesNoSlotOfItsPool(t *testing.T) {
+	d := swarmDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	if err := d.daemon.dispatch.swarm().setPolicy(protocol.SwarmConcurrencyPolicy{
+		WorkBeePerSession: 1, WorkBeeOverall: 1, PeerPerSession: 1, PeerOverall: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wave := swarmMustStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: swarmTasks("", "worker", 1)})
+	d.swarmRunning(swarmPoolWorkBee, 1)
+
+	// The pool is full: one more task that writes is refused.
+	if _, err := swarmStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: swarmTasks("", "writer", 1)}); swarmCode(err) != codeRefused {
+		t.Errorf("a task that writes with a full pool = %v, want a refusal", err)
+	}
+	reads := swarmMustStart(t, parent, swarmBatchParams{Tasks: []swarmTaskParams{
+		{Text: "say the roses are red", ReadOnly: true},
+		{Text: "say the roses are wet", ReadOnly: true},
+	}})
+	if len(reads.Tasks) != 2 {
+		t.Fatalf("the read-only wave started %d tasks, want two", len(reads.Tasks))
+	}
+	if usage := d.daemon.swarmUsage(); usage.WorkBee.Reserved != 0 {
+		t.Errorf("the read-only wave holds %d slots, want none", usage.WorkBee.Reserved)
+	}
+	// The one slot of the pool is still the one the writing task holds: the two
+	// tasks that only read took none of it.
+	if _, err := swarmStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: swarmTasks("", "writer-b", 1)}); swarmCode(err) != codeRefused {
+		t.Errorf("a second task that writes with a pool of one = %v, want a refusal", err)
+	}
+	if len(wave.Tasks) != 1 {
+		t.Errorf("the writing wave started %d tasks, want one", len(wave.Tasks))
+	}
+}
+
+// TestAWaveKeepsWatchingATaskThatAsksTheUser waits for a wave that holds a task
+// which asks the user a question: the task has not settled, because its agent
+// goes on as soon as the answer comes, so the wait keeps watching until the time
+// is up instead of calling the wave settled.
+func TestAWaveKeepsWatchingATaskThatAsksTheUser(t *testing.T) {
+	d := swarmDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	wave := swarmMustStart(t, parent, swarmBatchParams{OwnCopy: swarmBool(false), Tasks: []swarmTaskParams{
+		{Text: "ask", ScopePaths: []string{"worker/a.go"}},
+		{Text: "hang", ScopePaths: []string{"worker/b.go"}},
+	}})
+	awaitPermission(t, d, wave.Tasks[0].TaskID)
+	begun := time.Now()
+	waited, err := swarmWait(t, parent, swarmWaitParams{Mode: swarmWaitAll, WaitSeconds: 1})
+	if err != nil {
+		t.Fatalf("the wait = %v", err)
+	}
+	if waited.Settled {
+		t.Errorf("the wait called a wave with a task that asks the user settled: %+v", waited)
+	}
+	if waited := time.Since(begun); waited < 900*time.Millisecond {
+		t.Errorf("the wait ended after %v, want it to watch the whole second", waited)
+	}
+	if len(waited.Running) != 2 {
+		t.Errorf("the tasks that have not settled yet = %v, want both", waited.Running)
 	}
 }

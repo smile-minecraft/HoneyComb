@@ -325,6 +325,14 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		m.noteIntellectFocus(id)
 	})
 	insetRing(el)
+	// A tab closes from its own control or from its context menu. A pointer
+	// that cannot find the small ×, and a person who reaches the strip with a
+	// keyboard or a screen reader, both close the tab it names from here.
+	if !tab.Pinned {
+		el.ContextMenu(func(menu *ui.Menu) {
+			menu.Item(m.t("Close tab")).OnClick(func() { m.closeDeckTab(tab) })
+		})
+	}
 	if active {
 		el.Style(
 			s.Shrink(0), s.MaxWidth(s.Percent(48)), s.Background(m.tok("bgSurface")),
@@ -361,13 +369,11 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		// shrinks to keep the rest of the deck visible gives its width to its
 		// title first, so a crowded strip still says which tab is which.
 		if !tab.Pinned && active {
-			asButton(ui.Row()).Label(func() string { return m.tf("Close %s", m.t(tab.Title)) }).Tooltip(func() string { return m.tf("Close %s", m.t(tab.Title)) }).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() {
-				if tab.Ephemeral {
-					m.closeEphemeralSurface(tab.ArtifactID, false)
-					return
-				}
-				m.act(func() error { return m.shell.Deck().CloseTab(id) })
-			}).Children(func() { ui.Text("×").Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
+			closeTab := asButton(ui.Row()).Label(func() string { return m.tf("Close %s", m.t(tab.Title)) }).Tooltip(func() string { return m.tf("Close %s", m.t(tab.Title)) }).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() { m.closeDeckTab(tab) })
+			closeTab.ContextMenu(func(menu *ui.Menu) {
+				menu.Item(m.t("Close tab")).OnClick(func() { m.closeDeckTab(tab) })
+			})
+			closeTab.Children(func() { ui.Text("×").Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
 		}
 		if tab.Pinned {
 			ui.Text(m.tDyn("Pinned")).Tooltip(m.tDyn("Pinned tab")).Style(
@@ -375,6 +381,17 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 			)
 		}
 	})
+}
+
+// closeDeckTab closes one tab of the strip, whether it is a built-in surface or
+// an ephemeral one the deck holds for an artifact.
+func (m *Model) closeDeckTab(tab deck.Tab) {
+	if tab.Ephemeral {
+		m.closeEphemeralSurface(tab.ArtifactID, false)
+		return
+	}
+	id := tab.ID
+	m.act(func() error { return m.shell.Deck().CloseTab(id) })
 }
 
 // surfaceMenu draws the open-a-surface menu: every built-in and plugin surface
@@ -961,10 +978,13 @@ func (m *Model) editorPane(key deckKey) {
 		}
 		diff := m.files.diffState(key.layout, theme)
 		diff.Font = key.font
-		ui.Text(func() string {
-			added, deleted := diff.Stats()
-			return fmt.Sprintf("+%d  -%d", added, deleted)
-		}).Style(m.metaText(), s.Padding(6, 12), s.TextColor(m.tok("textMuted")))
+		if added, deleted := diff.Stats(); added > 0 || deleted > 0 {
+			ui.Text(fmt.Sprintf("+%d  -%d", added, deleted)).Style(m.metaText(), s.Padding(6, 12), s.TextColor(m.tok("textMuted")))
+		} else {
+			// A file the workspace holds no change for says so, instead of
+			// leaving the viewer empty under the name of the file.
+			ui.Text(m.tDyn("No uncommitted changes in this file.")).Style(m.metaText(), s.Padding(6, 12), s.TextColor(m.tok("textMuted")))
+		}
 		editor.DiffView(diff).Label("Diff viewer").Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
 		return
 	}

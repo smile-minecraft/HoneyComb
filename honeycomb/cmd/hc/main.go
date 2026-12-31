@@ -167,9 +167,10 @@ commands:
           [--enable-mcp id] [--disable-mcp id] [--readonly-mcp id]
           [--enable-skill name] [--disable-skill name] [--exposure mode] [--json]
         merge one scope override into the capability bindings
-  capability import --source path[:format] [--dry-run] [--on-conflict skip|rename|overwrite] [--json]
+  capability import --source path[:format] [--select name|kind:name] [--dry-run]
+          [--on-conflict skip|rename|overwrite] [--yes] [--json]
         show the masked preview of a foreign MCP or skill location, and import it
-        unless --dry-run is given
+        with --yes after the preview; --dry-run only reports what it would store
   prompt show [--socket path] [--json]
         report the prompt injection policy the daemon applies
   prompt set [--enabled bool] [--inject-subagents bool] [--lang code] [--custom text] [--json]

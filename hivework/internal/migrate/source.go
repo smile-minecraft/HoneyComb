@@ -49,7 +49,7 @@ func sqliteReadOnlyURI(path string) string {
 // never modify the legacy database.
 func openSource(ctx context.Context, path string) (*sourceDB, error) {
 	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("migrate: stat source %s: %w", path, err)
+		return nil, fmt.Errorf("migrate: source %s: %w", path, err)
 	}
 	dsn := sqliteReadOnlyURI(path)
 	db, err := sql.Open("sqlite", dsn)
@@ -389,6 +389,24 @@ func (r row) integer(aliases ...string) (int64, bool) {
 	return 0, false
 }
 
+// number returns the first candidate column as a real number together with
+// whether a value was present and parseable.
+func (r row) number(aliases ...string) (float64, bool) {
+	cell, _, ok := r.lookup(aliases...)
+	if !ok {
+		return 0, false
+	}
+	text := strings.TrimSpace(cell.String())
+	if text == "" {
+		return 0, false
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return 0, false
+	}
+	return parsed, true
+}
+
 // integerOr returns the value of the first candidate column, or fallback.
 func (r row) integerOr(fallback int64, aliases ...string) int64 {
 	if parsed, ok := r.integer(aliases...); ok {
@@ -431,15 +449,27 @@ func (r row) list(aliases ...string) []string {
 // jsonList returns the candidate column verbatim when it already holds a JSON
 // array, and renders the parsed list otherwise, so a NOT NULL JSON column always
 // receives valid JSON.
-func (r row) jsonList(aliases ...string) string {
-	text := strings.TrimSpace(r.text(aliases...))
+//
+// A column that opens a JSON array but does not parse is an error: replacing it
+// with the empty list would drop the stored scope paths, tags or acceptance
+// criteria without telling anyone, so the caller skips the row and says why.
+func (r row) jsonList(aliases ...string) (string, error) {
+	cell, column, ok := r.lookup(aliases...)
+	if !ok {
+		return "[]", nil
+	}
+	text := strings.TrimSpace(cell.String())
 	if text == "" {
-		return "[]"
+		return "[]", nil
 	}
 	if strings.HasPrefix(text, "[") {
-		return compactJSON(text, "[]")
+		compacted := compactJSON(text, "")
+		if compacted == "" {
+			return "[]", fmt.Errorf("column %s holds a malformed JSON array", column)
+		}
+		return compacted, nil
 	}
-	return encodeJSONStringList(r.list(aliases...))
+	return encodeJSONStringList(r.list(aliases...)), nil
 }
 
 // jsonObject returns the candidate column verbatim when it holds a JSON object,

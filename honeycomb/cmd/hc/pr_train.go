@@ -125,7 +125,7 @@ func (c *cli) cmdPRTrainStatus(args []string) int {
 	trainID := fs.String("train", "", "merge train id; empty reads the train of the base branch")
 	baseBranch := fs.String("base-branch", "", "branch the train lands on; empty reads the default branch")
 	asJSON := fs.Bool("json", false, "print the train as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -166,11 +166,18 @@ func (c *cli) cmdPRTrainStatus(args []string) int {
 // cmdPRTrainEnqueue implements hc pr train enqueue. The pull requests are named
 // by number and land in the order they are written, so a caller lists the ones
 // that must land first before the ones that depend on them.
+//
+// --scope-path names the paths the pull requests may touch; repeat it or write
+// them apart by commas. Every pull request of the call is held to them, and a
+// pull request that touches a file outside them is refused by the train instead
+// of being merged.
 func (c *cli) cmdPRTrainEnqueue(args []string) int {
 	fs := flag.NewFlagSet("hc pr train enqueue", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	trainID := fs.String("train", "", "merge train id; empty names the train of the base branch")
 	baseBranch := fs.String("base-branch", "", "branch the train lands on; empty names the default branch")
+	var scopePaths stringListFlag
+	fs.Var(&scopePaths, "scope-path", "path the pull requests may touch; repeat it or write them apart by commas")
 	asJSON := fs.Bool("json", false, "print the train as JSON")
 	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
@@ -184,7 +191,7 @@ func (c *cli) cmdPRTrainEnqueue(args []string) int {
 		if err != nil {
 			return c.usagef("pr train enqueue needs pull request numbers, got %q", arg)
 		}
-		items = append(items, client.PRTrainEnqueueItem{PullRequestNumber: number})
+		items = append(items, client.PRTrainEnqueueItem{PullRequestNumber: number, ScopePaths: []string(scopePaths)})
 	}
 	request := client.PRTrainEnqueueRequest{
 		TrainID:      *trainID,
@@ -293,7 +300,7 @@ func (c *cli) cmdPRTrainPolicyGet(args []string) int {
 	fs := flag.NewFlagSet("hc pr train policy get", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the policy as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -344,7 +351,7 @@ func (c *cli) cmdPRTrainPolicySet(args []string) int {
 	rebaseTimeout := fs.Int("rebase-timeout-seconds", 0,
 		"seconds one rebase may run before the item fails; 0 keeps the stored value")
 	asJSON := fs.Bool("json", false, "print the stored policy as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

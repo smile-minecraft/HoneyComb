@@ -298,24 +298,37 @@ func TestVerifyRunClearsStreakOnSuccess(t *testing.T) {
 	}
 }
 
+// twoContractsJSON declares two contracts the changed path matches, so a test
+// can tell a named selection from an automatic one.
+const twoContractsJSON = `{
+  "version": 1,
+  "contracts": [
+    {"id": "unit", "name": "unit suite", "paths": ["hivework/**"], "command": ["go", "test", "./..."]},
+    {"id": "ui", "name": "ui suite", "paths": ["hivework/**"], "command": ["bun", "test"]}
+  ]
+}`
+
 func TestVerifyRunExplicitContractSelection(t *testing.T) {
 	f := newFixture(t)
 	created := f.create(CreateInput{Title: "explicit contracts", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
-	claimed := f.claimWithContracts(created, "explicit")
-	// No diff at all: the automatic selection finds nothing, so the caller has
-	// to name the contract it wants to run.
-	f.git.setDiff("")
+	worktree := f.worktree("explicit")
+	f.writeContracts(worktree, twoContractsJSON)
+	claimed := f.claim(created, "explicit")
+	f.git.setDiff(cleanDiff())
 
-	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
-		WorkID:          claimed.WorkID,
-		ExpectedVersion: claimed.Version,
-		Actor:           testActor,
-	})
-	expectCode(t, err, CodeVerificationUnavailable)
-
+	// Both contracts cover the change, but the caller names the one it wants.
 	result := f.verifyWith(claimed, CommandResult{ExitCode: 0, Stdout: "ok"}, VerifyInput{Contracts: []string{"unit"}})
 	if !result.Passed {
 		t.Error("explicit selection passed = false, want true")
+	}
+	if got := strings.Join(result.ContractIDs, ","); got != "unit" {
+		t.Errorf("contract ids = %q, want the named contract only", got)
+	}
+	if got := f.runner.callList(); len(got) != 1 || got[0] != unitContractCommand {
+		t.Errorf("runner calls = %v, want [%s]", got, unitContractCommand)
+	}
+	if got := result.Evidence.Details["selection"]; got != verifySelectionExplicit {
+		t.Errorf("evidence details selection = %v, want %q", got, verifySelectionExplicit)
 	}
 }
 
@@ -376,13 +389,16 @@ func TestLoadVerifyContractsValidatesContractDir(t *testing.T) {
 				t.Fatalf("WriteFile() error = %v", err)
 			}
 
-			contracts, err := loadVerifyContracts(worktree)
+			contracts, declared, err := loadVerifyContracts(worktree)
 			if test.wantErr {
 				expectCode(t, err, CodeVerificationUnavailable)
 				return
 			}
 			if err != nil {
 				t.Fatalf("loadVerifyContracts() error = %v", err)
+			}
+			if !declared {
+				t.Error("declared = false, want true because the file is readable")
 			}
 			if len(contracts) != 1 {
 				t.Fatalf("contracts = %v, want one", contracts)

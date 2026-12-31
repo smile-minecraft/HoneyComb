@@ -365,6 +365,7 @@ func TestLanguagePacksTranslateAvatarAndAttachmentText(t *testing.T) {
 	model.setLocale(i18n.LocaleZhTW)
 	model.openSettingsPage(settingsTabAppearance)
 	tt.Frame()
+	press(t, tt, "Settings section Profile")
 	for _, want := range []string{"個人檔案", "選擇頭像", "會顯示在你送出的每則訊息旁。"} {
 		if !tt.HasText(want) {
 			t.Errorf("the avatar section does not show the zh-TW text %q: %q", want, tt.Texts())

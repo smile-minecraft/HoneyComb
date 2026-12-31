@@ -40,7 +40,7 @@ func TestRecoverCleansCrashLeftovers(t *testing.T) {
 		}
 	}
 
-	recovery, err := Recover(f.stateDir)
+	recovery, err := Recover(f.stateDir, f.target)
 	if err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestRecoverRemovesStaleStateTemps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recovery, err := Recover(f.stateDir)
+	recovery, err := Recover(f.stateDir, f.target)
 	if err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -142,6 +142,48 @@ func TestRecoverRemovesStaleStateTemps(t *testing.T) {
 	}
 	if _, err := os.Stat(engine.ReceiptPath()); err != nil {
 		t.Fatalf("recovery removed the receipt: %v", err)
+	}
+}
+
+// TestRecoverRefusesAJournalThatNamesAForeignFolder proves the recovery never
+// sweeps a folder the caller does not manage: a forged journal in the data
+// directory cannot delete a staging looking directory of some other place.
+func TestRecoverRefusesAJournalThatNamesAForeignFolder(t *testing.T) {
+	f := newFixture(t)
+	f.writeSkill("alpha", map[string]string{"SKILL.md": "alpha\n"})
+	engine := f.engine(WithAccountKey("codex"), WithMode(ModeCopyOnly), WithProtectCanonicalReadOnly(false))
+	if _, err := engine.Sync([]string{"alpha"}); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	foreign := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(foreign, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(foreign, "alpha"+stageMarker+"aaaaaaaaaaaa")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	journal := Journal{Version: journalVersion, AccountKey: "codex", TargetDir: foreign, StartedAt: time.Now().UTC()}
+	if err := writeJSONAtomic(engine.JournalPath(), journal); err != nil {
+		t.Fatalf("write journal: %v", err)
+	}
+
+	recovery, err := Recover(f.stateDir, f.target)
+	if err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if len(recovery.Staging) != 0 {
+		t.Fatalf("recovery staging = %v, want nothing swept", recovery.Staging)
+	}
+	if len(recovery.Errors) == 0 {
+		t.Fatal("recovery reported no error for a journal naming a foreign folder")
+	}
+	if _, err := os.Lstat(victim); err != nil {
+		t.Fatalf("the staging directory of a foreign folder was removed: %v", err)
+	}
+	if _, err := os.Stat(engine.JournalPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("journal survived recovery: %v", err)
 	}
 }
 

@@ -37,7 +37,7 @@ func (c *cli) cmdStart(args []string) int {
 	db := fs.String("db", "", "HiveWork database file")
 	addr := fs.String("addr", "", "optional authenticated loopback TCP listener")
 	check := fs.Bool("check", false, "validate the configuration and exit without serving")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

@@ -92,7 +92,7 @@ func TestADamagedKeyIsEnteredAgain(t *testing.T) {
 	model.refreshRegistry()
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Models & Keys settings page")
-	press(t, tt, "Use API key credentials")
+	press(t, tt, "Settings section Linked accounts")
 	reveal(t, tt, "Settings body", "API key kept-plan")
 	if !tt.HasText("The saved key can not be read") || !containsRenderedText(tt.Texts(), "is damaged") {
 		t.Fatalf("the page does not tell that the key is lost: status %+v, plans %+v", model.registry.credentials.Peek(), model.registry.plans.Peek())

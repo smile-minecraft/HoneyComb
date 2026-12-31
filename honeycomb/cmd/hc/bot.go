@@ -217,11 +217,13 @@ func (c *cli) cmdBotCreate(args []string) int {
 		return c.usagef("bot create: %v", err)
 	}
 	params := client.BotCreateParams{
-		Name:         name,
-		Description:  strings.TrimSpace(*description),
-		Avatar:       strings.TrimSpace(*avatar),
-		Domain:       strings.TrimSpace(*domain),
-		SystemPrompt: strings.TrimSpace(*systemPrompt),
+		Name:        name,
+		Description: strings.TrimSpace(*description),
+		Avatar:      strings.TrimSpace(*avatar),
+		Domain:      strings.TrimSpace(*domain),
+		// The prompt is the prompt: the daemon stores it as it is given, so the
+		// command sends it byte for byte and never trims what the person wrote.
+		SystemPrompt: *systemPrompt,
 		Agent:        strings.TrimSpace(*agent),
 		Account:      strings.TrimSpace(*account),
 		Options:      options,
@@ -294,17 +296,24 @@ func (c *cli) cmdBotUpdate(args []string) int {
 		flag  string
 		value string
 		out   **string
+		trim  bool
 	}{
-		{"name", *name, &params.Name},
-		{"description", *description, &params.Description},
-		{"avatar", *avatar, &params.Avatar},
-		{"domain", *domain, &params.Domain},
-		{"system-prompt", *systemPrompt, &params.SystemPrompt},
-		{"agent", *agent, &params.Agent},
-		{"account", *account, &params.Account},
+		{"name", *name, &params.Name, true},
+		{"description", *description, &params.Description, true},
+		{"avatar", *avatar, &params.Avatar, true},
+		{"domain", *domain, &params.Domain, true},
+		// The system prompt is stored exactly as it is given, so the command
+		// never trims it: the daemon keeps the prompt of a bot as it was sent.
+		{"system-prompt", *systemPrompt, &params.SystemPrompt, false},
+		{"agent", *agent, &params.Agent, true},
+		{"account", *account, &params.Account, true},
 	} {
 		if given[field.flag] {
-			*field.out = botTextPointer(strings.TrimSpace(field.value))
+			value := field.value
+			if field.trim {
+				value = strings.TrimSpace(value)
+			}
+			*field.out = botTextPointer(value)
 			changed = true
 		}
 	}
@@ -509,6 +518,7 @@ func (c *cli) cmdBotEscalate(args []string) int {
 	title := fs.String("title", "", "one line a person reads in the list of escalations")
 	question := fs.String("question", "", "what the bot wants to know")
 	context := fs.String("context", "", "what a person needs to answer, such as a command the bot stopped before running")
+	project := fs.String("project", "", "project the plan of an approval goes to")
 	var optionFlags repeatFlag
 	fs.Var(&optionFlags, "option", "answer the bot offers; repeat for several")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
@@ -539,6 +549,7 @@ func (c *cli) cmdBotEscalate(args []string) int {
 		Title:     strings.TrimSpace(*title),
 		Question:  strings.TrimSpace(*question),
 		Context:   strings.TrimSpace(*context),
+		ProjectID: strings.TrimSpace(*project),
 		Options:   []string(optionFlags),
 	}
 	var escalation client.BotEscalation

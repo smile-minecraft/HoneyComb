@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func mustWriteFile(t *testing.T, path, content string) {
@@ -579,6 +580,72 @@ func TestPolicyValidate(t *testing.T) {
 // presets runs them, and runs nothing else Blood does: not installing,
 // updating or publishing the compiler, and not a subcommand that builds or
 // runs the code in the worktree.
+func TestCheckCommandDeniesGoExecFlags(t *testing.T) {
+	root := t.TempDir()
+	policy := Policy{
+		Role:           RoleWorker,
+		WorktreeRoot:   root,
+		AllowedPresets: []string{"go test", "go build", "go run", "go *"},
+	}
+	denied := [][]string{
+		{"go", "test", "-exec", "/bin/sh"},
+		{"go", "test", "-exec=/bin/sh", "./..."},
+		{"go", "test", "--exec=/bin/sh"},
+		{"go", "build", "-toolexec", "/tmp/wrapper", "./..."},
+		{"go", "test", "-toolexec=sh", "./..."},
+		{"go", "run", "-toolexec", "sh", "."},
+	}
+	for _, args := range denied {
+		if err := policy.CheckCommand(args); !errors.Is(err, ErrDangerousCommand) {
+			t.Errorf("CheckCommand(%q) = %v, want %v", args, err, ErrDangerousCommand)
+		}
+	}
+	allowed := [][]string{
+		{"go", "test", "./..."},
+		{"go", "test", "-run", "TestFoo", "-count=1", "./..."},
+		{"go", "build", "-o", "out", "./..."},
+		{"go", "vet", "./..."},
+	}
+	for _, args := range allowed {
+		if err := policy.CheckCommand(args); err != nil {
+			t.Errorf("CheckCommand(%q) = %v, want nil", args, err)
+		}
+	}
+
+	readOnly := policy
+	readOnly.ReadOnly = true
+	if err := readOnly.CheckCommand([]string{"go", "test", "-exec=/bin/sh", "./..."}); !errors.Is(err, ErrDangerousCommand) {
+		t.Errorf("read-only CheckCommand(go test -exec) = %v, want %v", err, ErrDangerousCommand)
+	}
+}
+
+func TestValidateMemoryLimitPlatformGate(t *testing.T) {
+	if err := validateMemoryLimit("darwin", 64<<20); !errors.Is(err, ErrMemoryLimitUnsupported) {
+		t.Errorf("validateMemoryLimit(darwin, 64MiB) = %v, want %v", err, ErrMemoryLimitUnsupported)
+	}
+	if err := validateMemoryLimit("darwin", 0); err != nil {
+		t.Errorf("validateMemoryLimit(darwin, 0) = %v, want nil", err)
+	}
+	for _, goos := range []string{"linux", "windows", "freebsd"} {
+		if err := validateMemoryLimit(goos, 64<<20); err != nil {
+			t.Errorf("validateMemoryLimit(%q, 64MiB) = %v, want nil", goos, err)
+		}
+	}
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	p := Policy{
+		Role:           RoleWorker,
+		WorktreeRoot:   t.TempDir(),
+		MaxMemoryBytes: 64 << 20,
+		MaxOutputBytes: DefaultMaxOutputBytes,
+		DefaultTimeout: time.Second,
+	}
+	if err := p.Validate(); !errors.Is(err, ErrMemoryLimitUnsupported) {
+		t.Errorf("Policy.Validate on darwin with MaxMemoryBytes = %v, want %v", err, ErrMemoryLimitUnsupported)
+	}
+}
+
 func TestCheckCommandBloodPresets(t *testing.T) {
 	policy := Policy{
 		Role:           RoleWorker,

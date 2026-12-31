@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -393,6 +394,141 @@ func TestBotEscalationsAreDurableAcrossARestart(t *testing.T) {
 // TestBotDeleteClosesPendingEscalationsAndDecideRejectsBadNotes verifies that
 // deleting a bot rejects its pending escalations so no orphaned pending item
 // lingers, and that invalid UTF-8 / oversized decision notes are refused.
+// TestBotEscalationPendingRequestsAreBoundedPerBot pins the bound on the requests
+// one bot may leave waiting: a request a person still has to answer is never
+// trimmed from the list, so the list of open requests of one bot is bounded when
+// they are raised instead.
+func TestBotEscalationPendingRequestsAreBoundedPerBot(t *testing.T) {
+	daemon, _ := botTestDaemon(t)
+	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener"})
+	for i := 0; i < maxPendingEscalationsPerBot; i++ {
+		raised := botInvoke(t, daemon.handleBotEscalate, client.BotEscalateParams{
+			BotID: created.ID, Title: fmt.Sprintf("Water the bed %d", i), Question: "May I water it?",
+		}).(botEscalationAnswer)
+		if raised.Status != client.BotEscalationPending {
+			t.Fatalf("escalation %d = %+v, want a pending escalation", i, raised)
+		}
+	}
+	overflow := botInvokeErr(t, daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, Title: "Water one bed too many", Question: "May I water it?",
+	})
+	if botRPCCode(t, overflow) != codeRefused {
+		t.Fatalf("the request over the bound error = %v, want a refusal", overflow)
+	}
+	if !strings.Contains(overflow.Error(), "waiting for a person") {
+		t.Fatalf("the request over the bound error = %v, want it to name the open requests", overflow)
+	}
+	listed := botInvoke(t, daemon.handleBotEscalationList, client.BotEscalationListParams{BotID: created.ID}).([]botEscalationAnswer)
+	if len(listed) != maxPendingEscalationsPerBot {
+		t.Fatalf("open escalations = %d, want %d", len(listed), maxPendingEscalationsPerBot)
+	}
+	// A person who answers one of them makes room for the next request.
+	botInvoke(t, daemon.handleBotEscalationDecide, client.BotEscalationDecideParams{
+		EscalationID: listed[0].ID, Decision: client.BotEscalationReject, Note: "not today",
+	})
+	if raised := botInvoke(t, daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, Title: "Water the bed again", Question: "May I water it?",
+	}).(botEscalationAnswer); raised.Status != client.BotEscalationPending {
+		t.Fatalf("the request after an answer = %+v, want a pending escalation", raised)
+	}
+}
+
+// TestBotEscalationApprovalFinishesALinkThatWasNeverWritten pins the recovery of
+// an approval whose plan and lead session never reached the store: answering the
+// same request again finishes the link instead of refusing it and losing the
+// plan the person approved.
+func TestBotEscalationApprovalFinishesALinkThatWasNeverWritten(t *testing.T) {
+	ctx := testContext(t)
+	daemon, dir := botTestDaemon(t)
+	rt := botOpenRuntime(t, daemon, dir)
+	botRegisterProject(t, rt, "proj-1", "garden")
+	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener", Domain: "garden"})
+	raised := botInvoke(t, daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, ProjectID: "proj-1", Title: "Plant the tomatoes", Question: "May I plant?",
+	}).(botEscalationAnswer)
+	approved := botInvoke(t, daemon.handleBotEscalationDecide, client.BotEscalationDecideParams{
+		EscalationID: raised.ID, Decision: client.BotEscalationApprove, Note: "the south bed is free",
+	}).(botEscalationAnswer)
+	if approved.PlanID == "" || approved.LeadSessionID == "" {
+		t.Fatalf("an approved escalation = %+v, want the plan and the lead session", approved)
+	}
+
+	// The link to the plan is lost, as it is when the daemon can not write the
+	// outcome of a decision it already made.
+	daemon.botEscalations.mu.Lock()
+	for i := range daemon.botEscalations.state.Escalations {
+		if daemon.botEscalations.state.Escalations[i].ID == raised.ID {
+			daemon.botEscalations.state.Escalations[i].PlanID = ""
+			daemon.botEscalations.state.Escalations[i].LeadSessionID = ""
+		}
+	}
+	daemon.botEscalations.mu.Unlock()
+
+	linked := botInvoke(t, daemon.handleBotEscalationDecide, client.BotEscalationDecideParams{
+		EscalationID: raised.ID, Decision: client.BotEscalationApprove,
+	}).(botEscalationAnswer)
+	if linked.PlanID != approved.PlanID || linked.LeadSessionID != approved.LeadSessionID {
+		t.Fatalf("the escalation after the second answer = %+v, want plan %q and lead %q",
+			linked, approved.PlanID, approved.LeadSessionID)
+	}
+	if _, err := rt.Engine().GetWork(ctx, linked.PlanID); err != nil {
+		t.Fatalf("GetWork(%q) error = %v, want the plan the person approved", linked.PlanID, err)
+	}
+	// A decision on an escalation that is already answered with its link stays a
+	// refusal.
+	if err := botInvokeErr(t, daemon.handleBotEscalationDecide, client.BotEscalationDecideParams{
+		EscalationID: raised.ID, Decision: client.BotEscalationReject,
+	}); botRPCCode(t, err) != codeRefused {
+		t.Errorf("a second decision error = %v, want a refusal", err)
+	}
+}
+
+// TestBotDeleteAnnouncesADeletionWhoseEscalationsCouldNotBeClosed pins what a
+// delete reports when the escalation store can not be written: the bot left the
+// list, so the removal is still announced, and the store that kept its requests
+// open is named instead of the answer staying silent.
+func TestBotDeleteAnnouncesADeletionWhoseEscalationsCouldNotBeClosed(t *testing.T) {
+	daemon, dir := botTestDaemon(t)
+	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener"})
+	botInvoke(t, daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, Title: "Plant the tomatoes", Question: "May I plant?",
+	})
+	blocked := filepath.Join(dir, "blocked-escalations")
+	if err := os.WriteFile(blocked, []byte("in the way"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	original := daemon.botEscalations.path
+	daemon.botEscalations.path = filepath.Join(blocked, botEscalationsFileName)
+	t.Cleanup(func() { daemon.botEscalations.path = original })
+
+	before := int64(len(botEventTypes(t, daemon, 0)))
+	botInvoke(t, daemon.handleBotDelete, map[string]string{"id": created.ID})
+
+	if bots := botInvoke(t, daemon.handleBotList, client.BotListParams{}).([]client.BotInfo); len(bots) != 0 {
+		t.Fatalf("bot.list = %+v, want the bot gone", bots)
+	}
+	botWantEvent(t, botEventTypes(t, daemon, 0)[before:], client.EventBotDeleted)
+	if !daemon.botEscalations.hasPending(created.ID) {
+		t.Fatal("the escalation was closed although the store could not be written, want the rollback kept")
+	}
+}
+
+// TestEscalationEngineFailureIsReportedAsInternal pins the classification of a
+// failure behind an escalation: a request the HiveWork engine refuses stays an
+// invalid-params answer, while a failure inside the engine is an internal error
+// and never a mistake the caller made.
+func TestEscalationEngineFailureIsReportedAsInternal(t *testing.T) {
+	if code := botRPCCode(t, engineRefusalError(errors.New("INVALID_ARGUMENT: title is required"))); code != codeInvalidParams {
+		t.Errorf("a refusal of the engine = %d, want invalid-params", code)
+	}
+	if code := botRPCCode(t, engineRefusalError(errors.New("NOT_FOUND: no such project"))); code != codeInvalidParams {
+		t.Errorf("a project the engine does not know = %d, want invalid-params", code)
+	}
+	if code := botRPCCode(t, engineRefusalError(errors.New("database is locked"))); code != codeInternalError {
+		t.Errorf("a failure inside the engine = %d, want an internal error", code)
+	}
+}
+
 func TestBotDeleteClosesPendingEscalationsAndDecideRejectsBadNotes(t *testing.T) {
 	daemon, _ := botTestDaemon(t)
 	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener"})

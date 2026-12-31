@@ -383,7 +383,6 @@ func (m *Model) botsSection() {
 		m.settingsHint("The bots show here once the background service runs.")
 		return
 	}
-	m.botsEditorView()
 	bots := state.bots.Get()
 	if len(bots) == 0 {
 		m.botsEmptyState()
@@ -471,14 +470,15 @@ func (m *Model) botRow(bot daemonlink.NativeBot) {
 	})
 }
 
-// botsEditorView draws the minimal inline form of the bot being created or
-// edited. A window that plugged a full bot editor in never draws it.
+// botsEditorView draws the minimal form of the bot being created or edited
+// inside the right-hand drawer of the settings window, so the bot list stays on
+// screen behind it. A window that plugged a full bot editor in never draws it.
 func (m *Model) botsEditorView() {
 	form := &m.botsPanel().editor
 	if !form.open {
 		return
 	}
-	ui.Column().Label("Bot form").Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+	ui.Column().Label("Bot form").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Text(func() string {
 			if form.editing != "" {
 				return m.t("Edit the bot")

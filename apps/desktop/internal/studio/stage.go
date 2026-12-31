@@ -103,6 +103,7 @@ func (m *Model) stageView() {
 		// hands the focus back to it after a panel that owned the keyboard
 		// closed, so Escape reaches the stage key handler that closes them.
 		m.stageCanvasFocus = func() { canvas.Focus() }
+		m.stageCanvasEl = canvas
 		canvas.Repaint()
 	})
 }
@@ -168,7 +169,8 @@ func (m *Model) clickStage(x, y float32) {
 		return
 	}
 	if m.shell.Stage().View() == stage.ViewKanban {
-		if item, ok := m.shell.Stage().Kanban().OwnerAt(point); ok {
+		board := m.shell.Stage().Kanban()
+		if item, ok := board.OwnerAt(point); ok {
 			if session, found := m.sessionByID(firstToken(item.WorkerSessionID, item.Owner)); found {
 				m.act(func() error {
 					if !m.shell.SidebarVisible() {
@@ -187,9 +189,32 @@ func (m *Model) clickStage(x, y float32) {
 			}
 			return
 		}
+		// A press on a card body opens the card and its Inspector. The board
+		// alone answers it on the canvas, where nothing of the expansion is a
+		// control assistive technology can read; the Inspector is the native
+		// panel of that card, so the press shows the task it landed on.
+		if card, ok := board.CardAt(point); ok {
+			m.act(func() error {
+				outcome, err := m.shell.ClickStage(point)
+				m.echoSent(outcome)
+				return err
+			})
+			if board.Expanded(card.Item.ID) {
+				m.openInspector(card.Item.ID)
+			} else if m.inspectorOpenWorkID() == card.Item.ID {
+				m.clearInspector()
+			}
+			return
+		}
 	}
 	m.act(func() error {
-		outcome, err := m.shell.ClickStage(point)
+		// The hex map paints its info card as a native panel, so a press the
+		// panel did not claim belongs to the tile under it.
+		click := m.shell.ClickStage
+		if m.shell.Stage().View() == stage.ViewHexMap {
+			click = m.shell.ClickHexCanvas
+		}
+		outcome, err := click(point)
 		m.echoSent(outcome)
 		return err
 	})
@@ -265,6 +290,8 @@ func (m *Model) stageKey(k ui.KeyEvent) bool {
 			return false
 		}
 		return m.stageHexKey(stage.KeyEnter)
+	case ui.KeyPageUp, ui.KeyPageDown, ui.KeyHome, ui.KeyEnd:
+		return m.stageConversationKey(k.Key)
 	default:
 		return false
 	}

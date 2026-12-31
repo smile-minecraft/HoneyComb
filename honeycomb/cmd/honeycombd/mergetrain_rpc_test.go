@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/mergetrain"
@@ -265,6 +266,144 @@ func TestTheMergeTrainEnqueueAndCancelAreLocalOnly(t *testing.T) {
 	// A pull request that is not waiting any more is not withdrawn twice.
 	if err := d.try(client.MethodPRTrainCancel, client.PRTrainCancelRequest{PullRequestNumber: 41}, nil); err == nil {
 		t.Error("a second cancel of a withdrawn pull request was answered")
+	}
+}
+
+// TestAWithdrawnPullRequestKeepsTheReasonTheCallerGave pins what the reason of
+// pr.train.cancel is for: it is what the person who enqueued the pull request
+// reads when they ask why it left the train, so it travels into the queue
+// instead of a wording the train made up.
+func TestAWithdrawnPullRequestKeepsTheReasonTheCallerGave(t *testing.T) {
+	d := startAgentDaemon(t)
+	mergeTrainOver(t, d.daemon, d.project.ID)
+
+	d.call(client.MethodPRTrainEnqueue, client.PRTrainEnqueueRequest{
+		BaseBranch:   "main",
+		PullRequests: []client.PRTrainEnqueueItem{{PullRequestNumber: 44, HeadSHA: mergeTrainHead, BranchName: "feat/kept-reason"}},
+	}, nil)
+	var snapshot protocol.MergeTrainSnapshot
+	d.call(client.MethodPRTrainCancel, client.PRTrainCancelRequest{PullRequestNumber: 44, Reason: "the branch is being rewritten"}, &snapshot)
+	if len(snapshot.Items) != 1 {
+		t.Fatalf("the train after the cancel = %+v, want the withdrawn pull request", snapshot.Items)
+	}
+	if got := snapshot.Items[0].Reason; got != "the branch is being rewritten" {
+		t.Errorf("reason = %q, want the reason the caller gave", got)
+	}
+
+	// A cancel that names no reason still says what became of the entry.
+	d.call(client.MethodPRTrainEnqueue, client.PRTrainEnqueueRequest{
+		BaseBranch:   "main",
+		PullRequests: []client.PRTrainEnqueueItem{{PullRequestNumber: 45, HeadSHA: mergeTrainHead, BranchName: "feat/no-reason"}},
+	}, nil)
+	d.call(client.MethodPRTrainCancel, client.PRTrainCancelRequest{PullRequestNumber: 45}, &snapshot)
+	for _, item := range snapshot.Items {
+		if item.PullRequestNumber == 45 && strings.TrimSpace(item.Reason) == "" {
+			t.Errorf("the withdrawn pull request #45 names no reason: %+v", item)
+		}
+	}
+}
+
+// TestARefusalTheSnapshotHasNoNameForIsNotCalledARedCheck pins how a refusal of
+// the train reaches a snapshot: a conflict, a scope violation and red checks
+// keep their own name, and a refusal the protocol has no state for (a head that
+// moved, a pull request that was closed, another base branch, attempts used up)
+// is reported as an entry that left the queue and has to be enqueued again, with
+// the reason of the train in the text. Calling it a red check sends the reader
+// to the wrong place.
+func TestARefusalTheSnapshotHasNoNameForIsNotCalledARedCheck(t *testing.T) {
+	cases := []struct {
+		reason string
+		want   protocol.MergeTrainItemState
+	}{
+		{mergetrain.ReasonScopeViolation, protocol.MergeTrainStateScopeViolation},
+		{mergetrain.ReasonMergeConflict, protocol.MergeTrainStateConflict},
+		{mergetrain.ReasonChecksFailed, protocol.MergeTrainStateChecksFailed},
+		{mergetrain.ReasonHeadMoved, protocol.MergeTrainStateCanceled},
+		{mergetrain.ReasonPullRequestClosed, protocol.MergeTrainStateCanceled},
+		{mergetrain.ReasonBaseBranchMismatch, protocol.MergeTrainStateCanceled},
+		{mergetrain.ReasonAttemptsExhausted, protocol.MergeTrainStateCanceled},
+	}
+	for _, tc := range cases {
+		entry := mergetrain.Entry{
+			EntryID: "e-1", Repo: "honeycomb/test", Number: 51,
+			State: mergetrain.StateRejected, Reason: tc.reason,
+			Detail: "what refused it: " + tc.reason,
+		}
+		if got := mergeTrainItemState(entry); got != tc.want {
+			t.Errorf("state of a rejection by %q = %q, want %q", tc.reason, got, tc.want)
+		}
+		item := mergeTrainItem(entry)
+		if item.Reason == "" {
+			t.Errorf("the snapshot item of a rejection by %q names no reason", tc.reason)
+		}
+	}
+}
+
+// TestAnEnqueuedPullRequestKeepsTheScopeTheCallerNamed pins the scope a call
+// hands in: the paths the pull request may touch travel with it into the queue,
+// so the train can refuse a file outside them before it merges anything.
+func TestAnEnqueuedPullRequestKeepsTheScopeTheCallerNamed(t *testing.T) {
+	d := startAgentDaemon(t)
+	mergeTrainOver(t, d.daemon, d.project.ID)
+	raw, err := json.Marshal(map[string]any{
+		"baseBranch": "main",
+		"pullRequests": []map[string]any{{
+			"pullRequestNumber": 43, "headSha": mergeTrainHead, "branchName": "feat/scope",
+			"scopePaths": []string{" honeycomb/** ", "", "  honeycomb/cmd/hc/**  "},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.daemon.handlePRTrainEnqueue(context.Background(), raw); err != nil {
+		t.Fatalf("pr.train.enqueue with a scope = %v", err)
+	}
+	train, err := d.daemon.mergeTrain.running(context.Background())
+	if err != nil {
+		t.Fatalf("merge train: %v", err)
+	}
+	status := train.Status()
+	if len(status.Queued) != 1 {
+		t.Fatalf("the queue = %+v, want pull request #43 waiting", status.Queued)
+	}
+	want := []string{"honeycomb/**", "honeycomb/cmd/hc/**"}
+	if !slices.Equal(status.Queued[0].ScopePaths, want) {
+		t.Errorf("scope of the queued pull request = %v, want %v", status.Queued[0].ScopePaths, want)
+	}
+}
+
+// TestTheRebaseBudgetOfThePolicyReachesTheTrain pins the one field of the policy
+// the train did not read: a person who sets how long one rebase may take gets a
+// train that gives up on a head after that long.
+func TestTheRebaseBudgetOfThePolicyReachesTheTrain(t *testing.T) {
+	d := startAgentDaemon(t)
+	mergeTrainOver(t, d.daemon, d.project.ID)
+
+	policy := protocol.DefaultMergeTrainPolicy()
+	policy.RebaseTimeoutSeconds = 90
+	var view client.PRTrainPolicyView
+	d.call(client.MethodPRTrainPolicySet, policy, &view)
+	if view.Policy.RebaseTimeoutSeconds != 90 {
+		t.Fatalf("the stored policy = %+v, want a rebase budget of 90 seconds", view.Policy)
+	}
+	train, err := d.daemon.mergeTrain.running(context.Background())
+	if err != nil {
+		t.Fatalf("merge train: %v", err)
+	}
+	if got := train.Config().RebaseTimeout; got != 90*time.Second {
+		t.Errorf("the rebase budget of the train = %s, want the 90s the policy names", got)
+	}
+
+	// The default the policy ships with is what a train opened without one runs.
+	policy = protocol.DefaultMergeTrainPolicy()
+	d.call(client.MethodPRTrainPolicySet, policy, &view)
+	train, err = d.daemon.mergeTrain.running(context.Background())
+	if err != nil {
+		t.Fatalf("merge train: %v", err)
+	}
+	want := time.Duration(policy.RebaseTimeoutSeconds) * time.Second
+	if got := train.Config().RebaseTimeout; got != want {
+		t.Errorf("the rebase budget of the train = %s, want the default of %s", got, want)
 	}
 }
 

@@ -121,6 +121,17 @@ func (t *intellectEventTracker) track(events []gateway.GatewayEvent) []string {
 	return out
 }
 
+// forget drops one session from the tracker, so a session that left the daemon
+// and keeps no usage reading stops being read by every later pass of the loop.
+func (t *intellectEventTracker) forget(sessionID string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	delete(t.sessions, sessionID)
+	t.mu.Unlock()
+}
+
 // scannedSeq reports the highest event sequence the tracker already ingested.
 func (t *intellectEventTracker) scannedSeq() int64 {
 	t.mu.Lock()
@@ -169,6 +180,11 @@ func (d *Daemon) intellectObservation(ctx context.Context, tracker *intellectEve
 			})
 		}
 	}
+	// A bot the daemon keeps asks a person too. Its open requests are human gates
+	// exactly like an approval card of the supervision tree, so a rule that
+	// reports waiting decisions reports them as well instead of seeing a bot that
+	// waits forever as an idle one.
+	obs.Gates = append(obs.Gates, d.botEscalationGates()...)
 
 	hive := rt.Engine()
 	if hive == nil {
@@ -208,6 +224,32 @@ func (d *Daemon) intellectObservation(ctx context.Context, tracker *intellectEve
 	}
 	obs.Gates = append(obs.Gates, intellectLoopBreakerGates(obs.Work)...)
 	return obs, nil
+}
+
+// botEscalationGates reports the escalations of the bots this daemon keeps that
+// a person still has to answer. A daemon without an escalation store, as a test
+// builds one, has none.
+func (d *Daemon) botEscalationGates() []intellect.GateObservation {
+	if d.botEscalations == nil {
+		return nil
+	}
+	pending := d.botEscalations.pending()
+	out := make([]intellect.GateObservation, 0, len(pending))
+	for _, escalation := range pending {
+		title := strings.TrimSpace(escalation.Title)
+		if title == "" {
+			title = strings.TrimSpace(escalation.Question)
+		}
+		out = append(out, intellect.GateObservation{
+			GateID:       escalation.ID,
+			Kind:         intellect.GateBotEscalation,
+			Title:        title,
+			ProjectID:    escalation.ProjectID,
+			Priority:     string(protocol.PriorityHigh),
+			WaitingSince: escalation.CreatedAt,
+		})
+	}
+	return out
 }
 
 // intellectLoopBreakerGates reports the work items the loop breaker blocked as
@@ -392,6 +434,13 @@ func (d *Daemon) intellectContexts(tracker *intellectEventTracker) []intellect.C
 	for _, sessionID := range sessions {
 		snapshot, ok := d.readModels.UsageSnapshot(sessionID)
 		if !ok {
+			// A session that is gone and keeps no usage reading is forgotten for
+			// good. Without this the tracker holds every session the daemon ever
+			// saw, and the loop reads one snapshot per session for the rest of
+			// its life.
+			if _, live := d.sessions.Find(sessionID); !live {
+				tracker.forget(sessionID)
+			}
 			continue
 		}
 		observation := intellect.ContextObservation{

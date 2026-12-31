@@ -32,6 +32,11 @@ import (
 	"time"
 )
 
+// DefaultRebaseTimeout is how long one head may take to be rebased and merged
+// onto the base branch when the configuration does not say. It matches the
+// default the protocol gives a person to change.
+const DefaultRebaseTimeout = 10 * time.Minute
+
 // State is where a queued pull request stands in the train.
 type State string
 
@@ -334,6 +339,12 @@ type Config struct {
 	DeleteBranchAfterMerge *bool
 	// PollInterval is how long Run waits between steps. Defaults to 5s.
 	PollInterval time.Duration
+	// RebaseTimeout is how long one head may take to be rebased and merged onto
+	// the base branch before the round gives up on it. It is the budget a policy
+	// sets per rebase, so a machine that is merely slow never has its pull
+	// requests evicted: the entry keeps its place and the next round tries again.
+	// Defaults to DefaultRebaseTimeout, and 0 means the default.
+	RebaseTimeout time.Duration
 	// Now is the clock. Tests replace it; production leaves it nil.
 	Now func() time.Time
 	// Logf receives one line per non-fatal failure. Nil discards them.
@@ -361,6 +372,9 @@ func (c Config) withDefaults() Config {
 	if out.PollInterval == 0 {
 		out.PollInterval = 5 * time.Second
 	}
+	if out.RebaseTimeout == 0 {
+		out.RebaseTimeout = DefaultRebaseTimeout
+	}
 	if out.Now == nil {
 		out.Now = time.Now
 	}
@@ -385,6 +399,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("%w: Config.MaxAttempts is %d, want at least 1", ErrInvalidRequest, c.MaxAttempts)
 	case c.PollInterval <= 0:
 		return fmt.Errorf("%w: Config.PollInterval is %s, want a positive duration", ErrInvalidRequest, c.PollInterval)
+	case c.RebaseTimeout < 0:
+		return fmt.Errorf("%w: Config.RebaseTimeout is %s, want a positive duration", ErrInvalidRequest, c.RebaseTimeout)
 	}
 	if _, err := validateMergeMethod(c.MergeMethod); err != nil {
 		return err

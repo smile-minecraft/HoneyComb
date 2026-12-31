@@ -2,6 +2,7 @@ package mergetrain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -201,10 +202,18 @@ func mintEntryID(number int, seq int) string {
 // enqueued again afterwards. Only the entry that is still waiting is the pull
 // request the caller means, so the history is never touched.
 func (t *Train) Cancel(number int) (Entry, bool, error) {
+	return t.CancelWithReason(number, "")
+}
+
+// CancelWithReason cancels the waiting entry of one pull request and keeps the
+// reason the caller gave as the detail of the entry, which is what the people
+// who ask why it left the train are shown. A cancel without a reason is Cancel.
+func (t *Train) CancelWithReason(number int, reason string) (Entry, bool, error) {
 	repo := t.cfg.Repo
 	return t.cancelEntry(
 		func(entry Entry) bool { return entry.Repo == repo && entry.Number == number },
 		fmt.Errorf("%w: pull request #%d", ErrNotFound, number),
+		reason,
 	)
 }
 
@@ -212,6 +221,12 @@ func (t *Train) Cancel(number int) (Entry, bool, error) {
 // entry id Enqueue handed out. It is the way to cancel an entry of a pull
 // request that has been enqueued more than once.
 func (t *Train) CancelEntry(entryID string) (Entry, bool, error) {
+	return t.CancelEntryWithReason(entryID, "")
+}
+
+// CancelEntryWithReason cancels exactly one queue entry and keeps the reason its
+// caller gave, the way CancelWithReason does for a pull request.
+func (t *Train) CancelEntryWithReason(entryID string, reason string) (Entry, bool, error) {
 	id := strings.TrimSpace(entryID)
 	if id == "" || hasControl(id) {
 		return Entry{}, false, fmt.Errorf("%w: %q is not a usable entry id", ErrInvalidRequest, entryID)
@@ -219,11 +234,23 @@ func (t *Train) CancelEntry(entryID string) (Entry, bool, error) {
 	return t.cancelEntry(
 		func(entry Entry) bool { return entry.EntryID == id },
 		fmt.Errorf("%w: entry %q", ErrNotFound, id),
+		reason,
 	)
 }
 
+// cancelDetail is what a cancelled entry says about why it left the train: the
+// reason its caller gave when there was one, and the wording the train gives
+// itself when there was none.
+func cancelDetail(reason string) string {
+	detail := strings.TrimSpace(reason)
+	if detail == "" {
+		return "cancelled by a caller before it landed"
+	}
+	return detail
+}
+
 // cancelEntry cancels the first entry the match function accepts.
-func (t *Train) cancelEntry(match func(Entry) bool, missing error) (Entry, bool, error) {
+func (t *Train) cancelEntry(match func(Entry) bool, missing error, reason string) (Entry, bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -236,7 +263,7 @@ func (t *Train) cancelEntry(match func(Entry) bool, missing error) (Entry, bool,
 		cancelled := entry
 		cancelled.State = StateCancelled
 		cancelled.Reason = ReasonCancelled
-		cancelled.Detail = "cancelled by a caller before it landed"
+		cancelled.Detail = cancelDetail(reason)
 		cancelled.CompletedAt = &now
 		cancelled.UpdatedAt = now
 		t.doc.Entries[i] = cancelled
@@ -653,8 +680,19 @@ func (t *Train) integrate(ctx context.Context, report *StepReport, base string, 
 			})
 			continue
 		}
-		result, err := t.git.MergeIntoWorktree(ctx, worktree, sha)
+		// One rebase of one head gets the budget the policy sets for it. A head
+		// that runs past it is given up on: the worktree may hold half a merge,
+		// so the batch stops here, nothing is pushed, and the next round starts
+		// from a worktree of its own.
+		mergeCtx, cancelMerge := context.WithTimeout(ctx, t.cfg.RebaseTimeout)
+		result, err := t.git.MergeIntoWorktree(mergeCtx, worktree, sha)
+		ranOut := errors.Is(mergeCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		cancelMerge()
 		if err != nil {
+			if ranOut {
+				t.noteEntry(report, c.entry, fmt.Sprintf("rebase of %s ran past the %s this policy gives one rebase; the batch stops here", shortSHA(sha), t.cfg.RebaseTimeout))
+				return nil
+			}
 			t.noteEntry(report, c.entry, fmt.Sprintf("merge %s: %v", shortSHA(sha), err))
 			continue
 		}
@@ -684,12 +722,38 @@ func (t *Train) integrate(ctx context.Context, report *StepReport, base string, 
 		}
 	}
 
+	// The base branch is read again right before the push. A base that moved
+	// while the batch was integrated would refuse the push, and the refusal would
+	// look like the fault of the pull requests in it; instead the round is
+	// dropped, no attempt is spent, and the next round integrates the same batch
+	// on the base that is there now.
+	current, err := t.git.FetchBase(ctx, t.cfg.RepoDir, t.cfg.Remote, t.cfg.BaseBranch)
+	if err != nil {
+		t.note(report, fmt.Sprintf("batch %s not pushed: base branch %s could not be read again: %v", batchID, t.cfg.BaseBranch, err))
+		return nil
+	}
+	if !sameCommit(current, base) {
+		t.note(report, fmt.Sprintf("batch %s not pushed: base branch %s moved from %s to %s while the batch was integrated", batchID, t.cfg.BaseBranch, shortSHA(base), shortSHA(current)))
+		return nil
+	}
+
 	refspec := fmt.Sprintf("HEAD:refs/heads/%s", t.cfg.BaseBranch)
 	if err := t.git.PushBranch(ctx, worktree, t.cfg.Remote, refspec); err != nil {
-		// The base branch moved under the batch. Nothing is lost: the members
-		// stay queued and the next round pre-integrates them again.
 		report.PushError = err.Error()
+		// A push the remote refuses is either the base moving in the small window
+		// between the check above and the push, or a failure of this round. Only
+		// the second is the fault of the pull requests in the batch: the first
+		// leaves them queued with the attempts they had, so a base that keeps
+		// moving never uses up the attempts of the work waiting for it.
+		moved := false
+		if after, readErr := t.git.FetchBase(ctx, t.cfg.RepoDir, t.cfg.Remote, t.cfg.BaseBranch); readErr == nil && !sameCommit(after, base) {
+			moved = true
+		}
 		for _, l := range landedPRs {
+			if moved {
+				t.note(report, fmt.Sprintf("batch %s not pushed: base branch %s moved under it, so %s keeps its place", batchID, t.cfg.BaseBranch, l.candidate.entry.Key()))
+				continue
+			}
 			t.noteEntry(report, l.candidate.entry, fmt.Sprintf("push rejected: %v", err))
 		}
 		return nil

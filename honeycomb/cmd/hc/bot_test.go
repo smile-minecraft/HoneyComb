@@ -606,6 +606,36 @@ func TestBotCreateSendsTheDocumentedPayload(t *testing.T) {
 	}
 }
 
+// TestBotCommandsSendTheSystemPromptAsGiven pins that the prompt of a bot is
+// stored as the person wrote it: the command sends the text byte for byte, with
+// the leading and trailing whitespace it carries, on create and on update alike.
+func TestBotCommandsSendTheSystemPromptAsGiven(t *testing.T) {
+	const prompt = "  answer in short sentences\n\n"
+	fake := newFakeDaemon(t)
+	seedBotDaemon(t, fake)
+	c, _, stderr := newTestCLI(fake)
+	if code := c.run([]string{"bot", "create", "Helper", "--system-prompt", prompt}); code != exitOK {
+		t.Fatalf("run(bot create) = %d, want 0: %s", code, stderr.String())
+	}
+	var created client.BotCreateParams
+	if err := json.Unmarshal(fake.params[client.MethodBotCreate], &created); err != nil {
+		t.Fatalf("decode the bot.create params: %v", err)
+	}
+	if created.SystemPrompt != prompt {
+		t.Fatalf("the created prompt = %q, want %q", created.SystemPrompt, prompt)
+	}
+	if code := c.run([]string{"bot", "update", "bot-1", "--system-prompt", prompt}); code != exitOK {
+		t.Fatalf("run(bot update) = %d, want 0: %s", code, stderr.String())
+	}
+	var updated client.BotUpdateParams
+	if err := json.Unmarshal(fake.params[client.MethodBotUpdate], &updated); err != nil {
+		t.Fatalf("decode the bot.update params: %v", err)
+	}
+	if updated.SystemPrompt == nil || *updated.SystemPrompt != prompt {
+		t.Fatalf("the updated prompt = %v, want %q", updated.SystemPrompt, prompt)
+	}
+}
+
 // TestBotCreateDisabledAsksForABotThatStaysOff pins that --disabled is sent as
 // an explicit false, which the daemon tells apart from a bot it decides on.
 func TestBotCreateDisabledAsksForABotThatStaysOff(t *testing.T) {
@@ -754,6 +784,7 @@ func TestBotEscalateSendsTheRequest(t *testing.T) {
 	code := c.run([]string{
 		"bot", "escalate", "bot-1",
 		"--session", "sess-1",
+		"--project", "proj-1",
 		"--title", "run the migration",
 		"--question", "may I run the migration of the garden database",
 		"--context", "psql -f migrate.sql",
@@ -775,6 +806,9 @@ func TestBotEscalateSendsTheRequest(t *testing.T) {
 	}
 	if sent.Context != "psql -f migrate.sql" {
 		t.Fatalf("context = %q, want what the person needs to answer", sent.Context)
+	}
+	if sent.ProjectID != "proj-1" {
+		t.Fatalf("project = %q, want the project the plan of an approval goes to", sent.ProjectID)
 	}
 	if len(sent.Options) != 2 || sent.Options[0] != "approve" || sent.Options[1] != "reject" {
 		t.Fatalf("options = %v, want the two answers the bot offers", sent.Options)

@@ -278,6 +278,21 @@ func (c *Controller) Click(p Point) Outcome {
 	return out
 }
 
+// ClickHexCanvas resolves a press on the hex map of a host that floats the info
+// card as a native panel: the press the panel did not claim belongs to the tile
+// under it. Every other view keeps the plain Click path.
+func (c *Controller) ClickHexCanvas(p Point) Outcome {
+	if c.view != ViewHexMap {
+		return c.Click(p)
+	}
+	out := c.hexMap.ClickThrough(p)
+	if out.Action == ActionLocateInHexMap {
+		return c.LocateInHexMap(out.WorkID)
+	}
+	out.View = c.view
+	return out
+}
+
 // Key routes a key press to the active view. The digits
 // 1, 2, and 3 jump straight to a view. Tab is not among the keys: it moves the
 // focus through the window.

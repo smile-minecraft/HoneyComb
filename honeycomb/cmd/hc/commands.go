@@ -83,7 +83,7 @@ func (c *cli) cmdStatus(args []string) int {
 	fs := flag.NewFlagSet("hc status", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 
@@ -135,7 +135,7 @@ func (c *cli) cmdPair(args []string) int {
 	socket := fs.String("socket", "", "daemon unix socket path")
 	name := fs.String("name", "", "name of the device that will pair")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 
@@ -178,7 +178,7 @@ func (c *cli) cmdPair(args []string) int {
 func (c *cli) cmdRevoke(args []string) int {
 	fs := flag.NewFlagSet("hc revoke", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 1 {
@@ -216,7 +216,7 @@ func (c *cli) cmdPlugin(args []string) int {
 	fs := flag.NewFlagSet("hc plugin "+action, flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args[1:]); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args[1:])); !ok {
 		return code
 	}
 
@@ -301,7 +301,7 @@ func (c *cli) cmdTheme(args []string) int {
 	fs := flag.NewFlagSet("hc theme "+action, flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args[1:]); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args[1:])); !ok {
 		return code
 	}
 
@@ -409,7 +409,7 @@ func (c *cli) cmdWork(args []string) int {
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
 	var statuses stringListFlag
 	fs.Var(&statuses, "status", "restrict to a status; repeat or comma separate")
-	if code, ok := c.parseFlags(fs, args[1:]); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args[1:])); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -475,7 +475,7 @@ func (c *cli) cmdNotify(args []string) int {
 	fs := flag.NewFlagSet("hc notify", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -511,7 +511,7 @@ func (c *cli) cmdNotifyRead(args []string) int {
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
 	var ids stringListFlag
 	fs.Var(&ids, "id", "notification id to acknowledge; repeat for several")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -597,7 +597,7 @@ func (c *cli) cmdEvents(args []string) int {
 	follow := fs.Bool("follow", false, "stream events until interrupted or the limit is reached")
 	limit := fs.Int("limit", 0, "stop after this many events")
 	asJSON := fs.Bool("json", false, "print events as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -740,7 +740,7 @@ func compactEventPayload(raw json.RawMessage) string {
 func (c *cli) cmdVersion(args []string) int {
 	fs := flag.NewFlagSet("hc version", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if *asJSON {

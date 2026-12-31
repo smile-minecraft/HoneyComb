@@ -606,7 +606,7 @@ func (s *Service) CreateWork(ctx context.Context, in CreateInput) (Work, error) 
 		requireRepro = true
 	}
 
-	baseCommit, err := validateBaseCommit(in.BaseCommit)
+	baseCommit, err := validateCommitSHA(baseCommitField, in.BaseCommit)
 	if err != nil {
 		return Work{}, err
 	}
@@ -669,23 +669,33 @@ func (s *Service) CreateWork(ctx context.Context, in CreateInput) (Work, error) 
 	return *work, nil
 }
 
-// validateBaseCommit accepts an empty value or a full lowercase/uppercase
-// hex commit object ID (40 chars for SHA-1, 64 chars for SHA-256). Symbolic
-// refs such as HEAD, revision expressions, and flag-like values are rejected
-// so callers cannot pin base_commit to a moving or unverified target.
-func validateBaseCommit(raw string) (string, error) {
+// Field names used when a commit object id fails validation.
+const (
+	baseCommitField      = "base_commit"
+	completedCommitField = "completed_commit"
+)
+
+// validateCommitSHA accepts an empty value or a full lowercase/uppercase hex
+// commit object ID (40 chars for SHA-1, 64 chars for SHA-256). Symbolic refs
+// such as HEAD, revision expressions, and flag-like values are rejected so
+// callers cannot pin a commit to a moving or unverified target. field names the
+// value in the error, so base_commit and completed_commit share one rule.
+func validateCommitSHA(field, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
 	}
+	invalid := func() error {
+		return newError(CodeInvalidArgument, field+" must be a full 40- or 64-character hex commit SHA", map[string]any{field: trimmed})
+	}
 	if len(trimmed) != 40 && len(trimmed) != 64 {
-		return "", newError(CodeInvalidArgument, "base_commit must be a full 40- or 64-character hex commit SHA", map[string]any{"base_commit": trimmed})
+		return "", invalid()
 	}
 	for i := 0; i < len(trimmed); i++ {
 		c := trimmed[i]
 		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 		if !isHex {
-			return "", newError(CodeInvalidArgument, "base_commit must be a full 40- or 64-character hex commit SHA", map[string]any{"base_commit": trimmed})
+			return "", invalid()
 		}
 	}
 	return strings.ToLower(trimmed), nil

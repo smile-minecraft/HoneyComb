@@ -12,7 +12,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 ## 安裝方式
 
-最新版本是 `0.2.0`，於 2026-12-24 發布，請前往 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載。
+最新版本是 `0.3.1`，於 2026-12-31 發布，請前往 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載。
 
 ### macOS（Apple Silicon）
 
@@ -20,7 +20,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 2. 開啟映像檔，將 `HoneyComb Studio.app` 拖入「應用程式」資料夾。
 3. App 已經內含 `honeycombd`、`hc`、`hivework` 與 `workbee`，不需要另外下載背景程式。
 
-映像檔已經過簽章與 Apple 公證。如果你正在使用 `0.1.0`，請手動下載一次 `0.2.0`，因為 `0.1.0` 沒有更新功能；之後的版本可以直接在 App 內更新。
+映像檔已經過簽章與 Apple 公證。如果你正在使用 `0.1.0`，請手動下載一次 `0.3.1`，因為 `0.1.0` 沒有更新功能；之後的版本可以直接在 App 內更新。
 
 ### Windows 與 Linux
 
@@ -63,7 +63,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 - 對話（Conversation）：即時串流代理訊息、工具呼叫步驟、行內差異與互動卡片，並在代理詢問權限時直接回覆。
   - 選擇模型與思考強度：在訊息輸入框下方直接挑選代理的模型（`Model`）與思考強度（`Thought level`），選項超過 8 個時提供搜尋框。系統會依代理與帳號記住上次選擇供下次新對話使用；執行中的對話變更後將於下一則訊息生效。
   - 多個代理帳號與新對話選帳號：對於支援以官方環境變數隔離設定目錄的代理（`Claude Code` 使用 `CLAUDE_CONFIG_DIR`、`Codex` 使用 `CODEX_HOME`、`Pi` 使用 `PI_CODING_AGENT_DIR`），可在「設定 → Agents & ACP」新增、重新命名、於隔離的 Studio 終端機登入，或移除帳號（可選是否刪除設定資料夾）；開新對話時可直接在輸入框下方選擇要使用的帳號。
-  - 貼上與拖入圖片：支援在輸入框貼上剪貼簿圖片、拖入圖片檔或按附加按鈕選檔（支援 PNG、JPEG、GIF、WebP；每則訊息最多 4 張、單張上限 3840 KiB、總計上限 10 MB；過大的 PNG／JPEG 截圖會自動等比例縮圖至最長邊 2576 像素內重新編碼）。送出後於對話紀錄顯示縮圖，點擊可全螢幕檢視（按 `Esc` 關閉）。
+  - 貼上與拖入圖片：支援在輸入框貼上剪貼簿圖片、拖入圖片檔或按附加按鈕選檔（支援 PNG、JPEG、GIF、WebP；每則訊息最多 8 個附件、圖片單張上限 3840 KiB、其他檔案單檔上限 10 MiB、總計上限 20 MiB；過大的 PNG／JPEG 截圖會自動等比例縮圖至最長邊 2576 像素內重新編碼）。送出後於對話紀錄顯示縮圖，點擊可全螢幕檢視（按 `Esc` 關閉）。
   - Lead 提示詞注入與系統內建技能：
     - 每個新開啟的代理對話會在開始首輪對話時，於送往代理的首則訊息前附加精簡的英文系統提示詞（`<honeycomb_context>`），但不寫入對話紀錄或對話氣泡；由 `ResumeID` 接續的既有對話不會重複注入。
     - 頂層對話以 `lead` 角色啟動（接收雙池配額、協作規則與受 token 上限約束的技能索引），派出的子對話則只接收精簡的 `worker` 範圍邊界指示。程式碼、指令、檔案路徑、識別字、commit 與 PR 一律維持英文，解釋與回覆語言則依設定的「Response language」（`auto`、`en`、`zh-TW`、`zh-CN`、`ja` 或最長 64 字元的自訂語言）加上最多 8 KiB 的額外規則控制。
@@ -199,6 +199,8 @@ CGO_ENABLED=0 go build ./honeycomb/cmd/hc
 go run ./apps/desktop/cmd/honeycomb-studio -demo
 ```
 
+每個模組也都能停用工作區後獨立建置、vet 與測試：`bash scripts/verify.sh isolation` 會逐一檢查，單獨建置與執行 `workbee` 的步驟見 [workbee/README.md](./workbee/README.md)。
+
 專案包含以下八支執行檔：
 
 - `honeycomb-studio`：原生桌面工作台。
@@ -206,7 +208,7 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 - `honeycombd`：本機背景服務，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
 - `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`bot`、`mcp`、`skill`、`capability`、`prompt`、`dispatch`、`resource`、`pr`、`session`、`version`）。
 - `hivework`：可獨立建置的任務治理、驗證閘門、三層知識庫與評分卡 CLI 及 stdio MCP 伺服器。
-- `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`）。
+- `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`、`version`）；單獨建置與執行方式見 [workbee/README.md](./workbee/README.md)。
 - `honeycomb-mobile`：行動端連線政策與無頭狀態檢查 CLI。
 - `honeycomb-companion`：手機端伴侶 app，也支援桌機開發視窗與瀏覽器網頁包。
 

@@ -132,9 +132,11 @@ func newGenUIArtifactState() *genuiArtifactState {
 // seeds a field, so they carry their own lock, held for the map access only: a
 // signal is safe to use once it has been handed out.
 type genuiFormState struct {
-	mu    sync.Mutex
-	text  map[string]*ui.Signal[string]
-	check map[string]*ui.Signal[bool]
+	mu           sync.Mutex
+	text         map[string]*ui.Signal[string]
+	check        map[string]*ui.Signal[bool]
+	textDefault  map[string]string
+	checkDefault map[string]bool
 }
 
 // Form returns the form state of node, creating it on first use. Calling it
@@ -146,8 +148,10 @@ func (st *genuiArtifactState) Form(node *pluginui.Node) *genuiFormState {
 	form, ok := st.forms[node.ID]
 	if !ok {
 		form = &genuiFormState{
-			text:  map[string]*ui.Signal[string]{},
-			check: map[string]*ui.Signal[bool]{},
+			text:         map[string]*ui.Signal[string]{},
+			check:        map[string]*ui.Signal[bool]{},
+			textDefault:  map[string]string{},
+			checkDefault: map[string]bool{},
 		}
 		st.forms[node.ID] = form
 	}
@@ -163,6 +167,7 @@ func (f *genuiFormState) Text(name, fallback string) *ui.Signal[string] {
 	}
 	signal := ui.NewSignal(fallback)
 	f.text[name] = signal
+	f.textDefault[name] = fallback
 	return signal
 }
 
@@ -176,7 +181,37 @@ func (f *genuiFormState) Check(name string, fallback bool) *ui.Signal[bool] {
 	}
 	signal := ui.NewSignal(fallback)
 	f.check[name] = signal
+	f.checkDefault[name] = fallback
 	return signal
+}
+
+// Reset gives every field back the value it was seeded with, so a form whose
+// submit the host took stands empty again and ready for the next note.
+func (f *genuiFormState) Reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for name, signal := range f.text {
+		if want := f.textDefault[name]; signal.Peek() != want {
+			signal.Set(want)
+		}
+	}
+	for name, signal := range f.check {
+		if want := f.checkDefault[name]; signal.Peek() != want {
+			signal.Set(want)
+		}
+	}
+}
+
+// ResetForm clears the drafts of one form node back to the values it was
+// seeded with. A node the artifact does not hold is left alone.
+func (st *genuiArtifactState) ResetForm(nodeID string) {
+	st.mu.Lock()
+	form, ok := st.forms[nodeID]
+	st.mu.Unlock()
+	if !ok {
+		return
+	}
+	form.Reset()
 }
 
 // Values reads every field of node from its signals, falling back to the
