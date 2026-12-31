@@ -74,12 +74,18 @@ type Gate struct {
 
 // New builds a gate that admits at most limit heavy jobs at once. A
 // non-positive limit falls back to DefaultLimit.
+//
+// The gate it builds is also published as Process: a machine runs one daemon
+// and that daemon builds one gate at boot, so every component of the process
+// that is handed no gate of its own queues behind this one.
 func New(limit int) *Gate {
-	return &Gate{
+	gate := &Gate{
 		limit:     normalizeLimit(limit),
 		abandoned: make(map[uint64]struct{}),
 		waiters:   make(chan struct{}),
 	}
+	PublishProcess(gate)
+	return gate
 }
 
 // Snapshot is a point in time view of one gate.
