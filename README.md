@@ -12,7 +12,7 @@ HoneyComb is built for developers who use CLI coding agents such as Claude Code,
 
 ## Install
 
-The latest version is `0.2.0`, released on 2026-12-24. Get it from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
+The latest version is `0.3.1`, released on 2026-12-31. Get it from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
 
 ### macOS (Apple Silicon)
 
@@ -20,7 +20,7 @@ The latest version is `0.2.0`, released on 2026-12-24. Get it from [GitHub Relea
 2. Open the disk image and drag `HoneyComb Studio.app` to `Applications`.
 3. The app bundles `honeycombd`, `hc`, `hivework`, and `workbee`, so you do not need to install separate backend binaries.
 
-The disk image is signed and notarized by Apple. If you use `0.1.0`, download `0.2.0` by hand once: `0.1.0` cannot update itself. Later versions install from within the app.
+The disk image is signed and notarized by Apple. If you use `0.1.0`, download `0.3.1` by hand once: `0.1.0` cannot update itself. Later versions install from within the app.
 
 ### Windows and Linux
 
@@ -63,7 +63,7 @@ Switch between three main views in the center stage:
 - Conversation: Stream agent messages, tool calls, inline diffs, and interactive cards, and answer agent permission prompts when they appear.
   - Model and thought level: Pick the agent's model and thought level from menus below the composer (with search when more than 8 choices exist). Your last pick is remembered per agent and account for the next conversation, and changes in an active conversation take effect on the next message.
   - Agent accounts: For agents whose CLI isolates settings via a documented environment variable (`Claude Code` via `CLAUDE_CONFIG_DIR`, `Codex` via `CODEX_HOME`, `Pi` via `PI_CODING_AGENT_DIR`), manage additional accounts in Settings under `Agents & ACP` (add, rename, sign in inside an isolated Studio terminal, or remove with optional settings-folder cleanup) and pick which account a new conversation uses below the composer.
-  - Images: Attach PNG, JPEG, GIF, or WebP images by pasting from the clipboard, dragging and dropping onto the composer, or using the attach button (up to 4 images per message, 3840 KiB per image, 10 MB total; oversized PNG/JPEG screenshots are automatically scaled to fit within 2576 px on the longest side). Sent images appear as thumbnails in the transcript and open at full size (`Esc` to close).
+  - Images: Attach PNG, JPEG, GIF, or WebP images by pasting from the clipboard, dragging and dropping onto the composer, or using the attach button (up to 8 attachments per message, 3840 KiB per image, 10 MiB for any other single file, and 20 MiB in total; oversized PNG/JPEG screenshots are automatically scaled to fit within 2576 px on the longest side). Sent images appear as thumbnails in the transcript and open at full size (`Esc` to close).
   - Lead prompt injection and built-in skills:
     - Each new agent session receives a concise English Prelude (`<honeycomb_context>`) before its first user message without writing it into the conversation transcript; resumed sessions that load existing history skip re-injection.
     - Top-level sessions run as `lead` (receiving swarm capacity, collaboration rules, and a token-bounded skill index), while dispatched child sessions receive concise `worker` scope boundaries. Code, shell commands, paths, identifiers, commit messages, and PR text stay in English, while explanation language follows `Response language` (`auto`, `en`, `zh-TW`, `zh-CN`, `ja`, or a custom language up to 64 characters) plus optional custom rules up to 8 KiB.
@@ -199,6 +199,8 @@ CGO_ENABLED=0 go build ./honeycomb/cmd/hc
 go run ./apps/desktop/cmd/honeycomb-studio -demo
 ```
 
+Every module also builds, vets, and tests with the workspace disabled: `bash scripts/verify.sh isolation` runs that check, and [workbee/README.md](./workbee/README.md) walks through building and running `workbee` on its own.
+
 Included binaries:
 
 - `honeycomb-studio`: Native desktop GUI application.
@@ -206,7 +208,7 @@ Included binaries:
 - `honeycombd`: Background daemon serving local Unix socket JSON-RPC, ACP sessions, HiveWork, WorkBee, PTYs, plugins, and bot adapters.
 - `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, `bot`, `mcp`, `skill`, `capability`, `prompt`, `dispatch`, `resource`, `pr`, `session`, `version`).
 - `hivework`: Standalone task, verification gate, three-layer knowledge store, and scorecard CLI and stdio MCP server.
-- `workbee`: Standalone sandboxed worker and reviewer CLI (`run`, `acp`, `mcp`, `doctor`).
+- `workbee`: Standalone sandboxed worker and reviewer CLI (`run`, `acp`, `mcp`, `doctor`, `version`); see [workbee/README.md](./workbee/README.md) for building and running it on its own.
 - `honeycomb-mobile`: Headless mobile policy and status CLI.
 - `honeycomb-companion`: Mobile companion app for phones, desktop development, and the browser web bundle.
 

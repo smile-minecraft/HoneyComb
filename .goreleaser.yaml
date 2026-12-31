@@ -3,11 +3,12 @@
 # HoneyComb is a Go multi-module workspace: every module carries its own go.mod
 # and ships its own standalone binary. Each build below points GoReleaser at the
 # module directory that owns the entry point, so a single root release tag (v*)
-# ships every artifact while independent Go submodules can also carry module-scoped
-# tags for standalone Go consumption:
-#   - hivework/v*   (standalone hivework module, builds with GOWORK=off)
-#   - workbee/v*    (standalone workbee module, builds with GOWORK=off)
-#   - honeycomb/v*  (honeycomb daemon, CLI, and client SDK module)
+# ships every artifact. Every module in the workspace resolves the local
+# pkg/protocol module through this workspace, and no module-scoped tag is
+# pushed yet: a module tag such as hivework/v*, workbee/v*, or honeycomb/v*
+# becomes consumable from outside the repository only once pkg/protocol carries
+# a published version, so this file builds from the workspace and names no
+# module-scoped tag. CONTRIBUTING.md owns that order.
 #
 # Three-platform release flow (darwin/arm64, linux/amd64, windows/amd64, CGO_ENABLED=0):
 #   1. Local preflight: run `bash scripts/release-snapshot.sh` to run
@@ -208,9 +209,8 @@ builds:
       - goos: windows
         goarch: arm64
 
-  # The companion reports the version of its own source, which is a constant
-  # rather than a variable, so there is no -X version to inject here. It is
-  # built and archived like every other binary, and the release notes say so.
+  # The companion keeps its version in a variable so a release build can name
+  # it: without the -X below it reports itself as a development build.
   - id: honeycomb-companion
     dir: apps/mobile
     main: ./cmd/honeycomb-companion
@@ -221,7 +221,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.Version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -334,7 +334,8 @@ release:
 
     Download the archives for your platform from this release page and unpack
     them. Each of the eight binaries ships in its own archive named
-    `<binary>_<version>_<os>_<arch>.tar.gz`, wrapping a single static binary:
+    `<binary>_<version>_<os>_<arch>.tar.gz`, holding that one static binary
+    inside a directory of the same name:
 
     - macOS (Apple silicon): `*_darwin_arm64.tar.gz`
     - Linux (x86-64): `*_linux_amd64.tar.gz`

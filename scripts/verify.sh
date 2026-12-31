@@ -5,9 +5,11 @@
 #
 #   check        scripts/check.sh (gofmt, go vet, module rules, hygiene, UI guard)
 #   race         go test -race across all six modules
-#   isolation    pkg/protocol, hivework and workbee build and test with GOWORK=off
+#   isolation    every module builds, vets and tests with GOWORK=off
 #   cross-build  CGO_ENABLED=0 builds for darwin/arm64, linux/amd64, windows/amd64
 #   wasm         GOOS=js GOARCH=wasm build of the companion and the client SDK
+#   script-tests the packaging script tests and the release configuration tests
+#   host-smoke   CGO_ENABLED=0 build and version smoke for all eight release CLIs
 #
 # With no stage arguments every stage runs in order.
 #
@@ -46,7 +48,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-  printf 'usage: scripts/verify.sh [check|race|isolation|cross-build|wasm ...]\n'
+  printf 'usage: scripts/verify.sh [check|race|isolation|cross-build|wasm|script-tests|host-smoke ...]\n'
 }
 
 run_check() {
@@ -56,11 +58,13 @@ run_check() {
 
 run_race() {
   printf '\n=== test: go test -race across all six modules ===\n'
-  CGO_ENABLED=1 go test -race "${ALL_PACKAGES[@]}"
+  # The slowest packages (honeycombd, studio, worktree) need more than the
+  # default 10 minute timeout once the race detector is on.
+  CGO_ENABLED=1 go test -race -timeout 30m "${ALL_PACKAGES[@]}"
 }
 
 run_isolation() {
-  printf '\n=== isolation: standalone build and test with GOWORK=off ===\n'
+  printf '\n=== isolation: standalone build, vet and test with GOWORK=off ===\n'
 
   local protocol_dir mod modfile
   protocol_dir="$REPO_ROOT/pkg/protocol"
@@ -69,26 +73,38 @@ run_isolation() {
   (
     cd "$protocol_dir"
     GOWORK=off CGO_ENABLED=0 go build ./...
-    GOWORK=off CGO_ENABLED=0 go test ./...
+    GOWORK=off CGO_ENABLED=0 go vet ./...
+    GOWORK=off CGO_ENABLED=0 go test -timeout 30m ./...
   )
 
-  # hivework and workbee require pkg/protocol by module path only. Until those
-  # modules are tagged, link the local package through a scratch modfile so the
-  # standalone check never depends on a published version or a permanent
-  # replace directive in the tracked go.mod.
+  # Every other module requires at least one sibling module by module path
+  # only, and none of those siblings carries a published version yet, so the
+  # tracked go.mod of a module cannot name it and still resolve. Link each
+  # sibling through a scratch modfile instead: the standalone check then never
+  # depends on a version the proxy cannot serve, and no tracked go.mod gains a
+  # replace directive (scripts/check.sh fails on one).
   ISOLATION_TMP="$(mktemp -d "${TMPDIR:-/tmp}/honeycomb-isolation.XXXXXX")"
-  for mod in hivework workbee; do
-    printf '  %s (GOWORK=off, local pkg/protocol replace)\n' "$mod"
-    modfile="$ISOLATION_TMP/$mod.mod"
+  local replaces
+  for mod in hivework workbee honeycomb apps/desktop apps/mobile; do
+    replaces=("${MODULE_PREFIX}/pkg/protocol")
+    case "$mod" in
+      honeycomb) replaces+=("${MODULE_PREFIX}/hivework" "${MODULE_PREFIX}/workbee") ;;
+      apps/*) replaces+=("${MODULE_PREFIX}/honeycomb" "${MODULE_PREFIX}/hivework" "${MODULE_PREFIX}/workbee") ;;
+    esac
+    printf '  %s (GOWORK=off, local replace for %d sibling module(s))\n' "$mod" "${#replaces[@]}"
+    modfile="$ISOLATION_TMP/${mod//\//_}.mod"
     cp "$REPO_ROOT/$mod/go.mod" "$modfile"
     if [ -f "$REPO_ROOT/$mod/go.sum" ]; then
-      cp "$REPO_ROOT/$mod/go.sum" "$ISOLATION_TMP/$mod.sum"
+      cp "$REPO_ROOT/$mod/go.sum" "$ISOLATION_TMP/${mod//\//_}.sum"
     fi
     (
       cd "$REPO_ROOT/$mod"
-      GOWORK=off go mod edit -modfile="$modfile" -replace="${MODULE_PREFIX}/pkg/protocol=${protocol_dir}"
+      for sibling in "${replaces[@]}"; do
+        GOWORK=off go mod edit -modfile="$modfile" -replace="$sibling=$REPO_ROOT/${sibling#${MODULE_PREFIX}/}"
+      done
       GOWORK=off CGO_ENABLED=0 go build -modfile="$modfile" ./...
-      GOWORK=off CGO_ENABLED=0 go test -modfile="$modfile" ./...
+      GOWORK=off CGO_ENABLED=0 go vet -modfile="$modfile" ./...
+      GOWORK=off CGO_ENABLED=0 go test -modfile="$modfile" -timeout 30m ./...
     )
   done
 
@@ -121,9 +137,21 @@ run_wasm() {
   printf '  wasm build verified\n'
 }
 
+run_script_tests() {
+  printf '\n=== script-tests: packaging script and release configuration tests ===\n'
+  bash "$REPO_ROOT/scripts/package-companion-ios_test.sh"
+  bash "$REPO_ROOT/scripts/release-config_test.sh"
+  printf '  script tests passed\n'
+}
+
+run_host_smoke() {
+  printf '\n=== host-smoke: the eight release CLIs, CGO_ENABLED=0 ===\n'
+  bash "$REPO_ROOT/scripts/release-smoke.sh"
+}
+
 stages=("$@")
 if [ "${#stages[@]}" -eq 0 ]; then
-  stages=(check race isolation cross-build wasm)
+  stages=(check race isolation cross-build wasm script-tests host-smoke)
 fi
 
 for stage in "${stages[@]}"; do
@@ -133,6 +161,8 @@ for stage in "${stages[@]}"; do
     isolation) run_isolation ;;
     cross-build) run_cross_build ;;
     wasm) run_wasm ;;
+    script-tests) run_script_tests ;;
+    host-smoke) run_host_smoke ;;
     -h|--help|help) usage; exit 0 ;;
     *) printf 'scripts/verify.sh: unknown stage %s\n' "$stage" >&2; usage >&2; exit 2 ;;
   esac

@@ -40,10 +40,10 @@ On macOS, package a signed `HoneyComb Studio.app` and `.dmg` containing `honeyco
 bash scripts/package-studio.sh --version 0.0.0-smoke --adhoc
 
 # Developer ID signed and notarized build
-bash scripts/package-studio.sh --version 0.2.0 --notarize --notary-profile honeycomb-notary
+bash scripts/package-studio.sh --version 0.3.1 --notarize --notary-profile honeycomb-notary
 ```
 
-`hivework` and `workbee` also build standalone outside the workspace (`GOWORK=off`). See [CONTRIBUTING.md](../CONTRIBUTING.md) for the standalone dependency rules.
+Every module also builds, vets, and tests with the workspace disabled; `bash scripts/verify.sh isolation` runs that check for all six. `hivework`, `workbee`, `honeycomb`, and both apps require a sibling module by module path, and no sibling carries a published version yet, so the isolation stage links those siblings through a scratch `-modfile` rather than a `replace` directive in a tracked `go.mod`. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the standalone dependency rules and the order module-scoped tags can be published in.
 
 ## HoneyComb Studio (`honeycomb-studio` and `honeycomb-desktop`)
 
@@ -97,7 +97,7 @@ Flags:
 
 The daemon appends its own directory to `PATH` last, so a packaged app finds the tools it ships without taking precedence over the ones the user installed. `workbee` is the exception: when a `workbee` executable sits beside the daemon (`workbee.exe` on Windows), the daemon prefers that copy for agent detection (`acp.list`), agent options, and the session it launches, and launches it by its own path. A `workbee` installed elsewhere can be older and lack the `acp` subcommand. When the daemon carries no `workbee`, the one on `PATH` is used. Every other command, including the commands an agent runs itself, keeps resolving through `PATH`.
 
-`honeycombd mcp-dispatch` is the stdio MCP server through which a coding agent hands work to another agent. It takes no flags. The daemon offers it, under the name `honeycomb-dispatch`, to every agent it starts that accepts MCP servers, and the agent then runs it; there is normally no reason to run it by hand. It serves `list_agents`, `start_task`, `start_swarm_batch`, `get_task`, `wait_tasks`, `send_message`, and `stop_task`, and passes each call on to the daemon that started the agent.
+`honeycombd mcp-dispatch` is the stdio MCP server through which a coding agent hands work to another agent. It takes no flags. The daemon offers it, under the name `honeycomb-dispatch`, to every agent it starts that accepts MCP servers, and the agent then runs it; there is normally no reason to run it by hand. It serves `list_agents`, `start_task`, `start_swarm_batch`, `get_task`, `wait_tasks`, `send_message`, `steer_task`, and `stop_task`, and passes each call on to the daemon that started the agent.
 
 The daemon sets its environment through the agent, and without both variables the command prints a message and exits with code `2`:
 
@@ -105,6 +105,11 @@ The daemon sets its environment through the agent, and without both variables th
 - `HONEYCOMB_DISPATCH_TOKEN`: secret that stands for one session; the daemon makes it when the agent starts and drops it when that agent ends
 
 A session that was handed out itself is not offered the server, so work is handed on once. The user turns all of this off in Studio, under Settings, Agents & ACP; the daemon keeps the choice as `agentDispatchOff` in `settings.json`.
+
+`honeycombd mcp-cap` is the stdio MCP bridge that gives one session its filtered view of the machine's shared capability pool. It takes no flags and there is normally no reason to run it by hand: the daemon offers it to every agent it starts under the name `honeycomb-cap`, and reaches for it when the loopback HTTP virtual endpoint is off, or when the agent's handshake accepts no MCP server over HTTP. It reads the daemon socket and the session token from the environment the daemon sets, and without both it prints a message and exits with code `2`:
+
+- `HONEYCOMB_CAP_SOCKET`: Unix socket of the daemon to call
+- `HONEYCOMB_CAP_TOKEN`: secret that stands for one session; a tool that writes is refused for a session that may not write
 
 `hc` is the control-plane CLI for `honeycombd`. Commands that talk to the daemon accept `--socket <path>` (or read `$HONEYCOMB_SOCKET` / `$HONEYCOMB_DATA_DIR/honeycombd.sock`):
 
@@ -327,6 +332,8 @@ workbee doctor [--json] [--data-dir <dir>]
 workbee version
 ```
 
+See [workbee/README.md](../workbee/README.md) for running `workbee` on its own, its environment variables, and how its commands differ from the Rust `0.6.0` CLI.
+
 When `--data-dir` and `WORKBEE_DATA_DIR` are omitted, `workbee` derives its data layout under the user config directory (`<UserConfigDir>/workbee`). Sandbox toolchain caches live under `<data-dir>/cache/toolchains/<project>` rather than inside the project worktree (7-day TTL, 4 GiB total cap; `GOMODCACHE` and `CARGO_HOME` keep their existing locations).
 
 `--local-ipc` is off by default and supported only in the macOS Seatbelt sandbox (Linux rejects it; Windows continues to refuse sandbox command execution). When enabled, it allows loopback TCP/UDP, Unix sockets in writable directories, and PTYs while keeping outbound network blocked; because Seatbelt's `localhost` matches all local interface addresses and inbound rules cannot be narrowed to loopback, enable `--local-ipc` only for local tests.
@@ -362,7 +369,7 @@ Package the companion for iOS or build it for the browser:
 bash scripts/package-companion-ios.sh --version 0.0.0-smoke --simulator
 
 # Signed device .ipa, and an App Store Connect (TestFlight) upload
-APPLE_TEAM_ID=ABCDE12345 bash scripts/package-companion-ios.sh --version 0.2.0 --build 7 --upload
+APPLE_TEAM_ID=ABCDE12345 bash scripts/package-companion-ios.sh --version 0.3.1 --build 7 --upload
 
 # Verify the packaging script's arguments without Xcode
 bash scripts/package-companion-ios_test.sh
@@ -384,7 +391,8 @@ All standard repository checks run locally and in [`.github/workflows/ci.yml`](.
 ```sh
 bash scripts/check.sh                   # gofmt, go vet, 3-layer module dependency audit, hygiene, UI zero-emoji guard
 bash scripts/test.sh                    # pure-Go (CGO_ENABLED=0) unit tests across all six modules
-bash scripts/verify.sh                  # check + race (CGO_ENABLED=1 go test -race) + isolation (GOWORK=off) + cross-build
+bash scripts/verify.sh                  # check + race (CGO_ENABLED=1 go test -race -timeout 30m) + isolation (GOWORK=off, all six modules) + cross-build + wasm + script-tests + host-smoke
+bash scripts/release-config_test.sh     # release configuration, workflow and documentation contracts
 bash scripts/release-smoke.sh           # CGO_ENABLED=0 build and version/status smoke checks for all eight release CLIs
 bash scripts/release-snapshot.sh        # goreleaser check + 3-platform snapshot archives + checksums + host smoke
 bash scripts/vulncheck.sh               # govulncheck across all six modules and three target platforms
@@ -409,4 +417,6 @@ HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_STRICT=1 go test -v ./honeycomb/intern
 
 [`.goreleaser.yaml`](../.goreleaser.yaml) builds 8 `CGO_ENABLED=0` binaries (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`, `honeycomb-companion`) across `darwin/arm64`, `linux/amd64`, and `windows/amd64` (24 `.tar.gz` archives and `honeycomb_<version>_checksums.txt`). `scripts/release-snapshot.sh` fails when the build ids in the configuration and the list it expects drift apart.
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) fires only on root `v*` tags (submodule tags `hivework/v*`, `workbee/v*`, and `honeycomb/v*` do not trigger it). It runs `scripts/verify.sh` and `scripts/release-snapshot.sh`, creates a draft GitHub Release via GoReleaser, and builds, signs, notarizes, and attaches the macOS `arm64` Studio `.dmg` and signed auto-update artifacts via `scripts/package-studio.sh`.
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) fires on a root `v*` tag push, and a maintainer can also start it by hand with `workflow_dispatch` (submodule tags `hivework/v*`, `workbee/v*`, and `honeycomb/v*` do not trigger it). A tag push runs `scripts/verify.sh` and `scripts/release-snapshot.sh`, checks that `CHANGELOG.md` carries a `## [<version>]` section, creates a draft GitHub Release via GoReleaser, and builds, signs, notarizes, and attaches the macOS `arm64` Studio `.dmg` and signed auto-update artifacts via `scripts/package-studio.sh`. The two jobs that write to the release hold `contents: write`, and each deletes the temporary keychain it created for signing when it finishes.
+
+`workflow_dispatch` takes two inputs and uploads only the companion: `version` (required) is the companion version to send to TestFlight, for example `0.3.1`, and `build_number` (optional) is the `CFBundleVersion` of that upload, defaulting to the workflow run number. The release and Studio DMG jobs run on a tag push only, so a manual run never creates or edits a GitHub Release.

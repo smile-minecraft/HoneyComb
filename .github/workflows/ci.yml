@@ -53,7 +53,7 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: |
-          go test -race \
+          go test -race -timeout 30m \
             ./pkg/protocol/... \
             ./hivework/... \
             ./workbee/... \
@@ -81,7 +81,7 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          go test \
+          go test -timeout 30m \
             ./pkg/protocol/... \
             ./hivework/... \
             ./workbee/... \
@@ -90,7 +90,7 @@ jobs:
             ./apps/mobile/...
 
   script-tests:
-    name: Script tests (companion packaging, pure-Go suite)
+    name: Script tests (companion packaging, release configuration, pure-Go suite)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
@@ -107,6 +107,11 @@ jobs:
       - name: Test the companion packaging script
         shell: bash
         run: bash scripts/package-companion-ios_test.sh
+      # The release configuration, the workflows and the documentation are
+      # pinned to the binaries and the paths they claim to describe.
+      - name: Test the release configuration and documentation contracts
+        shell: bash
+        run: bash scripts/release-config_test.sh
       - name: Run the pure-Go unit test suite
         shell: bash
         run: bash scripts/test.sh

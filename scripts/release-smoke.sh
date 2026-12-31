@@ -114,9 +114,9 @@ run_smoke hc "hc $SMOKE_VERSION " version
 run_smoke honeycomb-desktop "\"version\": \"$SMOKE_VERSION\"" --version
 run_smoke honeycomb-studio "HoneyComb Studio $SMOKE_VERSION" -version
 run_smoke honeycomb-mobile "honeycomb-mobile $SMOKE_VERSION " -status
-# The companion reports the version of its own source (a constant), so the
-# marker is its name rather than the synthetic release version.
-run_smoke honeycomb-companion "honeycomb-companion " -version
+# The companion reads its version from the main.Version variable the release
+# build injects, so a build that names no version reports "dev" and fails here.
+run_smoke honeycomb-companion "honeycomb-companion $SMOKE_VERSION " -version
 
 printf '\n'
 if [ "$FAILURES" -gt 0 ]; then

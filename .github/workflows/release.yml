@@ -15,8 +15,9 @@ on:
         required: false
         type: string
 
-# Every job starts read-only; only the release job is allowed to write, so it can
-# create the draft GitHub Release with its artifacts.
+# Every job starts read-only. Only the release job (it creates the draft GitHub
+# Release) and the Studio DMG job (it attaches the signed Studio artifacts to
+# that draft) are granted contents: write; no other job can write anything.
 permissions:
   contents: read
 
@@ -181,6 +182,22 @@ jobs:
             mv "$assets/$checksum_name.new" "$assets/$checksum_name"
           done
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" "$assets/$checksum_name" --repo "$GITHUB_REPOSITORY" --clobber
+      # The temporary keychain holds the signing certificate and the notary
+      # credentials the steps above imported; a macOS runner keeps no state
+      # between jobs, but nothing in a finished job should be able to sign.
+      - name: Remove temporary signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/honeycomb-signing"
+          keychain="$work/signing.keychain-db"
+          if [ -f "$keychain" ]; then
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+          fi
+          security list-keychains -d user -s login.keychain >/dev/null 2>&1 || true
+          if [ -d "$work" ]; then
+            rm -rf "$work"
+          fi
 
   # HoneyComb Companion ships to TestFlight on every v* tag, and a maintainer
   # can re-upload a build on its own with a workflow_dispatch run. A tag push
@@ -295,6 +312,7 @@ jobs:
           if [ -f "$keychain" ]; then
             security delete-keychain "$keychain" >/dev/null 2>&1 || true
           fi
+          security list-keychains -d user -s login.keychain >/dev/null 2>&1 || true
           if [ -d "$work" ]; then
             rm -rf "$work"
           fi
