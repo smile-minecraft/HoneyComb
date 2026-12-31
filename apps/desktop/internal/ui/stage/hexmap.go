@@ -1063,6 +1063,23 @@ func (v *HexMapView) Click(p Point) Outcome {
 	return Outcome{}
 }
 
+// ClickThrough resolves a press on the map that no host panel claimed. It is
+// the press path of a host that floats the info card as a native panel over the
+// canvas: the panel owns the presses on itself, so the rectangle the canvas card
+// would have taken belongs to the tiles under it instead of swallowing them.
+func (v *HexMapView) ClickThrough(p Point) Outcome {
+	if geo, ok := v.beeAt(p); ok {
+		return v.selectTile(geo, SelectionBee)
+	}
+	if geo, ok := v.tileAt(p); ok {
+		return v.selectTile(geo, SelectionTile)
+	}
+	if v.ClearSelection() {
+		return Outcome{Handled: true, Changed: true, Action: ActionClearSelection}
+	}
+	return Outcome{}
+}
+
 // selectTile selects a tile or its bee and opens the info card.
 func (v *HexMapView) selectTile(geo hexTileState, kind SelectionKind) Outcome {
 	runID := ""

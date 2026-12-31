@@ -199,11 +199,13 @@ func TestComposerGrowsAndSendsOnEnter(t *testing.T) {
 	}
 	before := len(model.Shell().Stage().Conversation().Entries())
 	tt.Key(0, ui.KeyEnter)
-	if got := len(model.Shell().Stage().Conversation().Entries()); got != before+1 {
-		t.Errorf("Enter left %d entries, want %d", got, before+1)
+	// The demo workspace answers the message it was given, so one send adds the
+	// prompt and the answer to it.
+	if got := len(model.Shell().Stage().Conversation().Entries()); got != before+2 {
+		t.Errorf("Enter left %d entries, want %d", got, before+2)
 	}
 	tt.Key(0, ui.KeyEnter)
-	if got := len(model.Shell().Stage().Conversation().Entries()); got != before+1 {
+	if got := len(model.Shell().Stage().Conversation().Entries()); got != before+2 {
 		t.Error("an empty composer sent a message")
 	}
 }

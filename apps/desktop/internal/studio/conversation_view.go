@@ -52,6 +52,16 @@ const (
 	// before the stream offers them a way back to the newest turn: a nudge of
 	// the wheel is not a departure, reading the history is.
 	conversationJumpThreshold = 24
+	// conversationPageShare is how much of the screen one PageUp or PageDown of
+	// the transcript moves, kept a little under a whole screen so the line the
+	// reader was on stays in sight.
+	conversationPageShare = 0.9
+	// conversationThumbWidth and conversationThumbMin size the scrollbar of
+	// the transcript: a slim bar, never shorter than a reader can find.
+	conversationThumbWidth = 6
+	conversationThumbMin   = 24
+	// conversationThumbInset keeps the scrollbar off the edge of the stream.
+	conversationThumbInset = 4
 )
 
 // genuiStudioActor names the desktop window in every action it raises. The
@@ -81,6 +91,9 @@ type conversationStreamState struct {
 	// last frame. The stream can move as far as their difference.
 	height float32
 	span   float32
+	// layout counts the frames that changed the measured height of the column
+	// or the viewport, so the scrollbar of the stream repaints with them.
+	layout uint64
 	// decisions counts the local approval decisions the window itself edited,
 	// so a card that painted a decision the host then refused rebuilds even
 	// though its revision never moved.
@@ -135,6 +148,83 @@ func (st *conversationStreamState) scrollBy(delta float32) bool {
 	}
 	st.offset.Set(next)
 	return true
+}
+
+// pageBy scrolls the stream by a share of the screen it shows, towards its
+// newest entry for a positive direction and towards its oldest for a negative
+// one. The wheel is not the only way back through the transcript: the keyboard
+// pages it by what the reader can see at once.
+func (st *conversationStreamState) pageBy(direction int) bool {
+	st.mu.Lock()
+	span := st.span
+	st.mu.Unlock()
+	if span <= 0 {
+		return false
+	}
+	return st.scrollBy(float32(direction) * span * conversationPageShare)
+}
+
+// toOldest scrolls the stream to its oldest entry and holds it there.
+func (st *conversationStreamState) toOldest() bool {
+	limit, ok := st.maxOffset()
+	if !ok || st.offset.Peek() == limit {
+		return false
+	}
+	st.offset.Set(limit)
+	return true
+}
+
+// toTail puts the newest turn back in view and resumes following it.
+func (st *conversationStreamState) toTail() bool {
+	if st.following() {
+		return false
+	}
+	st.follow()
+	return true
+}
+
+// scrollKey is the value the scrollbar of the stream repaints on: where the
+// reader stands, and the last frame that measured the column and the viewport.
+type scrollKey struct {
+	offset float32
+	layout uint64
+}
+
+// scrollKey reads the position and the measurements the scrollbar is drawn from.
+func (st *conversationStreamState) scrollKey() scrollKey {
+	st.mu.Lock()
+	layout := st.layout
+	st.mu.Unlock()
+	return scrollKey{offset: st.offset.Get(), layout: layout}
+}
+
+// thumb reports where the scrollbar thumb starts inside the viewport and how
+// tall it is, and whether the stream holds more than the viewport shows.
+func (st *conversationStreamState) thumb() (top, height float32, shown bool) {
+	limit, ok := st.maxOffset()
+	if !ok || limit <= 0 {
+		return 0, 0, false
+	}
+	st.mu.Lock()
+	page, span := st.height, st.span
+	st.mu.Unlock()
+	if page <= 0 {
+		return 0, 0, false
+	}
+	height = span * span / page
+	if height < conversationThumbMin {
+		height = conversationThumbMin
+	}
+	room := span - height
+	offset := st.offset.Peek()
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > limit {
+		offset = limit
+	}
+	top = room * (1 - offset/limit)
+	return top, height, true
 }
 
 // maxOffset is how far the stream can scroll towards its oldest entry: the
@@ -192,6 +282,9 @@ func (st *conversationStreamState) observe() bool {
 		return false
 	}
 	st.mu.Lock()
+	if span := viewport.Bounds().H; span != st.span || height != st.height {
+		st.layout++
+	}
 	st.height, st.span = height, viewport.Bounds().H
 	st.mu.Unlock()
 	next := st.offset.Peek()
@@ -288,10 +381,51 @@ func (m *Model) conversationScrollView() {
 		return m.scrollConversation(e)
 	}).Children(func() {
 		m.conversationStreamContent()
+		m.conversationScrollThumbView()
 		m.conversationJumpToBottomView()
 	})
 	m.stream.bindViewport(viewport)
 	m.anchorView()
+}
+
+// conversationScrollThumbView paints the scrollbar of the transcript: a slim
+// bar down the right of the stream while the transcript holds more than the
+// viewport shows. It says how much of the history the reader sees and where in
+// it they stand, which the transcript otherwise left to the wheel to tell.
+func (m *Model) conversationScrollThumbView() {
+	ui.Dynamic(func() {
+		m.stream.scrollKey()
+		top, height, shown := m.stream.thumb()
+		if !shown {
+			return
+		}
+		ui.Box().Label(m.t("Conversation scroll position")).Style(
+			s.Position(s.Absolute), s.Right(conversationThumbInset), s.Width(conversationThumbWidth),
+			s.Top(top), s.Height(height), s.Radius(conversationThumbWidth/2), s.NoShrink(true),
+			s.Background(m.tok("borderStrong")),
+		)
+	})
+}
+
+// stageConversationKey scrolls the transcript from the keyboard while the
+// conversation view shows: PageUp and PageDown page it by a screen, Home takes
+// it to its oldest entry and End back to its tail. The wheel is not the only
+// way back through the history.
+func (m *Model) stageConversationKey(key ui.Key) bool {
+	if m.shell.Stage().View() != stage.ViewConversation {
+		return false
+	}
+	switch key {
+	case ui.KeyPageUp:
+		return m.stream.pageBy(-1)
+	case ui.KeyPageDown:
+		return m.stream.pageBy(1)
+	case ui.KeyHome:
+		return m.stream.toOldest()
+	case ui.KeyEnd:
+		return m.stream.toTail()
+	}
+	return false
 }
 
 // conversationJumpToBottomView is the button that floats over the corner of the
@@ -1012,6 +1146,12 @@ func (m *Model) genuiCardDispatch(artifactID string) func(genuiAction) {
 				m.status.Set(failure)
 			}
 			state.End(scope)
+			if failure == "" && action.Kind == genuiActionSubmit {
+				// The host took what the form carried, so the form gives it up:
+				// a form that keeps the values it just sent reads as a submit
+				// that did nothing.
+				state.ResetForm(action.NodeID)
+			}
 			// The decision the card previewed changed in this window, so the
 			// card rebuilds on the next frame whether or not the host moved
 			// its revision.

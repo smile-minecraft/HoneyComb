@@ -528,7 +528,7 @@ func (m *Model) loadGenUIDemo() {
 // test instead of passing on a label.
 const (
 	demoPlanComparePhrase     = "Three ways to ship the native stream."
-	demoEphemeralPhrase       = "Two of the three release gates are green; the release notes gate is pending."
+	demoEphemeralPhrase       = "Two gates stand between this branch and the release."
 	demoHexDiagnosticPhrase   = "The daemon link hex is blocked: the reconnect check failed twice."
 	demoInspectorPhrase       = "The usage drawer keeps its totals after the deck reopens."
 	demoIntellectReasonPhrase = "Verification failed for the blocked work item; open its output."
@@ -653,8 +653,11 @@ func demoGenUIArtifacts(now time.Time) []protocol.UIArtifact {
 }
 
 // demoEphemeralArtifactID names the ephemeral surface the demo workspace opens
-// in the deck from the Open a surface menu.
-const demoEphemeralArtifactID = "genui-ephemeral-release-gates"
+// in the deck from the Open a surface menu. It is the one the deck seeds, so
+// closing the surface and opening it again from the menu shows the same card
+// with the same gates table, refresh control and decision, instead of a second
+// release gates surface that carried neither.
+const demoEphemeralArtifactID = deck.DemoEphemeralArtifactID
 
 // openDemoSurface opens the ephemeral GenUI surface the demo workspace offers in
 // the deck: the release gates card a host would have opened for the operator,
@@ -674,66 +677,12 @@ func (m *Model) openDemoSurface() {
 }
 
 // demoGenUIEphemeralSurface is the surface the demo host opens in the deck: the
-// release gates with a pending approval, so the demo shows a surface the agent
-// opened on its own, pinned, patched and closed again.
-func demoGenUIEphemeralSurface(at time.Time) protocol.UIArtifact {
-	tree := protocol.DeclarativeUINode{
-		ID:    "ephemeral-release-root",
-		Type:  protocol.UINodeStack,
-		Props: json.RawMessage(`{"direction":"vertical","gap":10}`),
-		Children: []protocol.DeclarativeUINode{
-			{
-				ID:   "ephemeral-release-badge",
-				Type: protocol.UINodeBadge,
-				Text: "Release notes pending",
-			},
-			{
-				ID:    "ephemeral-release-summary",
-				Type:  protocol.UINodeMarkdown,
-				Props: json.RawMessage(`{"content":"` + demoEphemeralPhrase + `"}`),
-			},
-			{
-				ID:    "ephemeral-release-progress",
-				Type:  protocol.UINodeProgress,
-				Props: json.RawMessage(`{"label":"Release checks","percent":66,"tone":"info"}`),
-			},
-			{
-				ID:    "ephemeral-release-approval",
-				Type:  protocol.UINodeApproval,
-				Props: json.RawMessage(`{"approvalId":"ap_demo_release_gates","title":"Approve the release","summary":"Release notes are pending. Publishing tags the branch and notifies the team.","risk":"medium","status":"pending","approveActionId":"release.approve","rejectActionId":"release.reject"}`),
-			},
-			{
-				ID:       "ephemeral-release-approve",
-				Type:     protocol.UINodeButton,
-				Text:     "Approve the release",
-				ActionID: "release.approve",
-			},
-			{
-				ID:       "ephemeral-release-reject",
-				Type:     protocol.UINodeButton,
-				Text:     "Reject the release",
-				ActionID: "release.reject",
-			},
-		},
-	}
-	return protocol.UIArtifact{
-		ID:          demoEphemeralArtifactID,
-		SurfaceKind: protocol.UISurfaceEphemeralSurface,
-		ProjectID:   demoProjectID,
-		SessionID:   demoGenUIConversationSession,
-		OwnerActor:  "workbee",
-		OwnerTier:   protocol.TierBot,
-		Title:       "Release gates",
-		Revision:    1,
-		TTLSeconds:  900,
-		CreatedAt:   at,
-		UpdatedAt:   at,
-		Tree:        tree,
-		ResolvedActions: []protocol.UIResolvedAction{
-			{ActionID: "release.approve", Target: protocol.UIActionTargetApprovalDecision, Label: "Approve the release"},
-			{ActionID: "release.reject", Target: protocol.UIActionTargetApprovalDecision, Label: "Reject the release"},
-		},
-	}
+// release gates card the deck seeds, with the gates table, the refresh control
+// and the one approval the release waits on. A surface of its own carried a
+// second pair of Approve and Reject controls for the same approval, and closing
+// and reopening it lost everything the seeded card showed.
+func demoGenUIEphemeralSurface(time.Time) protocol.UIArtifact {
+	return deck.DemoEphemeralArtifact()
 }
 
 // demoSurfaceFor is the surface the demo workspace offers for one overlay of one

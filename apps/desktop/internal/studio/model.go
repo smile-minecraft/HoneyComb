@@ -235,6 +235,20 @@ type Model struct {
 	// keyboard away (the command palette) closed, so Escape reaches the stage
 	// key handler that closes the overlay again.
 	stageCanvasFocus func()
+	// stageCanvasEl is the focusable canvas of the stage. An overlay reads it
+	// to convert its own box, which the layout reports in window coordinates,
+	// into the canvas coordinates a press carries.
+	stageCanvasEl ui.Element
+	// hexPopoverEl is the native popover of the hex info card. The press hit
+	// test measures the panel that was painted instead of the room the layout
+	// reserved for it: the reserve holds the tallest content a card may grow
+	// to, and a press on a tile the taller measure would cover belongs to the
+	// map.
+	hexPopoverEl ui.Element
+	// hexPopoverSet is true while hexPopoverEl names the popover the last frame
+	// painted, so the hit test never reads a widget that left the tree with
+	// the card it belonged to.
+	hexPopoverSet bool
 	// settingsTab names the open page of the settings panel.
 	settingsTab *ui.Signal[string]
 	settingsNav settingsNavigation
