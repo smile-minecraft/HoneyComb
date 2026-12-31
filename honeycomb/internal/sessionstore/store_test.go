@@ -3,6 +3,7 @@ package sessionstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -613,5 +614,34 @@ func TestSearchHonoursTheLimit(t *testing.T) {
 	}
 	if len(hits) != 3 {
 		t.Fatalf("Search() with a limit of 3 returned %d hits, want 3", len(hits))
+	}
+}
+
+func TestCloseStopsTheStoreAndReleasesTheIndex(t *testing.T) {
+	ctx := context.Background()
+	store, dir := openTestStore(t)
+	if err := store.Save(ctx, 1, testRecord("session-1")); err != nil {
+		t.Fatalf("Save(): %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close(): %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("second Close(): %v", err)
+	}
+	if err := store.Save(ctx, 2, testRecord("session-2")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Save() after Close() = %v, want ErrClosed", err)
+	}
+	if err := store.AppendMessages(ctx, "session-1", testMessage("session-1", "msg-1", "late")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("AppendMessages() after Close() = %v, want ErrClosed", err)
+	}
+	if _, err := store.Sessions(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Sessions() after Close() = %v, want ErrClosed", err)
+	}
+	// A store opened over the same directory after the first one closed has the
+	// index to itself: close released the handle instead of leaving it pinned.
+	reopened := reopenTestStore(t, dir, nil)
+	if err := reopened.Save(ctx, 2, testRecord("session-2")); err != nil {
+		t.Fatalf("Save() after reopening: %v", err)
 	}
 }

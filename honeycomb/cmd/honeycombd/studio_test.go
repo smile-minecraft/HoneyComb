@@ -330,6 +330,7 @@ func TestStudioDeletesARunningSessionAndStopsItsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = reopened.Close() })
 	if _, ok := reopened.Find(doomed.ID); ok {
 		t.Fatalf("%s still holds the deleted session %s", sessionsFileName, doomed.ID)
 	}

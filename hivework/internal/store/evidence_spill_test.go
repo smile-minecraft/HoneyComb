@@ -10,6 +10,7 @@ import (
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -261,8 +262,13 @@ func TestCompactEvidenceSpillsAnOutputThatStaysLarge(t *testing.T) {
 	if info.Size() >= int64(len(output)) {
 		t.Fatalf("spill file is %d bytes for %d bytes of output, want it compressed", info.Size(), len(output))
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("spill file mode = %v, want 0600", perm)
+	// Windows has no Unix permission bits: Go reports a writable file as 0666
+	// whatever mode it was created with, so the 0600 contract only holds on the
+	// systems that carry it.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("spill file mode = %v, want 0600", perm)
+		}
 	}
 
 	back, err := s.EvidenceOutput(ctx, "ev-spill")

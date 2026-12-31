@@ -198,6 +198,7 @@ func TestSessionsRememberTheirAgentAcrossARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = reopened.Close() })
 	record, ok := reopened.Find(session.ID)
 	if !ok || record.Session.Running || record.Session.Agent != "tester" || record.ResumeID == "" {
 		t.Errorf("stored session = %+v", record)

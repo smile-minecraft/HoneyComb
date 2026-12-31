@@ -47,6 +47,7 @@ func openTestSessions(t *testing.T, dir string) *sessionStore {
 	if err != nil {
 		t.Fatalf("loadSessions() error = %v", err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 	return store
 }
 

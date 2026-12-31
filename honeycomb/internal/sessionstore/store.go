@@ -108,6 +108,12 @@ type Snapshot struct {
 type Store struct {
 	opts Options
 
+	// db is the index connection. It is opened once with the store and closed
+	// with it: opening SQLite per operation made every session write pay for a
+	// fresh connection, a WAL probe and a checkpoint on a slow disk, which
+	// stretched a burst of messages past the timeouts of this machine.
+	db *sql.DB
+
 	// mu serializes every transcript write, so one session's transcript is
 	// appended to by a single writer at a time and two messages can never
 	// interleave on one line.
@@ -159,23 +165,33 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	}
 
 	store := &Store{opts: opts, dirty: make(map[string]struct{})}
+	db, err := sql.Open("sqlite", indexDSN(opts.IndexPath))
+	if err != nil {
+		return nil, fmt.Errorf("sessionstore: open index: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	store.db = db
 	if err := store.migrate(ctx); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	if err := store.importLegacy(ctx); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	if err := store.repairTranscripts(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	if err := store.reindex(ctx); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	return store, nil
 }
 
-// Close flushes what is still dirty and stops the flush timer. It is safe to
-// call more than once.
+// Close flushes what is still dirty, stops the flush timer and closes the
+// index. It is safe to call more than once.
 func (s *Store) Close() error {
 	if s.closed.Swap(true) {
 		return nil
@@ -187,7 +203,12 @@ func (s *Store) Close() error {
 	}
 	paths := s.takeDirtyLocked()
 	s.mu.Unlock()
-	return s.flush(paths)
+	flushErr := s.flush(paths)
+	var closeErr error
+	if s.db != nil {
+		closeErr = s.db.Close()
+	}
+	return errors.Join(flushErr, closeErr)
 }
 
 // Sessions returns every stored session, oldest first, each with the messages
@@ -465,21 +486,17 @@ var schemaStatements = []string{
 	) STRICT`,
 }
 
-// withDB opens the index, runs fn and closes it again. The index is opened per
-// operation: the daemon never has to remember to close it, and a data directory
-// can be moved or removed while the daemon still runs without leaving a handle
-// behind.
+// withDB runs fn on the index connection the store opened. The connection is
+// shared and takes one write at a time, so the transactions of the daemon queue
+// on the pool instead of opening a fresh database for every message.
 func (s *Store) withDB(ctx context.Context, fn func(context.Context, *sql.DB) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	db, err := sql.Open("sqlite", indexDSN(s.opts.IndexPath))
-	if err != nil {
-		return fmt.Errorf("sessionstore: open index: %w", err)
+	if s.closed.Load() {
+		return ErrClosed
 	}
-	defer func() { _ = db.Close() }()
-	db.SetMaxOpenConns(1)
-	return fn(ctx, db)
+	return fn(ctx, s.db)
 }
 
 // withTx runs fn inside a write transaction on its own connection.
