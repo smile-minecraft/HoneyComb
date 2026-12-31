@@ -250,6 +250,16 @@ func TestResourceSettingsPanelShowsTheTelemetryAndStoresTheLimits(t *testing.T) 
 		"Shared MCP servers", "3 of 4 answering",
 		"Heavy compile slots", "2 of 5 in use, 1 waiting",
 		"Free memory on this computer", "6.0 GiB",
+	} {
+		if !w.tt.HasText(want) {
+			t.Errorf("missing telemetry %q", want)
+		}
+	}
+	if w.tt.HasText("Memory is low: heavy work waits until memory is free again.") {
+		t.Error("unexpected memory warning")
+	}
+	press(t, w.tt, "Settings section Resource limits")
+	for _, want := range []string{
 		"Run WorkBee inside the background service",
 		"Share one HTTP MCP server between agents",
 		"Share one build cache between agents",
@@ -317,6 +327,7 @@ func TestResourceSettingsPanelShowsTheTelemetryAndStoresTheLimits(t *testing.T) 
 // the panel says which field it is and what it takes.
 func TestResourceSettingsPanelRefusesANumberOutsideItsRange(t *testing.T) {
 	w := openResourceWindow(t, nil)
+	press(t, w.tt, "Settings section Resource limits")
 	w.wait("the numeric limits", func() bool { return w.tt.HasText("Compile threads per agent") })
 
 	w.resourcePanel().fields.heavySlots.Set("99")
@@ -345,6 +356,7 @@ func TestResourceSettingsPanelResetsToTheDefaults(t *testing.T) {
 		s.budget.Policy = policy
 		s.status.Policy = policy
 	})
+	press(t, w.tt, "Settings section Resource limits")
 	w.wait("the limits the daemon holds", func() bool {
 		state := w.resourcePanel()
 		return state.known && state.fields.heavySlots.Peek() == "9"
@@ -380,6 +392,7 @@ func TestResourceSettingsPanelResetsToTheDefaults(t *testing.T) {
 // reaches the panel instead of being swallowed.
 func TestResourceSettingsPanelSaysWhyASaveWasRefused(t *testing.T) {
 	w := openResourceWindow(t, func(s *resourceStub) { s.refuse = "the disk is full" })
+	press(t, w.tt, "Settings section Resource limits")
 	w.wait("the numeric limits", func() bool { return w.tt.HasText("Compile threads per agent") })
 
 	w.click("Save the resource limits")

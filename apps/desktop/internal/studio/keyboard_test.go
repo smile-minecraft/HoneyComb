@@ -136,7 +136,7 @@ func TestPanelsTakeTheKeyboardAndGiveItBack(t *testing.T) {
 	}{
 		"settings": {
 			open:  func() { model.openSettingsPage(settingsTabAppearance) },
-			first: "Open the Appearance settings page",
+			first: "Search settings",
 			isOut: func() bool { return !shell.SettingsOpen() },
 		},
 		"notifications": {

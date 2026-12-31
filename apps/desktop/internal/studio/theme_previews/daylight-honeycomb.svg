@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 136">
+<path fill="#a3dff1" d="M0 0H200V136H0Z"/>
+<circle cx="134" cy="39" r="20" fill="#fff8d5"/>
+<circle cx="38" cy="37" r="10" fill="#fffef0"/>
+<circle cx="51" cy="32" r="15" fill="#fffef0"/>
+<circle cx="68" cy="37" r="10" fill="#fffef0"/>
+<path fill="#fffef0" d="M23 41h64v6h-64Z"/>
+<circle cx="161" cy="60" r="10" fill="#fffef0"/>
+<circle cx="174" cy="55" r="15" fill="#fffef0"/>
+<circle cx="191" cy="60" r="10" fill="#fffef0"/>
+<path fill="#fffef0" d="M146 64h64v6h-64Z"/>
+<circle cx="9" cy="68" r="10" fill="#fffef0"/>
+<circle cx="22" cy="63" r="15" fill="#fffef0"/>
+<circle cx="39" cy="68" r="10" fill="#fffef0"/>
+<path fill="#fffef0" d="M-6 72h64v6h-64Z"/>
+<path fill="#60b6b2" d="M0 97Q42 36 101 78T200 64V136H0Z"/>
+<path fill="#a0d373" d="M0 96Q60 115 111 81T200 82V136H0Z"/>
+<path fill="#ffda68" d="M0 79C63 75 80 119 200 100V136H0Z"/>
+<path fill="#539663" d="M0 123Q62 90 114 113T200 103V136H0Z"/>
+<circle cx="0" cy="119" r="1.6" fill="#ffd34d"/>
+<circle cx="53" cy="136" r="2.6" fill="#fff9e1"/>
+<circle cx="106" cy="131" r="1.6" fill="#fff9e1"/>
+<circle cx="159" cy="126" r="2.6" fill="#ffd34d"/>
+<circle cx="12" cy="121" r="1.6" fill="#fff9e1"/>
+<circle cx="65" cy="138" r="2.6" fill="#fff9e1"/>
+<circle cx="118" cy="133" r="1.6" fill="#ffd34d"/>
+<circle cx="171" cy="128" r="2.6" fill="#fff9e1"/>
+<circle cx="24" cy="123" r="1.6" fill="#fff9e1"/>
+<circle cx="77" cy="140" r="2.6" fill="#ffd34d"/>
+<circle cx="130" cy="135" r="1.6" fill="#fff9e1"/>
+<circle cx="183" cy="130" r="2.6" fill="#fff9e1"/>
+<circle cx="36" cy="125" r="1.6" fill="#ffd34d"/>
+<circle cx="89" cy="120" r="2.6" fill="#fff9e1"/>
+<circle cx="142" cy="137" r="1.6" fill="#fff9e1"/>
+<circle cx="195" cy="132" r="2.6" fill="#ffd34d"/>
+<circle cx="48" cy="127" r="1.6" fill="#fff9e1"/>
+<circle cx="101" cy="122" r="2.6" fill="#fff9e1"/>
+<circle cx="154" cy="139" r="1.6" fill="#ffd34d"/>
+<circle cx="7" cy="134" r="2.6" fill="#fff9e1"/>
+<circle cx="60" cy="129" r="1.6" fill="#fff9e1"/>
+<circle cx="113" cy="124" r="2.6" fill="#ffd34d"/>
+<circle cx="166" cy="119" r="1.6" fill="#fff9e1"/>
+<circle cx="19" cy="136" r="2.6" fill="#fff9e1"/>
+<circle cx="72" cy="131" r="1.6" fill="#ffd34d"/>
+<circle cx="125" cy="126" r="2.6" fill="#fff9e1"/>
+<circle cx="178" cy="121" r="1.6" fill="#fff9e1"/>
+<circle cx="31" cy="138" r="2.6" fill="#ffd34d"/>
+<circle cx="84" cy="133" r="1.6" fill="#fff9e1"/>
+<circle cx="137" cy="128" r="2.6" fill="#fff9e1"/>
+<circle cx="190" cy="123" r="1.6" fill="#ffd34d"/>
+</svg>

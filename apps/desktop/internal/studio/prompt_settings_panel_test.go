@@ -263,6 +263,7 @@ func (w *promptWindow) openAgentsPage() {
 	w.t.Helper()
 	press(w.t, w.tt, "Settings")
 	press(w.t, w.tt, "Open the "+settingsPageLabel(w.t, settingsTabAgents)+" settings page")
+	press(w.t, w.tt, "Settings section Agent instructions")
 	w.tt.Frame()
 }
 
@@ -574,6 +575,7 @@ func TestPromptSettingsReadOnComingBackToThePage(t *testing.T) {
 func TestPromptSettingsSwarmQuotaIsValidatedStoredAndReset(t *testing.T) {
 	w := openPromptWindow(t, nil)
 	w.openAgentsPage()
+	press(t, w.tt, "Settings section Swarm concurrency")
 	w.reveal("WorkBee per session")
 
 	for _, want := range []string{"Swarm concurrency", "WorkBee per session", "WorkBee overall", "Peer agent per session", "Peer agent overall"} {
@@ -639,6 +641,7 @@ func TestPromptSettingsOlderDaemonDegrades(t *testing.T) {
 	if _, ok := w.tt.AccessByRole(ui.RoleSwitch, "Inject agent instructions"); ok {
 		t.Error("the injection switch shows for a daemon that cannot store it")
 	}
+	press(t, w.tt, "Settings section Swarm concurrency")
 	w.reveal("In this background service the swarm limits cannot be set yet. Update the background service to use it.")
 	if _, ok := w.tt.Find("Save the swarm limits"); ok {
 		t.Error("the save button shows for a daemon that cannot store the limits")

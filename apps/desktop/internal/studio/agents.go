@@ -321,6 +321,17 @@ func (m *Model) openSettingsPage(page string) {
 			m.shell.Onboarding().Close()
 		}
 		m.shell.OpenSettings()
+		section := ""
+		switch page {
+		case settingsTabFonts:
+			section = "Typography"
+		case settingsTabModels:
+			section = "WorkBee model"
+		case settingsTabSubscriptions, settingsTabAPIKeys:
+			m.settingsNav.linking.Set(true)
+			m.registry.useAPIKey.Set(page == settingsTabAPIKeys)
+		}
+		m.settingsNav.section.Set(section)
 		m.settingsTab.Set(target)
 		if target == settingsTabModels || target == settingsTabAgents || target == settingsTabIntegrations || target == settingsTabGeneral {
 			m.refreshRegistry()

@@ -523,6 +523,7 @@ func openAccountsSettings(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	press(t, tt, "Settings")
 	press(t, tt, "Open the "+settingsPageLabel(t, settingsTabAgents)+" settings page")
+	press(t, tt, "Settings section Accounts")
 }
 
 // pressAccount scrolls the settings page to an element of the accounts
