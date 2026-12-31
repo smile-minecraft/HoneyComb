@@ -284,7 +284,7 @@ func TestCompleteWorkRequiresIndependentApproval(t *testing.T) {
 				WorkID:          work.WorkID,
 				ExpectedVersion: work.Version,
 				Actor:           testActor,
-				CompletedCommit: "abc1234",
+				CompletedCommit: testCommit,
 			})
 			expectCode(t, err, test.wantCode)
 			if got := f.reload(work.WorkID); got.Status == StatusDone {
@@ -345,7 +345,7 @@ func TestCompleteWorkChecksAcceptanceCriteria(t *testing.T) {
 				WorkID:            approved.Work.WorkID,
 				ExpectedVersion:   approved.Work.Version,
 				Actor:             testActor,
-				CompletedCommit:   "abc1234",
+				CompletedCommit:   testCommit,
 				AcceptanceResults: test.results,
 			})
 			if test.wantCode != "" {
@@ -384,7 +384,7 @@ func TestCompleteWorkClosesTheItemOut(t *testing.T) {
 		WorkID:            approved.Work.WorkID,
 		ExpectedVersion:   approved.Work.Version,
 		Actor:             testActor,
-		CompletedCommit:   "abc1234",
+		CompletedCommit:   testCommit,
 		AcceptanceResults: []AcceptanceResult{{Item: "unit tests pass", Status: "passed"}},
 	})
 	if err != nil {
@@ -396,8 +396,8 @@ func TestCompleteWorkClosesTheItemOut(t *testing.T) {
 	if completed.Resolution != "completed" {
 		t.Errorf("resolution = %q, want completed", completed.Resolution)
 	}
-	if completed.CompletedCommit != "abc1234" {
-		t.Errorf("completed_commit = %q, want abc1234", completed.CompletedCommit)
+	if completed.CompletedCommit != testCommit {
+		t.Errorf("completed_commit = %q, want %q", completed.CompletedCommit, testCommit)
 	}
 	if completed.LeaseExpiresAt != nil {
 		t.Errorf("lease_expires_at = %v, want nil once done", completed.LeaseExpiresAt)
@@ -410,7 +410,7 @@ func TestCompleteWorkClosesTheItemOut(t *testing.T) {
 	if last.Kind != EventWorkCompleted {
 		t.Fatalf("last event = %q, want %q", last.Kind, EventWorkCompleted)
 	}
-	if !strings.Contains(last.Payload, "abc1234") {
+	if !strings.Contains(last.Payload, testCommit) {
 		t.Errorf("payload = %s, want the completed commit", last.Payload)
 	}
 
@@ -443,7 +443,7 @@ func TestCompleteWorkRequiresCurrentFingerprint(t *testing.T) {
 		WorkID:          approved.Work.WorkID,
 		ExpectedVersion: approved.Work.Version,
 		Actor:           testActor,
-		CompletedCommit: "abc1234",
+		CompletedCommit: testCommit,
 	})
 	structured := expectCode(t, err, CodeContractVerificationRequired)
 	if structured.Details["worktree_hash"] != "hash-3" {
@@ -455,7 +455,7 @@ func TestCompleteWorkRequiresCurrentFingerprint(t *testing.T) {
 		WorkID:          approved.Work.WorkID,
 		ExpectedVersion: approved.Work.Version,
 		Actor:           testActor,
-		CompletedCommit: "abc1234",
+		CompletedCommit: testCommit,
 	})
 	if err != nil {
 		t.Fatalf("CompleteWork() error = %v", err)
@@ -481,7 +481,7 @@ func TestCompleteWorkRejectsStaleVersion(t *testing.T) {
 		WorkID:          approved.Work.WorkID,
 		ExpectedVersion: approved.Work.Version - 1,
 		Actor:           testActor,
-		CompletedCommit: "abc1234",
+		CompletedCommit: testCommit,
 	})
 	expectCode(t, err, CodeVersionConflict)
 }

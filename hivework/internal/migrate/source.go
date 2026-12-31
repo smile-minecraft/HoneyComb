@@ -49,7 +49,7 @@ func sqliteReadOnlyURI(path string) string {
 // never modify the legacy database.
 func openSource(ctx context.Context, path string) (*sourceDB, error) {
 	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("migrate: stat source %s: %w", path, err)
+		return nil, fmt.Errorf("migrate: source %s: %w", path, err)
 	}
 	dsn := sqliteReadOnlyURI(path)
 	db, err := sql.Open("sqlite", dsn)

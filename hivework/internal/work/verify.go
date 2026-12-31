@@ -31,6 +31,21 @@ const (
 	loopBreakerStreak = 3
 )
 
+// verifySelectionReason values recorded on a verification evidence row, so a
+// reader can tell why the contracts that ran were the ones that ran.
+const (
+	// verifySelectionExplicit means the caller named the contracts.
+	verifySelectionExplicit = "explicit"
+	// verifySelectionChangedPaths means the changed paths selected contracts.
+	verifySelectionChangedPaths = "changed-paths"
+	// verifySelectionNoChanges means the diff against upstream was empty, so
+	// every declared contract ran.
+	verifySelectionNoChanges = "no-changed-paths"
+	// verifySelectionUnknownDiff means the changed set could not be computed, so
+	// every declared contract ran.
+	verifySelectionUnknownDiff = "unknown-diff"
+)
+
 // VerifyContract is one entry of .hivework/verify-contracts.json. A contract
 // declares which paths it governs and which command proves them.
 type VerifyContract struct {
@@ -59,24 +74,26 @@ const verifyContractDocumentVersion = 1
 
 // loadVerifyContracts reads the contract declaration from a worktree. A
 // missing file means the repository declares no contracts, which is not an
-// error: risk level alone still decides whether verification is required.
-func loadVerifyContracts(worktreePath string) ([]VerifyContract, error) {
+// error: risk level alone still decides whether verification is required. The
+// returned declared flag separates that state from a declaration that exists
+// but cannot be used, so a caller can say which of the two it hit.
+func loadVerifyContracts(worktreePath string) ([]VerifyContract, bool, error) {
 	if strings.TrimSpace(worktreePath) == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	raw, err := os.ReadFile(filepath.Join(worktreePath, filepath.FromSlash(verifyContractsFile)))
 	if err != nil {
 		if errMissingFile(err) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, newError(CodeVerificationUnavailable, "cannot read verification contracts", map[string]any{
+		return nil, false, newError(CodeVerificationUnavailable, "cannot read verification contracts", map[string]any{
 			"path":  verifyContractsFile,
 			"error": err.Error(),
 		})
 	}
 	var document VerifyContractDocument
 	if err := json.Unmarshal(raw, &document); err != nil {
-		return nil, newError(CodeVerificationUnavailable, "verification contracts file is not valid JSON", map[string]any{
+		return nil, true, newError(CodeVerificationUnavailable, "verification contracts file is not valid JSON", map[string]any{
 			"path":  verifyContractsFile,
 			"error": err.Error(),
 		})
@@ -86,24 +103,24 @@ func loadVerifyContracts(worktreePath string) ([]VerifyContract, error) {
 	for index, contract := range document.Contracts {
 		contract.ID = strings.TrimSpace(contract.ID)
 		if contract.ID == "" {
-			return nil, newError(CodeVerificationUnavailable, "verification contract is missing an id", map[string]any{
+			return nil, true, newError(CodeVerificationUnavailable, "verification contract is missing an id", map[string]any{
 				"index": index,
 			})
 		}
 		if seen[contract.ID] {
-			return nil, newError(CodeVerificationUnavailable, "verification contract id is duplicated", map[string]any{
+			return nil, true, newError(CodeVerificationUnavailable, "verification contract id is duplicated", map[string]any{
 				"id": contract.ID,
 			})
 		}
 		seen[contract.ID] = true
 		if len(contract.Command) == 0 || strings.TrimSpace(contract.Command[0]) == "" {
-			return nil, newError(CodeVerificationUnavailable, "verification contract has no command", map[string]any{
+			return nil, true, newError(CodeVerificationUnavailable, "verification contract has no command", map[string]any{
 				"id": contract.ID,
 			})
 		}
 		dir, dirErr := normalizeContractDir(contract.Dir)
 		if dirErr != nil {
-			return nil, newError(CodeVerificationUnavailable, "verification contract dir must be a relative path inside the worktree", map[string]any{
+			return nil, true, newError(CodeVerificationUnavailable, "verification contract dir must be a relative path inside the worktree", map[string]any{
 				"id":    contract.ID,
 				"dir":   contract.Dir,
 				"error": dirErr.Error(),
@@ -115,7 +132,7 @@ func loadVerifyContracts(worktreePath string) ([]VerifyContract, error) {
 		}
 		contracts = append(contracts, contract)
 	}
-	return contracts, nil
+	return contracts, true, nil
 }
 
 // normalizeContractDir validates the optional working directory of a contract.
@@ -148,6 +165,12 @@ func normalizeContractDir(raw string) (string, error) {
 // changed file is selected. When the changed set is unknown, for instance
 // because the work item has no base commit, every contract is selected, so an
 // unknown diff can never silently skip verification.
+//
+// A known but empty changed set selects every contract for the same reason: a
+// work item whose change already landed has nothing left to match on, and
+// selecting nothing would refuse the verification record the completion gate
+// requires. Running more than needed costs time; running nothing blocks the
+// work item forever.
 func selectVerifyContracts(contracts []VerifyContract, changedPaths []string, changedKnown bool, requested []string) ([]VerifyContract, error) {
 	if len(contracts) == 0 {
 		if len(requested) > 0 {
@@ -173,7 +196,7 @@ func selectVerifyContracts(contracts []VerifyContract, changedPaths []string, ch
 		return selected, nil
 	}
 
-	if !changedKnown {
+	if !changedKnown || len(changedPaths) == 0 {
 		return contracts, nil
 	}
 	selected := make([]VerifyContract, 0, len(contracts))
@@ -202,6 +225,21 @@ func contractCoversAny(contract VerifyContract, changedPaths []string) bool {
 		}
 	}
 	return false
+}
+
+// verifySelectionReason names how a verification run chose its contracts, so
+// the evidence row explains why a clean worktree ran every declared contract.
+func verifySelectionReason(explicit, changedKnown bool, changedCount int) string {
+	switch {
+	case explicit:
+		return verifySelectionExplicit
+	case !changedKnown:
+		return verifySelectionUnknownDiff
+	case changedCount == 0:
+		return verifySelectionNoChanges
+	default:
+		return verifySelectionChangedPaths
+	}
 }
 
 // contractIDs lists the ids of the selected contracts.
@@ -435,7 +473,7 @@ func (s *Service) VerifyRun(ctx context.Context, in VerifyInput) (VerifyResult, 
 		return VerifyResult{}, err
 	}
 
-	contracts, err := loadVerifyContracts(worktreePath)
+	contracts, declared, err := loadVerifyContracts(worktreePath)
 	if err != nil {
 		return VerifyResult{}, withContractSuggestions(err, worktreePath)
 	}
@@ -454,18 +492,27 @@ func (s *Service) VerifyRun(ctx context.Context, in VerifyInput) (VerifyResult, 
 	if err != nil {
 		return VerifyResult{}, withContractSuggestions(err, worktreePath)
 	}
+	selection := verifySelectionReason(len(in.Contracts) > 0, changedKnown, len(changedPaths))
 	if len(selected) == 0 {
 		// Nothing can run, so the reply carries what the worktree looks like
 		// instead: the caller learns which contracts to declare without a
-		// second round trip.
+		// second round trip. A missing declaration and a declaration that
+		// covers none of the changed paths need different answers, because the
+		// caller has to do something different in each case.
 		details := map[string]any{
 			"path":          verifyContractsFile,
+			"declared":      declared,
 			"changed_paths": len(changedPaths),
+		}
+		message := "no declared verification contract covers the changed paths"
+		if !declared {
+			message = "no verification contract declaration found in this worktree"
+			details["hint"] = "run `hivework verify-contracts --json` and commit the output as " + verifyContractsFile
 		}
 		if suggestions := DetectVerifyContracts(worktreePath); len(suggestions) > 0 {
 			details["suggested_contracts"] = suggestions
 		}
-		return VerifyResult{}, newError(CodeVerificationUnavailable, "no verification contract applies to this worktree", details)
+		return VerifyResult{}, newError(CodeVerificationUnavailable, message, details)
 	}
 
 	timeout := in.Timeout
@@ -527,6 +574,7 @@ func (s *Service) VerifyRun(ctx context.Context, in VerifyInput) (VerifyResult, 
 				"passed":        passed,
 				"contract_ids":  result.ContractIDs,
 				"repro":         kind == EvidenceRepro,
+				"selection":     selection,
 				"worktree_path": worktreePath,
 			},
 			CreatedAt: now,
@@ -726,7 +774,9 @@ func hasReproChain(evidence []Evidence, fingerprint string) bool {
 //     of changes outside scope_paths, unless a ruling waives them;
 //  3. medium and high risk work, and any work whose diff hits a verification
 //     contract, needs a passing server issued verification at the current
-//     worktree fingerprint, unless a contract-override ruling waives it;
+//     worktree fingerprint, unless a contract-override ruling waives it. An
+//     empty diff hits every declared contract, because a change that already
+//     landed leaves nothing for the path patterns to match;
 //  4. work with require_repro needs a failing reproduction followed by a
 //     passing run on the fixed tree, unless a repro-override ruling waives it.
 func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now time.Time, evidence []Evidence) error {
@@ -785,7 +835,7 @@ func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now tim
 	if err != nil {
 		return err
 	}
-	contracts, err := loadVerifyContracts(worktreePath)
+	contracts, _, err := loadVerifyContracts(worktreePath)
 	if err != nil {
 		return err
 	}

@@ -257,7 +257,7 @@ func TestToolsListExposesFullyAnnotatedTools(t *testing.T) {
 		"knowledge_search": false, "knowledge_read": false, "knowledge_write": false,
 		"knowledge_retire": false, "knowledge_promote": false, "knowledge_history": false,
 		"knowledge_revert": false, "transcript_search": false, "transcript_read": false,
-		"telemetry_ingest": false, "scorecard": false,
+		"telemetry_ingest": false, "scorecard": false, "project_register": false,
 	}
 	hints := []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
 	readOnly := 0

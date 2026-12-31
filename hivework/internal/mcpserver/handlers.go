@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -32,6 +33,55 @@ func (s *Server) handleStatus(ctx context.Context, args json.RawMessage) (any, e
 		return nil, err
 	}
 	return s.engine.Summary(ctx, in)
+}
+
+// handleProjectRegister answers the project_register tool. A domain named by
+// slug is ensured first, so a fresh database needs no second entry point before
+// work_create can succeed.
+func (s *Server) handleProjectRegister(ctx context.Context, args json.RawMessage) (any, error) {
+	var in struct {
+		ProjectID   string `json:"projectId"`
+		Name        string `json:"name"`
+		DomainID    string `json:"domainId"`
+		DomainSlug  string `json:"domainSlug"`
+		DomainName  string `json:"domainName"`
+		RootPath    string `json:"rootPath"`
+		CommonDir   string `json:"commonDir"`
+		LeadProfile string `json:"leadProfile"`
+	}
+	if err := decodeArgs(args, &in); err != nil {
+		return nil, err
+	}
+	domainID := strings.TrimSpace(in.DomainID)
+	if domainID == "" {
+		slug := strings.TrimSpace(in.DomainSlug)
+		if slug == "" {
+			return nil, errors.New("domainId or domainSlug is required")
+		}
+		domain, err := s.engine.EnsureDomain(ctx, engine.EnsureDomainInput{
+			Slug: slug,
+			Name: strings.TrimSpace(in.DomainName),
+		})
+		if err != nil {
+			return nil, err
+		}
+		domainID = domain.ID
+	}
+	rootPath := strings.TrimSpace(in.RootPath)
+	commonDir := strings.TrimSpace(in.CommonDir)
+	if commonDir == "" && rootPath != "" {
+		// A plain checkout keeps its git directory inside the root, so the
+		// common directory is derived when the caller only knows the root.
+		commonDir = filepath.Join(rootPath, ".git")
+	}
+	return s.engine.RegisterProject(ctx, engine.RegisterProjectInput{
+		ProjectID:   strings.TrimSpace(in.ProjectID),
+		DomainID:    domainID,
+		CommonDir:   commonDir,
+		RootPath:    rootPath,
+		Name:        strings.TrimSpace(in.Name),
+		LeadProfile: strings.TrimSpace(in.LeadProfile),
+	})
 }
 
 // handleWorkCreate answers the work_create tool.

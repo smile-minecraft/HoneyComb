@@ -9,6 +9,8 @@
 //	hivework search   [--db path] [--layer layer] [--project id] [--limit n] <query>
 //	hivework migrate  --from-smilework <src.db> [--db path] [--domain slug] [--dry-run]
 //	                  [--existing-only] [--project id|name|path] [--json]
+//	hivework project register --name <name> [--db path] [--domain-slug <slug>]
+//	                  [--root <dir>] [--common-dir <dir>] [--id <projectId>] [--json]
 //	hivework mcp      [--db path]
 //	hivework verify-contracts [--root dir] [--json]
 package main
@@ -71,6 +73,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSearch(ctx, args[1:], stdout, stderr)
 	case "migrate":
 		return runMigrate(ctx, args[1:], stdout, stderr)
+	case "project":
+		return runProject(ctx, args[1:], stdout, stderr)
 	case "verify-contracts":
 		return runVerifyContracts(ctx, args[1:], stdout, stderr)
 	case "mcp":
@@ -119,6 +123,13 @@ const usageText = "hivework - governance engine, MCP server and migrator\n" +
 	"        target already has is merged into it instead of being created again.\n" +
 	"        --existing-only imports only the projects the target already knows, and\n" +
 	"        --project (repeatable) imports only the projects it names.\n" +
+	"\n" +
+	"  hivework project register --name <name> [--db <path>]\n" +
+	"                   [--domain-slug <slug>] [--domain-id <id>] [--domain-name <name>]\n" +
+	"                   [--id <projectId>] [--root <dir>] [--common-dir <dir>] [--json]\n" +
+	"        Register a repository as a project so work items can be created in it.\n" +
+	"        The domain is created when it is missing, which is what makes a fresh\n" +
+	"        database usable.\n" +
 	"\n" +
 	"  hivework mcp     [--db <path>]\n" +
 	"        Serve the Model Context Protocol over stdio.\n" +
