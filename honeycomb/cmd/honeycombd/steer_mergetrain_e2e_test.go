@@ -434,12 +434,10 @@ func TestWorkBeeSteerE2E(t *testing.T) {
 		TaskID: task.TaskID,
 		Text:   steerText,
 	})
-	// WorkBee's ACP server answers session/steer with the steered flag while the
-	// host client reads accepted, so the daemon currently falls back to the
-	// controlled interrupt path. The tool is still not interrupted: its result
-	// reaches the next model request, as the assertions below prove.
-	if steered.SteerMode != string(protocol.SteerDeliveryInFlight) && steered.SteerMode != string(protocol.SteerDeliveryInterruptAndResume) {
-		t.Fatalf("dispatch.steer SteerMode = %q, want in_flight or interrupt_and_resume (note: %s)", steered.SteerMode, steered.Note)
+	// WorkBee answers session/steer with the accepted flag, so the message goes
+	// into the turn that runs now without cutting it short.
+	if steered.SteerMode != string(protocol.SteerDeliveryInFlight) {
+		t.Fatalf("dispatch.steer SteerMode = %q, want in_flight (note: %s)", steered.SteerMode, steered.Note)
 	}
 
 	const stepOneToken = "STEP1-TOKEN-4711"
