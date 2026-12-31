@@ -18,6 +18,7 @@ func openDispatchSetting(t *testing.T, change func(*wtFake)) *dispatchWindow {
 	w := openDispatchWindow(t, change)
 	press(t, w.tt, "Settings")
 	press(t, w.tt, "Open the Agents settings page")
+	press(t, w.tt, "Settings section Handoffs")
 	return w
 }
 
@@ -127,6 +128,7 @@ func TestTheSwitchWaitsForTheService(t *testing.T) {
 	_, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents settings page")
+	press(t, tt, "Settings section Handoffs")
 	if _, ok := tt.Find("Background service"); !ok || tt.HasText("This setting shows here once the background service runs.") {
 		t.Errorf("without a service the page says %q", tt.Texts())
 	}

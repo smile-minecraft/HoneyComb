@@ -117,7 +117,10 @@ func TestBackgroundShowsMagpieAndCCSwitch(t *testing.T) {
 	})
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Integrations settings page")
+	press(t, tt, "Settings section Magpie Gateway")
 	texts := tt.Texts()
+	press(t, tt, "Settings section CC Switch")
+	texts = append(texts, tt.Texts()...)
 	for _, want := range []string{
 		"MAGPIE GATEWAY", "CC SWITCH", "Online", "magpie 0.9.1", "Route groups", "Cached quotas",
 		"ChatGPT Pro", "5h 250/1000", "Detected tools", "Importable direct keys", "ACP Only (refused)",

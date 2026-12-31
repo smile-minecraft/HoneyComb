@@ -47,12 +47,12 @@ var settingsPages = []struct {
 	{ID: settingsTabGeneral, Label: "General", Icon: "settings"},
 	{ID: settingsTabAppearance, Label: "Appearance", Icon: "appearance"},
 	{ID: settingsTabAgents, Label: "Agents", Icon: "bot"},
-	{ID: settingsTabBots, Label: "Bots", Icon: "bot"},
+	{ID: settingsTabBots, Label: "Bots", Icon: "session"},
 	{ID: settingsTabModels, Label: "Models & Keys", Icon: "key"},
 	{ID: settingsTabIntegrations, Label: "Integrations", Icon: "plug"},
 	{ID: settingsTabMCP, Label: "MCP", Icon: "capabilities"},
 	{ID: settingsTabSkills, Label: "Skills", Icon: "sparkles"},
-	{ID: settingsTabResources, Label: "Resources", Icon: "sliders"},
+	{ID: settingsTabResources, Label: "Resources", Icon: "usage"},
 }
 
 // normalizeSettingsTab maps legacy settings page IDs onto the current pages so
@@ -142,9 +142,9 @@ func (m *Model) settingsView() {
 				}),
 			).OnClick(closeSettings)
 			m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
-				s.Width(920), s.MaxWidth(s.Percent(92)), s.Height(680), s.MaxHeight(s.Percent(88)),
-				s.Overflow(s.Clip), s.Radius(12),
-				s.Background(m.tok("bgElevated")),
+				s.Width(960), s.MaxWidth(s.Percent(92)), s.Height(712), s.MaxHeight(s.Percent(88)),
+				s.Overflow(s.Clip), s.Radius(18),
+				s.Background(m.tok("bgCanvas")),
 				m.panelShadow(),
 				jellyPanelEnter(),
 			).Children(func() {
@@ -166,53 +166,60 @@ func (m *Model) settingsNavColumn() {
 		s.Background(m.tok("bgSidebar")),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text(m.tDyn("Settings")).Style(
-			m.titleText(), s.Padding(0, 12, 8, 12), s.TextColor(m.tok("textPrimary")),
-		)
-		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(4)).Children(func() {
-			for _, page := range settingsPages {
-				id, label, icon := page.ID, page.Label, page.Icon
-				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
-				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
-					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 10), s.Gap(10), s.Radius(cornerControl),
-					s.Align(s.Center), s.Cursor(s.CursorPointer),
-					s.Background(func() s.Color {
-						if active() {
-							pal := m.pal.Get()
-							return pal.Honey.Alpha(0.15).Over(pal.Active)
-						}
-						return s.Transparent
-					}),
-					jellyRowMotion(),
-				).OnClick(func() {
-					m.settingsTab.Set(id)
-					if id == settingsTabBots {
-						m.refreshBots()
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(0, 8, 6, 8)).Children(func() {
+			m.iconView("hex-map", 26, "accentHoney")
+			ui.Text(m.tDyn("Settings")).Style(m.uiText(20, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+		})
+		m.settingsSearch()
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Basis(0)).Children(func() {
+			ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(3)).Children(func() {
+				for _, page := range settingsPages {
+					id, label, icon := page.ID, page.Label, page.Icon
+					if heading := map[string]string{"general": "Preferences", "agents": "Workspace", "integrations": "Tools and services"}[id]; heading != "" {
+						ui.Text(m.tDyn(heading)).Style(s.Padding(9, 10, 3, 10), m.metaText(), s.TextColor(m.tok("textMuted")))
 					}
-					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations ||
-						id == settingsTabGeneral || id == settingsTabMCP || id == settingsTabSkills {
-						m.refreshRegistry()
-					}
-				})
-				m.hoverFill(row, cornerControl)
-				row.Children(func() {
-					m.iconView(icon, 18, "textMuted")
-					ui.Text(m.tDyn(label)).Style(
-						m.uiText(13, s.FontWeight(func() s.Weight {
+					active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
+					row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
+						s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 10), s.Gap(10), s.Radius(cornerControl),
+						s.Align(s.Center), s.Cursor(s.CursorPointer),
+						s.Background(func() s.Color {
 							if active() {
-								return s.Semibold
+								pal := m.pal.Get()
+								return pal.Honey.Alpha(0.15).Over(pal.Active)
 							}
-							return s.Medium
-						}), s.SingleLine(true)),
-						s.TextColor(func() s.Color {
-							if active() {
-								return m.pal.Get().Text
-							}
-							return m.pal.Get().TextSecondary
+							return s.Transparent
 						}),
-					)
-				})
-			}
+						jellyRowMotion(),
+					).OnClick(func() {
+						m.selectSettings(id, "")
+					})
+					m.hoverFill(row, cornerControl)
+					row.Children(func() {
+						m.iconView(icon, 18, "textMuted")
+						ui.Text(m.tDyn(label)).Style(
+							m.uiText(13, s.FontWeight(func() s.Weight {
+								if active() {
+									return s.Semibold
+								}
+								return s.Medium
+							}), s.SingleLine(true)),
+							s.TextColor(func() s.Color {
+								if active() {
+									return m.pal.Get().Honey
+								}
+								return m.pal.Get().TextSecondary
+							}),
+						)
+					})
+				}
+			})
+		})
+		profile := ui.Row().Role(ui.RoleButton).Focusable().Label("Open settings profile").Style(s.NoShrink(true), s.Cursor(s.CursorPointer), s.Padding(10, 6), s.Align(s.Center), s.Gap(10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline"))).OnClick(func() { m.selectSettings(settingsTabAppearance, "Profile") })
+		m.hoverFill(profile, cornerControl)
+		profile.Children(func() {
+			ui.Dynamic(func() { m.read(); m.userAvatarView(32, defaultUserAvatarName, "Profile picture", "Profile initial") })
+			ui.Text(m.tDyn("Profile")).Style(m.bodyText(), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+			m.iconView("chevron-right", 14, "textSecondary")
 		})
 	})
 }
@@ -221,25 +228,28 @@ func (m *Model) settingsNavColumn() {
 func (m *Model) settingsContentColumn(closeSettings func()) {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(
-			s.Height(48), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, settingsInset), s.Gap(8),
+			s.Height(60), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, settingsInset), s.Gap(8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Text(func() string {
 				return m.t(settingsPageTitle(m.settingsTab.Get()))
-			}).Style(m.titleText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			}).Style(m.uiText(21, s.FontWeight(s.Semibold)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 			m.iconButton("close", "Close settings", never, closeSettings).Tooltip(m.tDyn("Close"))
 		})
-		ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Gap(16), s.Padding(16, settingsInset, 24, settingsInset)).Children(func() {
-				m.settingsPage(settingsTabGeneral, m.settingsGeneralPage)
-				m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
-				m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
-				m.settingsPage(settingsTabBots, m.settingsBotsPage)
-				m.settingsPage(settingsTabModels, m.settingsModelsPage)
-				m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
-				m.settingsPage(settingsTabMCP, m.settingsMCPPage)
-				m.settingsPage(settingsTabSkills, m.settingsSkillsPage)
-				m.settingsPage(settingsTabResources, m.settingsResourcesPage)
+		m.settingsTabs()
+		ui.DynamicOn(func() string { return m.settingsTab.Get() + "/" + m.settingsNav.section.Get() }, func(_ string) {
+			ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(s.Gap(16), s.Padding(16, settingsInset, 24, settingsInset)).Children(func() {
+					m.settingsPage(settingsTabGeneral, m.settingsGeneralPage)
+					m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
+					m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
+					m.settingsPage(settingsTabBots, m.settingsBotsPage)
+					m.settingsPage(settingsTabModels, m.settingsModelsPage)
+					m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
+					m.settingsPage(settingsTabMCP, m.settingsMCPPage)
+					m.settingsPage(settingsTabSkills, m.settingsSkillsPage)
+					m.settingsPage(settingsTabResources, m.settingsResourcesPage)
+				})
 			})
 		})
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
@@ -386,12 +396,14 @@ func (m *Model) settingsGeneralPage() {
 		ui.Row().Tooltip(m.tDyn("When enabled, closing the window hides it to the menu bar instead of quitting.")).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(m.tDyn("Keep running in the menu bar")).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 			on := func() bool { return m.read().Settings().BackgroundRun() }
-			asSwitch(m.textButtonDyn(m.tDyn("Background run"), on, func() {
-				m.act(func() error {
-					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
-					return err
+			ui.Dynamic(func() {
+				m.catalogSwitch("Toggle background running", on(), func() {
+					m.act(func() error {
+						_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
+						return err
+					})
 				})
-			}), on).Label("Toggle background running")
+			})
 		})
 	})
 	m.updatesSection()
@@ -404,7 +416,28 @@ const userAvatarPreviewSide = 56
 // settingsAppearancePage holds the profile avatar, colour theme, VS Code theme
 // import, accent lock, interface zoom and typography.
 func (m *Model) settingsAppearancePage() {
-	m.avatarSection()
+	if m.sectionIs("Profile") {
+		m.avatarSection()
+		return
+	}
+	if m.sectionIs("Typography") {
+		m.typographyControls()
+		return
+	}
+	if m.sectionIs("Import VS Code theme") {
+		m.importThemeControls()
+		return
+	}
+	m.themeControls()
+	ui.Row().Style(s.Align(s.Center), s.Gap(10), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")), s.Padding(12, 0, 0, 0)).Children(func() {
+		ui.Text(m.tDyn("Interface text")).Style(m.uiText(13, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(func() string { return m.appearance().UIFontFamily }).Style(m.bodyText(), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+		m.textButtonDyn(m.tDyn("Typography"), never, func() { m.settingsNav.section.Set("Typography") }).Label("Edit typography")
+	})
+	m.zoomControls()
+	m.fontPreview()
+}
+func (m *Model) importThemeControls() {
 	importTheme := func() {
 		m.act(func() error {
 			_, err := m.shell.ImportTheme(m.themeImport.Peek())
@@ -415,15 +448,21 @@ func (m *Model) settingsAppearancePage() {
 			return err
 		})
 	}
+	m.settingsHeading("Import VS Code theme")
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.TextInput(m.themeImport).Placeholder(m.tDyn("Path to *-color-theme.json or .jsonc")).
+			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
+		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
+	})
+}
+func (m *Model) themeControls() {
 	m.settingsHeading("Colour theme")
 	ui.Dynamic(func() {
 		themes := m.read().Settings().Themes()
 		expanded := m.themesExpanded.Get()
 		visible := visibleThemeOptions(themes, expanded)
 		ui.Column().Role(ui.RoleRadioGroup).FocusGroup(ui.Vertical).Label("Colour themes").Children(func() {
-			for _, option := range visible {
-				m.themeRow(option)
-			}
+			m.themeGallery(visible)
 		})
 		if len(themes) > listPreviewLimit {
 			label := m.tf("Show more (%d)", len(themes)-len(visible))
@@ -471,23 +510,22 @@ func (m *Model) settingsAppearancePage() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(m.tDyn("Keep the amber accent on every theme")).Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))
 			on := func() bool { return m.read().Settings().PreserveHoneyAccent() }
-			asSwitch(m.textButtonDyn(m.tDyn("Accent lock"), on, func() {
-				m.act(func() error {
-					_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
-					return err
+			ui.Dynamic(func() {
+				m.catalogSwitch("Accent lock", on(), func() {
+					m.act(func() error {
+						_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
+						return err
+					})
 				})
-			}), on).Label("Accent lock")
+			})
 		})
 	})
-	m.settingsHeading("Import VS Code theme")
-	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.TextInput(m.themeImport).Placeholder(m.tDyn("Path to *-color-theme.json or .jsonc")).
-			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
-	})
-	m.settingsHeading("Interface zoom")
+}
+func (m *Model) zoomControls() {
+
 	m.settingsCard("Zoom controls", func() {
 		ui.Row().Tooltip(m.tDyn("Shortcuts: Cmd +, Cmd -, Cmd 0")).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(m.tDyn("Interface zoom")).Style(m.uiText(13, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
 			m.textButtonDyn(m.tDyn("Zoom out"), never, func() { m.adjustZoom(-1) }).Label("Zoom out")
 			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
@@ -505,6 +543,8 @@ func (m *Model) settingsAppearancePage() {
 			m.settingsHint("This window has no room for more. Make it larger to zoom further.")
 		})
 	})
+}
+func (m *Model) typographyControls() {
 	m.settingsHeading("Typography")
 	m.fontRoleCard("Interface text", app.FontRoleUI, m.fonts.ui, func() int { return m.appearance().UIFontSize }, func() string { return m.appearance().UIFontFamily })
 	m.fontRoleCard("Code and diff", app.FontRoleCode, m.fonts.code, func() int { return m.appearance().CodeFontSize }, func() string { return m.appearance().CodeFontFamily })
@@ -684,26 +724,62 @@ func (m *Model) settingsModelsPage() {
 	})
 	m.credentialNotice()
 	m.settingsNotice()
-	m.settingsHeading("WorkBee model")
-	m.settingsCard("WorkBee model selector", func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string {
-				if current := m.registry.workbee.Get(); current != "" {
-					return m.tf("WorkBee runs %s", current)
-				}
-				return m.t("No model selected yet")
-			}).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			m.textButtonDyn(m.tDyn("Discover models"), never, func() {
-				m.act(func() error {
-					m.discoverModels()
-					return nil
-				})
-			}).Label("Discover the models of every plan")
+	if m.sectionIs("WorkBee model") {
+		m.settingsCard("WorkBee model selector", func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string {
+					if current := m.registry.workbee.Get(); current != "" {
+						return m.tf("WorkBee runs %s", current)
+					}
+					return m.t("No model selected yet")
+				}).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+				m.textButtonDyn(m.tDyn("Discover models"), never, func() {
+					m.act(func() error {
+						m.discoverModels()
+						return nil
+					})
+				}).Label("Discover the models of every plan")
+			})
+			ui.Dynamic(func() {
+				m.modelsSection()
+			})
 		})
-		ui.Dynamic(func() {
-			m.modelsSection()
-		})
+		return
+	}
+	ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+		ui.Text(m.tDyn("Subscriptions")).Style(m.uiText(14, s.Grow(1), s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+		m.textButtonDyn(m.tDyn("Link account"), never, func() { m.settingsNav.linking.Set(true) }).Label("Link account")
 	})
+	ui.Dynamic(func() {
+		plans := m.subscriptionPlans()
+		if len(plans) == 0 {
+			m.settingsHint("No linked subscriptions")
+		}
+		m.plansSection(plans, "Subscription")
+	})
+	m.settingsHeading("API Keys")
+	ui.Dynamic(func() {
+		plans := m.apiKeyPlans()
+		if len(plans) == 0 {
+			m.settingsHint("No linked API keys")
+		}
+		m.plansSection(plans, "API key")
+	})
+	ui.DialogBase(m.settingsNav.linking, func(backdrop, panel ui.Element) {
+		backdrop.Style(s.Align(s.End), s.Justify(s.Center), s.Background(func() s.Color { return m.pal.Get().Rail.Alpha(0.54) }), s.Padding(16))
+		panel.Label("Account editor").Style(s.Width(460), s.MaxWidth(s.Percent(96)), s.Height(s.Fill), s.MaxHeight(712), s.Padding(20), s.Gap(14), s.Radius(18), s.Background(m.tok("bgElevated")), m.panelShadow())
+		ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Text(m.tDyn("Link account")).Style(m.uiText(18, s.Grow(1), s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+			m.iconButton("close", "Close account editor", never, func() { m.settingsNav.linking.Set(false) }).Tooltip(m.tDyn("Close"))
+		})
+		ui.ScrollView().Label("Account editor body").Style(s.MinHeight(0), s.Grow(1), s.Basis(0)).Children(func() {
+			ui.Column().Style(s.Gap(12)).Children(m.credentialForms)
+		})
+		m.settingsNotice()
+	})
+}
+
+func (m *Model) credentialForms() {
 	api := m.registry.useAPIKey
 	ui.Row().Style(s.Padding(4, 0, 6, 0)).Children(func() {
 		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Credential mode").Style(
@@ -781,9 +857,7 @@ func (m *Model) settingsModelsPage() {
 					})
 				}).Label("Save the subscription")
 			})
-			ui.Dynamic(func() {
-				m.plansSection(m.subscriptionPlans(), "Subscription")
-			})
+
 		})
 		m.settingsHeading("Subscription document")
 		m.settingsCard("Subscription document", func() {
@@ -828,9 +902,7 @@ func (m *Model) settingsModelsPage() {
 					})
 				}).Label("Save the API key")
 			})
-			ui.Dynamic(func() {
-				m.plansSection(m.apiKeyPlans(), "API key")
-			})
+
 		})
 	})
 }
@@ -984,28 +1056,38 @@ func (m *Model) settingsAgentsPage() {
 			m.settingsHint("Handing work between agents · Agent instructions · Swarm concurrency · Accounts")
 			return
 		}
-		m.settingsHeading("Agents")
-		m.settingsCard("Agent inventory", func() {
-			ui.Dynamic(func() { m.agentRows() })
-		})
-		m.settingsHeading("Handing work between agents")
-		m.readDispatchSwitch()
-		m.settingsCard("Handing work between agents", func() {
-			ui.Dynamic(func() { m.dispatchSetting() })
-		})
-		m.settingsHeading("Agent instructions")
-		m.showPromptSettings()
-		m.settingsCard("Agent instructions", func() {
-			ui.Dynamic(func() { m.promptInstructionSection() })
-		})
-		m.settingsHeading("Swarm concurrency")
-		m.showSwarmQuota()
-		m.settingsCard("Swarm concurrency", func() {
-			ui.Dynamic(func() { m.swarmQuotaSection() })
-		})
-		m.settingsHeading("Accounts")
-		ui.Dynamic(func() { m.accountsSection() })
+		switch {
+		case m.sectionIs("Agent list"):
+			m.agentFilters()
+			m.settingsCard("Agent inventory", func() {
+				ui.Dynamic(func() { m.agentRows() })
+			})
+		case m.sectionIs("Handoffs"):
+			m.settingsHeading("Handing work between agents")
+			m.readDispatchSwitch()
+			m.settingsCard("Handing work between agents", func() {
+				ui.Dynamic(func() { m.dispatchSetting() })
+			})
+		case m.sectionIs("Agent instructions"):
+			m.settingsHeading("Agent instructions")
+			m.showPromptSettings()
+			m.settingsCard("Agent instructions", func() {
+				ui.Dynamic(func() { m.promptInstructionSection() })
+			})
+		case m.sectionIs("Swarm concurrency"):
+			m.settingsHeading("Swarm concurrency")
+			m.showSwarmQuota()
+			m.settingsCard("Swarm concurrency", func() {
+				ui.Dynamic(func() { m.swarmQuotaSection() })
+			})
+		case m.sectionIs("Accounts"):
+			m.settingsHeading("Accounts")
+			ui.Dynamic(func() { m.accountsSection() })
+		}
 	})
+	if !m.sectionIs("Agent list") {
+		return
+	}
 	m.settingsHeading("Agent registry")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.registry.query).Placeholder(m.tDyn("Search the agent registry")).
@@ -1048,6 +1130,15 @@ func (m *Model) agentRows() {
 		return
 	}
 	m.sortAgents(agents)
+	q := strings.ToLower(strings.TrimSpace(m.settingsNav.agentQuery.Get()))
+	f := m.settingsNav.filter.Get()
+	agents = slices.DeleteFunc(agents, func(a daemonlink.ACPAgent) bool {
+		return (f == "Installed" && !a.Installed) || (f == "Not installed" && a.Installed) || !strings.Contains(strings.ToLower(a.Title()+" "+a.ID), q)
+	})
+	if len(agents) == 0 {
+		m.settingsHint("No matching agents")
+		return
+	}
 	ui.Column().Children(func() {
 		usedPrimary := false
 		for _, agent := range agents {
@@ -1100,41 +1191,47 @@ func (m *Model) registryResults() {
 
 // settingsIntegrationsPage holds plugins, Magpie Gateway and CC Switch.
 func (m *Model) settingsIntegrationsPage() {
-	m.settingsHeading("Mobile Companion")
-	m.settingsCard("Mobile companion", func() {
-		ui.Dynamic(func() { m.mobileCompanionSection() })
-	})
-	m.settingsHeading("Plugins")
-	ui.Dynamic(func() {
-		m.read()
-		if m.mode == ModeLive {
-			livePlugins := m.Snapshot().Plugins
-			if len(livePlugins) == 0 {
+	switch {
+	case m.sectionIs("Mobile Companion"):
+		m.settingsHeading("Mobile Companion")
+		m.settingsCard("Mobile companion", func() {
+			ui.Dynamic(func() { m.mobileCompanionSection() })
+		})
+	case m.sectionIs("Plugins"):
+		m.settingsHeading("Plugins")
+		ui.Dynamic(func() {
+			m.read()
+			if m.mode == ModeLive {
+				livePlugins := m.Snapshot().Plugins
+				if len(livePlugins) == 0 {
+					m.settingsHint("No plugins installed.")
+					return
+				}
+				for _, plugin := range livePlugins {
+					m.livePluginRow(plugin)
+				}
+				return
+			}
+			plugins := m.shell.Settings().Plugins()
+			if len(plugins) == 0 {
 				m.settingsHint("No plugins installed.")
 				return
 			}
-			for _, plugin := range livePlugins {
-				m.livePluginRow(plugin)
+			for _, plugin := range plugins {
+				m.localPluginRow(plugin)
 			}
-			return
-		}
-		plugins := m.shell.Settings().Plugins()
-		if len(plugins) == 0 {
-			m.settingsHint("No plugins installed.")
-			return
-		}
-		for _, plugin := range plugins {
-			m.localPluginRow(plugin)
-		}
-	})
-	m.settingsHeading("Magpie Gateway")
-	m.settingsCard("Magpie gateway", func() {
-		ui.Dynamic(func() { m.magpieStatusSection() })
-	})
-	m.settingsHeading("CC Switch")
-	m.settingsCard("CC Switch", func() {
-		ui.Dynamic(func() { m.ccswitchSection() })
-	})
+		})
+	case m.sectionIs("Magpie Gateway"):
+		m.settingsHeading("Magpie Gateway")
+		m.settingsCard("Magpie gateway", func() {
+			ui.Dynamic(func() { m.magpieStatusSection() })
+		})
+	case m.sectionIs("CC Switch"):
+		m.settingsHeading("CC Switch")
+		m.settingsCard("CC Switch", func() {
+			ui.Dynamic(func() { m.ccswitchSection() })
+		})
+	}
 }
 
 // settingsResourcesPage holds the Resource efficiency panel: what honeycombd

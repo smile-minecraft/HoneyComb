@@ -416,6 +416,7 @@ func TestVSCodeThemeImportJSONCAndHotSwitchPerformance(t *testing.T) {
 
 	click(t, tt, "Settings")
 	click(t, tt, "Open the Appearance settings page")
+	press(t, tt, "Settings section Import VS Code theme")
 	reveal(t, tt, "Settings body", "Import VS Code theme path")
 	if err := tt.Focus("Import VS Code theme path"); err != nil {
 		t.Fatalf("Focus(Import VS Code theme path): %v", err)

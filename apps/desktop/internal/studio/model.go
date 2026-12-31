@@ -237,6 +237,7 @@ type Model struct {
 	stageCanvasFocus func()
 	// settingsTab names the open page of the settings panel.
 	settingsTab *ui.Signal[string]
+	settingsNav settingsNavigation
 	// themesExpanded, modelsExpanded and notificationsExpanded control whether
 	// long lists show every item or only the initial summary.
 	themesExpanded        *ui.Signal[bool]
@@ -319,6 +320,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		themeImport:           ui.NewSignal(""),
 		localeNotice:          ui.NewSignal(""),
 		settingsTab:           ui.NewSignal(settingsTabGeneral),
+		settingsNav:           newSettingsNavigation(),
 		themesExpanded:        ui.NewSignal(false),
 		modelsExpanded:        ui.NewSignal(false),
 		notificationsExpanded: ui.NewSignal(false),
@@ -476,8 +478,12 @@ func (m *Model) followPromptEvents() {
 	if !m.shell.SettingsOpen() || m.settingsTab.Peek() != settingsTabAgents {
 		return
 	}
-	m.showPromptSettings()
-	m.showSwarmQuota()
+	switch m.settingsNav.section.Peek() {
+	case "Agent instructions":
+		m.showPromptSettings()
+	case "Swarm concurrency":
+		m.showSwarmQuota()
+	}
 }
 
 // read tracks the shell revision and returns the shell, for bindings.

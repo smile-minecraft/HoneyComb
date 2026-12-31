@@ -270,6 +270,7 @@ func TestUserAvatarIsKeptInTheSettingsFolderAndPaintedBesideMessages(t *testing.
 	model.pickImages = func() ([]string, error) { return []string{picked}, nil }
 	model.openSettingsPage(settingsTabAppearance)
 	tt.Frame()
+	press(t, tt, "Settings section Profile")
 	if _, ok := tt.Find("Default avatar preview"); !ok {
 		t.Fatalf("the settings page shows no preview of the default avatar (texts %q)", tt.Texts())
 	}
@@ -355,6 +356,7 @@ func TestUserAvatarRefusesAFileThatIsNotAPicture(t *testing.T) {
 	model.pickImages = func() ([]string, error) { return []string{notes}, nil }
 	model.openSettingsPage(settingsTabAppearance)
 	tt.Frame()
+	press(t, tt, "Settings section Profile")
 	click(t, tt, "Choose avatar")
 	tt.Frame()
 

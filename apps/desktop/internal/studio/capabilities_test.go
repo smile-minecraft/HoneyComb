@@ -830,6 +830,7 @@ func TestAccountCapabilityOverridesWriteTheAccountLayer(t *testing.T) {
 	}}, model.beginAccountsRead())
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents settings page")
+	press(t, tt, "Settings section Accounts")
 	reveal(t, tt, "Settings body", "Capabilities of Work")
 	press(t, tt, "Capabilities of Work")
 	if !model.accountCapabilitiesOpen("acc-1") {
@@ -871,6 +872,7 @@ func TestDefaultAccountExplainsItsIsolation(t *testing.T) {
 	}}, model.beginAccountsRead())
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents settings page")
+	press(t, tt, "Settings section Accounts")
 	texts := strings.Join(tt.Texts(), " | ")
 	for _, want := range []string{"Default account", "HoneyComb never writes to that folder", "dynamic injection"} {
 		if !strings.Contains(texts, want) {

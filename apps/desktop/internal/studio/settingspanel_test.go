@@ -137,6 +137,7 @@ func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Models & Keys settings page")
+	press(t, tt, "Settings section WorkBee model")
 	press(t, tt, "Discover the models of every plan")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Fatalf("discover notice = %q, want the not connected explanation", got)
@@ -144,7 +145,9 @@ func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 	if got := model.registry.models.Peek(); len(got) != 0 {
 		t.Errorf("models = %v, want none without a daemon", got)
 	}
-	reveal(t, tt, "Settings body", "Save the subscription")
+	press(t, tt, "Settings section Linked accounts")
+	press(t, tt, "Link account")
+	reveal(t, tt, "Account editor body", "Save the subscription")
 	press(t, tt, "Save the subscription")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Errorf("save notice = %q, want the not connected explanation", got)
@@ -311,11 +314,12 @@ func TestAPIKeyPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Models & Keys settings page")
+	press(t, tt, "Link account")
 	press(t, tt, "Use API key credentials")
 	if _, ok := tt.Find("Subscription token"); ok {
 		t.Fatal("two credential forms are visible")
 	}
-	reveal(t, tt, "Settings body", "Save the API key")
+	reveal(t, tt, "Account editor body", "Save the API key")
 	press(t, tt, "Save the API key")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Fatalf("save notice = %q, want the not connected explanation", got)

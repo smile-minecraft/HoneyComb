@@ -231,6 +231,7 @@ func TestZoomAndFontsSurviveASettingsRoundTrip(t *testing.T) {
 	if zoom := model.Shell().UIScale(); math.Abs(zoom-app.DefaultUIScale) > 0.0001 {
 		t.Fatalf("zoom after Reset = %v, want %v", zoom, app.DefaultUIScale)
 	}
+	press(t, tt, "Settings section Typography")
 	// Each role says on the page what it is for, not only to a screen reader.
 	for _, title := range []string{"Interface text", "Code and diff", "Terminal"} {
 		if !slices.Contains(tt.Texts(), title) {
