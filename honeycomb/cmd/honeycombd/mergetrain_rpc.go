@@ -112,6 +112,10 @@ type mergeTrainService struct {
 	// build makes the train for one configuration. Nil builds the one of this
 	// computer, on git and the gh forge driver.
 	build func(cfg mergetrain.Config, forge mergetrain.ForgeDriver, git mergetrain.GitDriver) (*mergetrain.Train, error)
+	// watcher is the PR babysitter of this boot. It shares the pull request
+	// state machine with the train through trainOwns, so a pull request the
+	// train queued is never watched twice.
+	watcher *prWatchService
 }
 
 // newMergeTrainService builds the service of one daemon and reads the policy the
@@ -125,7 +129,33 @@ func newMergeTrainService(d *Daemon) *mergeTrainService {
 	if stored, err := readMergeTrainPolicy(d.cfg.DataDir); err == nil {
 		s.policy = stored
 	}
+	s.watcher = newPRWatchService(s)
 	return s
+}
+
+// trainOwns reports whether the merge train of this computer took one pull
+// request over: it sits in the queue of the train right now. The PR watch asks
+// it before a watch starts and on every poll, which is how the two halves of
+// one pull request state machine never babysit the same pull request twice.
+func (s *mergeTrainService) trainOwns(ctx context.Context, repo string, number int) bool {
+	s.mu.Lock()
+	train := s.train
+	s.mu.Unlock()
+	if train == nil {
+		return false
+	}
+	// Status reads the queue of the train without touching the repository.
+	_ = ctx
+	status := train.Status()
+	for _, entry := range status.Queued {
+		if entry.Number != number {
+			continue
+		}
+		if repo == "" || entry.Repo == repo {
+			return true
+		}
+	}
+	return false
 }
 
 // registerMergeTrainMethods installs the merge train on the trusted local socket
@@ -139,6 +169,9 @@ func (d *Daemon) registerMergeTrainMethods() error {
 		client.MethodPRTrainCancel:    d.handlePRTrainCancel,
 		client.MethodPRTrainPolicyGet: d.handlePRTrainPolicyGet,
 		client.MethodPRTrainPolicySet: d.handlePRTrainPolicySet,
+		client.MethodPRWatchStart:     d.handlePRWatchStart,
+		client.MethodPRWatchStatus:    d.handlePRWatchStatus,
+		client.MethodPRWatchStop:      d.handlePRWatchStop,
 	}
 	for name, handler := range local {
 		if err := d.local.RegisterMethod(name, handler); err != nil {
@@ -148,11 +181,17 @@ func (d *Daemon) registerMergeTrainMethods() error {
 	remote := map[string]gateway.RPCHandlerFunc{
 		client.MethodPRTrainStatus:    d.handlePRTrainStatus,
 		client.MethodPRTrainPolicyGet: d.handlePRTrainPolicyGet,
+		client.MethodPRWatchStatus:    d.handlePRWatchStatus,
 	}
 	for name, handler := range remote {
 		if err := d.remote.RegisterMethod(name, handler); err != nil {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
+	}
+	// The storage governor belongs to the same control plane surfaces: one
+	// scheduler for the data directory, one status and one collection entry.
+	if err := d.registerStorageGovernorMethods(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -238,6 +277,9 @@ func (s *mergeTrainService) restart() error {
 func (s *mergeTrainService) close() {
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
+	if s.watcher != nil {
+		s.watcher.close()
+	}
 	s.mu.Lock()
 	s.closed = true
 	s.started = false

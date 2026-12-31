@@ -35,4 +35,7 @@ const (
 	EventWorkReviewEscalated = "work.review_escalated"
 	// EventWorkCompleted is emitted when a work item is closed out.
 	EventWorkCompleted = "work.completed"
+	// EventWorkCompletionReported is emitted when a dispatched run posts its
+	// structured completion report for a work item.
+	EventWorkCompletionReported = "work.completion_reported"
 )

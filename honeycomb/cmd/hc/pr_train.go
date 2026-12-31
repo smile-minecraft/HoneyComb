@@ -49,6 +49,12 @@ type prTrainAPI interface {
 	PRTrainPolicySet(ctx context.Context, policy protocol.MergeTrainPolicy) (client.PRTrainPolicyView, error)
 	// SteerSession hands a steering message to a session whose agent is working.
 	SteerSession(ctx context.Context, req protocol.SteerRequest) (protocol.SteerResult, error)
+	// PRWatchStart opts a session in to watch one pull request in the background.
+	PRWatchStart(ctx context.Context, params client.PRWatchStartParams) (client.PRWatchView, error)
+	// PRWatchStatus lists every pull request watch of the daemon.
+	PRWatchStatus(ctx context.Context) (client.PRWatchList, error)
+	// PRWatchStop ends one pull request watch at the request of its session.
+	PRWatchStop(ctx context.Context, params client.PRWatchStopParams) (client.PRWatchView, error)
 }
 
 // connectPRTrain dials the daemon on socketPath and reports it as the typed
@@ -76,6 +82,8 @@ func (c *cli) cmdPR(args []string) int {
 	switch args[0] {
 	case "train":
 		return c.runPRTrainCommand(args[1:])
+	case "watch":
+		return c.cmdPRWatch(args[1:])
 	default:
 		return c.usagef("unknown pr subcommand %q", args[0])
 	}

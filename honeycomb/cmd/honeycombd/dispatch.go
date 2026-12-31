@@ -126,6 +126,10 @@ type dispatcher struct {
 	askMu      sync.Mutex
 	// asking holds the questions about models that are on their way.
 	asking map[string]*modelQuestion
+
+	// reports keeps the progress checkpoints and the completion report each
+	// dispatch posted, so the lead reads one line at a time instead of a stream.
+	reports *dispatchReports
 }
 
 // modelQuestion is one agent being asked what it offers.
@@ -146,6 +150,7 @@ func newDispatcher() *dispatcher {
 		tokens:  map[[sha256.Size]byte]string{},
 		waiting: map[string]chan struct{}{},
 		asking:  map[string]*modelQuestion{}, modelsWait: maxModelsWait,
+		reports: newDispatchReports(nil),
 	}
 }
 
@@ -292,6 +297,9 @@ func (d *Daemon) offerDispatch(launch *agentsession.Launch, stored agentsession.
 // a whole wave of tasks with one call and waitMany waits for a whole wave with
 // one call, so a lead neither walks a list one task at a time nor polls it.
 func (d *Daemon) registerDispatchMethods() error {
+	if err := d.registerDispatchReportMethods(); err != nil {
+		return err
+	}
 	for name, handler := range map[string]gateway.RPCHandlerFunc{
 		methodDispatchAgents:          d.handleDispatchAgents,
 		methodDispatchStart:           d.handleDispatchStart,

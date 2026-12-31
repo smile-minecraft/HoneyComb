@@ -227,6 +227,27 @@ func (e *engine) VerifyRun(ctx context.Context, in VerifyRunInput) (VerifyRunRes
 	}, nil
 }
 
+// ReportCompletion records the structured completion report of a dispatched run
+// as server issued evidence of its work item. The report is checked against the
+// work item, the scope it allows and the server issued verification evidence it
+// quotes before the server stores it and emits work.completion_reported.
+func (e *engine) ReportCompletion(ctx context.Context, in ReportCompletionInput) (ReportCompletionResult, error) {
+	result, err := e.work.ReportCompletion(ctx, work.CompletionInput{
+		WorkID:          in.WorkID,
+		ExpectedVersion: in.ExpectedVersion,
+		Actor:           in.Actor,
+		Report:          in.Report,
+	})
+	if err != nil {
+		return ReportCompletionResult{}, err
+	}
+	return ReportCompletionResult{
+		Work:     workFromService(result.Work),
+		Evidence: evidenceFromWork(result.Evidence),
+		Report:   result.Report,
+	}, nil
+}
+
 // ReviewWork records an independent reviewer verdict on a work item in the
 // review state.
 func (e *engine) ReviewWork(ctx context.Context, in ReviewWorkInput) (ReviewResult, error) {

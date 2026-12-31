@@ -68,6 +68,7 @@ type Engine interface {
 	VerifyRun(ctx context.Context, in VerifyRunInput) (VerifyRunResult, error)
 	ReviewWork(ctx context.Context, in ReviewWorkInput) (ReviewResult, error)
 	CompleteWork(ctx context.Context, in CompleteWorkInput) (Work, error)
+	ReportCompletion(ctx context.Context, in ReportCompletionInput) (ReportCompletionResult, error)
 
 	// Memory and signals.
 	WriteKnowledge(ctx context.Context, entry protocol.KnowledgeEntry) (protocol.KnowledgeEntry, error)

@@ -26,6 +26,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/mcphttp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/storagegov"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/toolcacheenv"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -90,6 +91,11 @@ type resourceGovernor struct {
 	// reaped counts the working copies this governor gave back since the daemon
 	// booted.
 	reaped atomic.Int64
+	// storage is the one storage governor of this boot: the single schedule
+	// behind worktree cleanup, the shared toolchain caches, the capability
+	// broker spill files, the daemon log and the idle backup connectors. It has
+	// no timer of its own and is ticked from walk.
+	storage *storagegov.Governor
 	// cancel stops the walk of the governor.
 	cancel context.CancelFunc
 	// walking waits for the walk of the governor to return.
@@ -100,7 +106,7 @@ type resourceGovernor struct {
 // data directory stores, so the pieces wired around it already agree on one
 // budget from the first tick.
 func newResourceGovernor(d *Daemon) *resourceGovernor {
-	return &resourceGovernor{
+	g := &resourceGovernor{
 		d:            d,
 		now:          d.now,
 		interval:     governorTick,
@@ -109,6 +115,8 @@ func newResourceGovernor(d *Daemon) *resourceGovernor {
 		totalMemory:  totalMemoryBytes,
 		budget:       d.settings.resourceBudget(),
 	}
+	g.storage = newDaemonStorageGovernor(d)
+	return g
 }
 
 // clock reads the time, falling back to the wall clock for a governor built
@@ -254,14 +262,22 @@ func (g *resourceGovernor) walk(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	if pool := g.pool(); pool != nil {
-		if slept := pool.EvictIdle(); slept > 0 {
-			g.logger().Info("idle upstream MCP connections went to sleep", "servers", slept)
-		}
-	}
 	if g.memoryLow() && g.d.agents != nil {
 		if evicted := g.d.agents.EvictIdleLRU(g.evictPerTickValue()); evicted > 0 {
 			g.logger().Info("resting agents were let go while memory is low", "agents", evicted)
+		}
+	}
+	if g.storage != nil {
+		for _, result := range g.storage.Tick(ctx) {
+			if result.Err != nil {
+				g.logger().Warn("a storage governor job failed", "job", result.Name, daemonlog.ErrorKey, result.Err)
+			}
+		}
+		return
+	}
+	if pool := g.pool(); pool != nil {
+		if slept := pool.EvictIdle(); slept > 0 {
+			g.logger().Info("idle upstream MCP connections went to sleep", "servers", slept)
 		}
 	}
 	g.reapWorktrees(ctx)
@@ -300,18 +316,63 @@ func (g *resourceGovernor) reapWorktrees(ctx context.Context) int {
 	if d == nil || d.sessions == nil {
 		return 0
 	}
-	ttl := time.Duration(g.policy().CleanWorktreeTTLSeconds) * time.Second
-	deadline := g.clock().Add(-ttl)
+	reaped := 0
+	for _, candidate := range d.worktreeCleanupCandidates(ctx) {
+		if ctx.Err() != nil {
+			break
+		}
+		verdict := g.worktreeVerdict(candidate)
+		if !verdict.Reclaim {
+			continue
+		}
+		removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(candidate.stored), sessionworktree.BranchRemoval{
+			Name: candidate.stored.Branch,
+			At:   candidate.verdict.BranchCommit,
+		})
+		if err != nil {
+			g.logger().Error("a clean working copy of a subagent was not taken back", "session", candidate.record.Session.ID, daemonlog.ErrorKey, err)
+			continue
+		}
+		g.reaped.Add(1)
+		reaped++
+		g.logger().Info("a clean working copy of a subagent was taken back",
+			"session", candidate.record.Session.ID, "branch", removed.Branch, "folder", candidate.stored.Path,
+			"condition", verdict.Condition)
+	}
+	return reaped
+}
+
+// worktreeCleanupCandidate is one working copy of a subagent session together
+// with everything the unified cleanup policy of the storage governor decides on:
+// whether the session is busy, whether a terminal sits in the copy, whether the
+// copy holds work no commit stored, and how long it stayed unused.
+type worktreeCleanupCandidate struct {
+	record    sessionRecord
+	stored    *client.SessionWorktree
+	verdict   sessionworktree.Verdict
+	busy      bool
+	terminals bool
+	updatedAt time.Time
+}
+
+// worktreeCleanupCandidates lists the copies of subagent sessions a cleanup may
+// take back. The safety checks live here, the cleanup conditions (afterDays,
+// onMerge, onDelete, unchanged, idle, sleep safe list) decide in
+// resourceGovernor.worktreeVerdict through the one storage governor.
+func (d *Daemon) worktreeCleanupCandidates(ctx context.Context) []worktreeCleanupCandidate {
+	if d == nil || d.sessions == nil {
+		return nil
+	}
 	busy := map[string]bool{}
 	if d.agents != nil {
 		busy = d.agents.Busy()
 	}
-	reaped := 0
+	var out []worktreeCleanupCandidate
 	for _, child := range d.sessions.HandedOut() {
-		if ctx.Err() != nil {
+		if ctx != nil && ctx.Err() != nil {
 			break
 		}
-		if child.ParentID == "" || busy[child.ID] || d.sessionHasTerminals(child.ID) {
+		if child.ParentID == "" {
 			continue
 		}
 		record, ok := d.sessions.Find(child.ID)
@@ -324,9 +385,6 @@ func (g *resourceGovernor) reapWorktrees(ctx context.Context) int {
 		if stored == nil || owner != record.Session.ID {
 			continue
 		}
-		if record.Session.UpdatedAt.After(deadline) {
-			continue
-		}
 		if err := d.checkSessionWorktreePath(record.Session.ID, stored); err != nil {
 			continue
 		}
@@ -334,26 +392,43 @@ func (g *resourceGovernor) reapWorktrees(ctx context.Context) int {
 		if err != nil || verdict.Gone {
 			continue
 		}
-		// Ignored files count with the dirty ones: a .env no commit holds is work
-		// that deleting the copy would lose, whatever git was told to forget.
-		// Removable also guards against copies still shared with another conversation.
-		if !verdict.Removable || verdict.Ignored {
-			continue
-		}
-		removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored), sessionworktree.BranchRemoval{
-			Name: stored.Branch,
-			At:   verdict.BranchCommit,
+		out = append(out, worktreeCleanupCandidate{
+			record:    record,
+			stored:    stored,
+			verdict:   verdict,
+			busy:      busy[child.ID],
+			terminals: d.sessionHasTerminals(child.ID),
+			updatedAt: record.Session.UpdatedAt,
 		})
-		if err != nil {
-			g.logger().Error("a clean working copy of a subagent was not taken back", "session", record.Session.ID, daemonlog.ErrorKey, err)
-			continue
-		}
-		g.reaped.Add(1)
-		reaped++
-		g.logger().Info("a clean working copy of a subagent was taken back",
-			"session", record.Session.ID, "branch", removed.Branch, "folder", stored.Path)
 	}
-	return reaped
+	return out
+}
+
+// worktreeVerdict runs the one worktree cleanup policy of the storage governor
+// over one eligible copy. The policy enforces the four conditions (afterDays,
+// onMerge, onDelete, unchanged), the idle check and the Orca style sleep safe
+// list, so worktree cleanup follows exactly the same schedule as the rest of
+// the data directory.
+func (g *resourceGovernor) worktreeVerdict(candidate worktreeCleanupCandidate) storagegov.WorktreeVerdict {
+	ttl := time.Duration(g.policy().CleanWorktreeTTLSeconds) * time.Second
+	policy := storagegov.WorktreePolicy{
+		After:       ttl,
+		OnMerge:     true,
+		OnDelete:    true,
+		Unchanged:   true,
+		IdleSeconds: int(ttl.Seconds()),
+		SleepSafe:   storagegov.DefaultSleepSafePaths("", g.d.cfg.DataDir),
+	}
+	return policy.Evaluate(g.clock(), storagegov.WorktreeCandidate{
+		Path:          candidate.stored.Path,
+		Branch:        candidate.stored.Branch,
+		WorkID:        candidate.record.Session.ID,
+		Unchanged:     candidate.verdict.Removable && !candidate.verdict.Ignored,
+		Dirty:         !candidate.verdict.Removable || candidate.verdict.Ignored,
+		ActiveSession: candidate.busy,
+		HasTerminals:  candidate.terminals,
+		LastUsed:      candidate.updatedAt,
+	})
 }
 
 // memoryLow reports whether the free memory of this machine sits below the ratio
@@ -561,6 +636,9 @@ func (d *Daemon) wireResourceGovernor(rt *runtime.Runtime) error {
 	if d.firewall != nil {
 		if err := capbroker.RegisterVerifyTool(d.firewall, rt.Engine(), d.execGate); err != nil {
 			return fmt.Errorf("honeycombd: register the verification tool: %w", err)
+		}
+		if err := capbroker.RegisterCheckpointTool(d.firewall, d); err != nil {
+			return fmt.Errorf("honeycombd: register the checkpoint tool: %w", err)
 		}
 	}
 	budget := d.resourceBudget()
