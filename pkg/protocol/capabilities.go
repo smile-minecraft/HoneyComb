@@ -216,17 +216,34 @@ func (w QuotaWindow) Validate() error { return quotaWindows.Validate(w) }
 
 // QuotaBucket is one provider usage meter rendered in the usage panel.
 type QuotaBucket struct {
-	Provider          string      `json:"provider"`
-	ProviderDisplay   string      `json:"providerDisplay,omitempty"`
-	Label             string      `json:"label"`
-	Window            QuotaWindow `json:"window"`
-	BillingCycle      string      `json:"billingCycle,omitempty"`
-	InfoTooltip       string      `json:"infoTooltip,omitempty"`
-	Used              float64     `json:"used"`
-	Limit             float64     `json:"limit"`
-	Percent           float64     `json:"percent"`
-	ResetAt           *time.Time  `json:"resetAt,omitempty"`
-	PaceMarkerPercent float64     `json:"paceMarkerPercent"`
+	// ID is the stable identifier of the meter. A reader caches usage against
+	// it, so it must not change when a label is renamed or translated. An empty
+	// ID is filled from the provider, the window and the scope by Normalize.
+	ID              string      `json:"id,omitempty"`
+	Provider        string      `json:"provider"`
+	ProviderDisplay string      `json:"providerDisplay,omitempty"`
+	Label           string      `json:"label"`
+	Window          QuotaWindow `json:"window"`
+	// Scope narrows a meter to one subject of a provider, for example a model
+	// family that has its own window. It is part of the stable identifier and
+	// empty for a provider wide meter.
+	Scope             string     `json:"scope,omitempty"`
+	BillingCycle      string     `json:"billingCycle,omitempty"`
+	InfoTooltip       string     `json:"infoTooltip,omitempty"`
+	Used              float64    `json:"used"`
+	Limit             float64    `json:"limit"`
+	Percent           float64    `json:"percent"`
+	ResetAt           *time.Time `json:"resetAt,omitempty"`
+	PaceMarkerPercent float64    `json:"paceMarkerPercent"`
+	// Availability reports whether the meter carries a measurement. An empty
+	// value means available, so a bucket built before the field existed keeps
+	// its meaning.
+	Availability QuotaAvailability `json:"availability,omitempty"`
+	// UnavailableReason explains a bucket that carries no measurement.
+	UnavailableReason QuotaUnavailableReason `json:"unavailableReason,omitempty"`
+	// UnavailableDetail is the human readable line a probe or a provider
+	// returned, for example the timeout that failed.
+	UnavailableDetail string `json:"unavailableDetail,omitempty"`
 }
 
 // Validate returns a *ValidationError describing every invalid quota bucket field.
@@ -239,8 +256,12 @@ func (q QuotaBucket) Validate() error {
 	requireNonNegative(&v, "limit", q.Limit)
 	requireNonNegative(&v, "percent", q.Percent)
 	requireRange(&v, "paceMarkerPercent", q.PaceMarkerPercent, 0, 100)
+	validateQuotaBucketFields(&v, q)
 	return v.err()
 }
+
+// Kind returns the normalized class of the bucket window.
+func (q QuotaBucket) Kind() QuotaWindowKind { return q.Window.Kind() }
 
 // GitStatusSummary is the git state of a session or agent worktree.
 type GitStatusSummary struct {
@@ -278,6 +299,14 @@ type UsageAndContextSnapshot struct {
 	UpdatedAt time.Time         `json:"updatedAt"`
 }
 
+// Normalize returns a copy of the snapshot with the stable identifier of every
+// quota bucket filled, so a reader keyed by identifier sees the keys the daemon
+// derived instead of recomputing them.
+func (s UsageAndContextSnapshot) Normalize() UsageAndContextSnapshot {
+	s.Quotas = normalizeQuotaBuckets(s.Quotas)
+	return s
+}
+
 // Validate returns a *ValidationError describing every invalid snapshot field.
 func (s UsageAndContextSnapshot) Validate() error {
 	var v ValidationError
@@ -286,6 +315,9 @@ func (s UsageAndContextSnapshot) Validate() error {
 	v.absorb("context", s.Context.Validate())
 	for i, quota := range s.Quotas {
 		v.absorb(fmt.Sprintf("quotas[%d]", i), quota.Validate())
+	}
+	if id := duplicateQuotaID(s.Quotas); id != "" {
+		v.add("quotas", fmt.Sprintf("duplicate stable identifier %q", id))
 	}
 	if s.Git != nil {
 		v.absorb("git", s.Git.Validate())
