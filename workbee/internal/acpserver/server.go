@@ -393,6 +393,10 @@ func (s *Server) handleSessionLoad(params json.RawMessage) (any, *rpcError) {
 		return nil, newError(codeInternalError, "session/load: "+err.Error(), nil)
 	}
 	snapshot := session.Snapshot()
+	// ACP gives the client the conversation of a loaded session as message
+	// chunks before it answers the load, so the client shows the same transcript
+	// the server continues.
+	s.replayHistory(sessionID, snapshot.Turns)
 	return loadSessionResult{
 		SessionID:  snapshot.SessionID,
 		Loaded:     true,
@@ -432,8 +436,16 @@ func (s *Server) handleSessionPrompt(params json.RawMessage) (any, *rpcError) {
 		})
 	}
 	// Every path below either fails before the run starts or returns after the
-	// run settled, so the reservation is dropped when the prompt handler ends.
-	defer session.clearActiveRun(runID)
+	// run settled, so the reservation is dropped when the prompt handler ends. A
+	// run that outlives the shutdown budget keeps it: dropping the reservation
+	// while the bee is still alive would let a second prompt of the same session
+	// start a second run next to it.
+	releaseRun := true
+	defer func() {
+		if releaseRun {
+			session.clearActiveRun(runID)
+		}
+	}()
 
 	promptText := joinPromptBlocks(request)
 	cleaned, tracking := swarm.ParsePrompt(promptText)
@@ -453,25 +465,38 @@ func (s *Server) handleSessionPrompt(params json.RawMessage) (any, *rpcError) {
 
 	startedAt := s.now()
 	status, waitErr := handle.Wait(s.ctx)
+	settled := waitErr == nil
 	if waitErr != nil {
 		// The server is closing or the caller went away. Stop the bee and let it
 		// settle, so no run outlives the request that started it.
 		_ = s.broker.Cancel(context.Background(), runID)
 		settleCtx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
-		settled, settleErr := handle.Wait(settleCtx)
+		settledStatus, settleErr := handle.Wait(settleCtx)
 		cancel()
 		if settleErr == nil {
-			status = settled
+			status = settledStatus
+			settled = true
 		}
+	}
+	if !settled {
+		// The bee is still alive after the shutdown budget, so the status Wait
+		// reported with the error is the zero value of the type. Its empty state
+		// reads as a finished turn, and a turn that was never finished must not be
+		// reported as one: it is cancelled with the reason instead. The session
+		// stays reserved until the bee really ended, and the reservation is
+		// dropped then, so the session becomes usable again on its own.
+		status = canceledRunStatus(runID, waitErr)
+		releaseRun = false
+		go func() {
+			_, _ = handle.Wait(context.Background())
+			session.clearActiveRun(runID)
+		}()
 	}
 
 	if status.FinalMessage != "" {
-		s.notifyUpdate(sessionID, Update{
-			SessionUpdate: UpdateAgentMessageChunk,
-			RunID:         runID,
-			Text:          status.FinalMessage,
-			Status:        string(status.State),
-		})
+		update := agentMessageChunk(runID, status.FinalMessage)
+		update.Status = string(status.State)
+		s.notifyUpdate(sessionID, update)
 	}
 
 	endedAt := s.now()
@@ -635,6 +660,20 @@ func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID str
 		TelemetrySink:   s.cfg.Defaults.TelemetrySink,
 		InitialMessages: copyMessages(snapshot.CheckpointMessages),
 		OnCheckpoint:    onCheckpoint,
+	}
+}
+
+// replayHistory streams the turns of a loaded session back to the client. A
+// session/load that answered without them would leave the client with an empty
+// transcript while the server continued the real one.
+func (s *Server) replayHistory(sessionID string, turns []Turn) {
+	for _, turn := range turns {
+		if strings.TrimSpace(turn.Prompt) != "" {
+			s.notifyUpdate(sessionID, userMessageChunk(turn.Prompt))
+		}
+		if strings.TrimSpace(turn.FinalMessage) != "" {
+			s.notifyUpdate(sessionID, agentMessageChunk(turn.RunID, turn.FinalMessage))
+		}
 	}
 }
 
@@ -834,17 +873,36 @@ func decodeParams(params json.RawMessage, target any) *rpcError {
 }
 
 // acpStopReason maps a WorkBee run status to the ACP stop reason vocabulary.
+// Only a run that reached the completed state ends its turn normally: any other
+// state, including the empty state of a run that was never seen to finish, is
+// reported as cancelled rather than as an end_turn the client would believe.
 func acpStopReason(status swarm.RunStatus) string {
-	switch {
-	case status.State == swarm.StateCanceled, status.State == swarm.StateFailed:
+	if status.State != swarm.StateCompleted {
 		return StopCancelled
-	case status.StopReason == "max_steps":
+	}
+	switch status.StopReason {
+	case "max_steps":
 		return StopMaxTurnRequests
-	case status.StopReason == "time_limit", status.StopReason == "budget_exceeded", status.StopReason == "stalled":
+	case "time_limit", "budget_exceeded", "stalled":
 		return StopCancelled
 	default:
 		return StopEndTurn
 	}
+}
+
+// canceledRunStatus reports the status of a run the server stopped waiting for.
+// The run was asked to stop and did not settle within the shutdown budget, so
+// its turn is cancelled with the reason instead of being reported as finished.
+func canceledRunStatus(runID string, cause error) swarm.RunStatus {
+	status := swarm.RunStatus{
+		RunID:      runID,
+		State:      swarm.StateCanceled,
+		StopReason: agent.StopCanceled,
+	}
+	if cause != nil {
+		status.Error = cause.Error()
+	}
+	return status
 }
 
 // joinPromptBlocks joins the text blocks of a prompt request.
