@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	drawer "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/usage"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
@@ -172,16 +173,33 @@ func (m *Model) stageHeaderView() {
 		m.botHeaderView()
 		m.newTaskButton()
 		m.stageInspectPill()
-		m.intellectStageButtons()
-		m.iconButton("panel-right", "Deck", func() bool {
-			shell := m.read()
-			return !shell.DeckBanned() && !shell.DeckHidden()
-		}, func() {
-			m.act(func() error {
-				_, err := m.shell.ToggleDeck()
-				return err
-			})
-		}).Disabled(func() bool { return m.read().DeckBanned() }).Style(s.Background(s.Transparent))
+		m.intellectSwitchesView()
+		m.deckButton()
+	})
+}
+
+// deckDisabledReasonKey is the i18n key of the sentence the Deck button gives
+// for staying shut on a view that fills the stage.
+const deckDisabledReasonKey = "The task board takes the whole stage, so the workspace deck stays closed."
+
+// deckButton opens and closes the right-hand workspace deck. A view that fills
+// the stage bans the deck; the button is shut then and its tooltip says why, so
+// a disabled control never leaves the user guessing.
+func (m *Model) deckButton() {
+	button := m.iconButton("panel-right", "Deck", func() bool {
+		shell := m.read()
+		return !shell.DeckBanned() && !shell.DeckHidden()
+	}, func() {
+		m.act(func() error {
+			_, err := m.shell.ToggleDeck()
+			return err
+		})
+	}).Disabled(func() bool { return m.read().DeckBanned() }).Style(s.Background(s.Transparent))
+	button.Tooltip(func() string {
+		if m.read().DeckBanned() {
+			return drawer.Tooltip(m.t("Deck"), m.t(deckDisabledReasonKey))
+		}
+		return m.t("Deck")
 	})
 }
 
@@ -354,13 +372,13 @@ func (m *Model) statusCardView() {
 					if !m.usageOpen() {
 						return
 					}
-					for _, section := range m.read().Usage().Sections() {
+					// Sections without a single row stay out of the drawer, so no
+					// title ever hangs over empty space.
+					for _, section := range drawer.DrawableSections(m.read().Usage().Sections()) {
 						m.usageSection(section)
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Padding(4, 12, 4, 12)).Children(func() {
-						m.textButton(m.t("Open Usage"), never, func() {
-							m.openUsagePage()
-						}).Label("Open Usage page from drawer")
+						m.usagePageAction()
 					})
 				})
 			})
@@ -400,15 +418,38 @@ func (m *Model) usageOpen() bool {
 	return shell.Usage().Expanded() && shell.SidebarVisible()
 }
 
-// usageBar is the part of the card that opens the drawer: the branch, and how
-// full the context is.
+// usagePageAction is the drawer's way out to the Usage page. It reads as the
+// action it is: a framed row with an icon and a trailing chevron, so a quiet
+// control is never taken for a shut one.
+func (m *Model) usagePageAction() {
+	button := asButton(ui.Row()).Label("Open Usage page from drawer").Tooltip(m.tDyn("Open Usage")).Style(
+		s.Width(s.Fill), s.MinHeight(30), s.Padding(4, 10), s.Gap(6), s.Radius(cornerControl),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.045) }),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		jellyButtonMotion(),
+	).OnClick(func() { m.openUsagePage() })
+	m.hoverFill(button, cornerControl)
+	button.Children(func() {
+		m.iconView("usage", 14, "textSecondary")
+		ui.Text(m.tDyn("Open Usage")).Style(
+			m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)),
+			s.TextColor(m.tok("textPrimary")),
+		)
+		m.iconView("chevron-right", 12, "textMuted")
+	})
+}
+
+// usageBar is the part of the card that opens the drawer: the branch, how full
+// the context is, and the arrow that says the card is a drawer.
 func (m *Model) usageBar() {
 	bar := asButton(ui.Column()).Expanded(m.usageOpen).Label("Toggle usage drawer").Tooltip(func() string {
 		b := m.read().Usage().Bar()
+		reading := ""
 		if b.HasContext {
-			return b.PercentLabel + " " + m.t("context")
+			reading = b.PercentLabel + " " + m.t("context")
 		}
-		return m.t("Usage")
+		return drawer.Tooltip(m.t("Toggle Usage Drawer"), reading)
 	}).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 10), s.Gap(8),
 		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerCard),
@@ -422,13 +463,16 @@ func (m *Model) usageBar() {
 	m.hoverFill(bar, cornerCard)
 	bar.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			m.iconView("git-branch", 14, "textMuted")
+			m.iconView("branch", 14, "textMuted")
 			ui.Text(func() string {
 				if branch := m.currentUsageBranch(); branch != "" {
 					return branch
 				}
 				return m.t("No branch")
 			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0), s.Grow(1)), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+			// The arrow is what tells a branch label apart from a control: it
+			// follows the drawer the card opens.
+			ui.Dynamic(func() { m.iconView(drawer.HandleChevron(m.usageOpen()), 12, "textMuted") })
 		})
 		// Without a report there is nothing to measure, and an empty bar would
 		// read as an empty context.
@@ -443,6 +487,45 @@ func (m *Model) usageBar() {
 			})
 		})
 
+	})
+}
+
+// intellectSwitchesView draws the two Intellect switches of the stage header:
+// whether the window follows what the agents do, and whether it shows hints.
+// Each one is a switch for assistive technology, spells its state out in the
+// active language beside the dot, and carries that same state as its value, so
+// the dot is never the only thing telling on from off.
+func (m *Model) intellectSwitchesView() {
+	ui.Dynamic(func() {
+		shell := m.read()
+		if shell.Stage().View() == stage.ViewHexMap {
+			return
+		}
+		c := shell.Intellect()
+		wide := m.shell.Layout().StageWidth >= 600
+		sw := func(icon, name, key string, on bool, click func()) {
+			button := asButton(ui.Row()).Label(name).Role(ui.RoleSwitch).Checked(on).
+				Value(func() string { return m.t(drawer.StateKey(on)) }).
+				Tooltip(func() string { return drawer.Tooltip(m.t(key), m.t(drawer.StateKey(on))) }).
+				Style(s.Height(32), s.MinWidth(30), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), s.NoShrink(true)).
+				OnClick(click)
+			m.hoverFill(button, cornerControl)
+			button.Children(func() {
+				m.statusDot(map[bool]string{true: "statusSuccess", false: "textMuted"}[on])
+				if !wide {
+					m.iconView(icon, 17, "textSecondary")
+					return
+				}
+				ui.Text(m.tDyn(key)).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+				ui.Text(m.tDyn(drawer.StateKey(on))).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+			})
+		}
+		sw("follow", "Auto-follow toggle", "Toggle Intellect Auto-follow", c.AutoFollow(), m.toggleIntellectAutoFollow)
+		if c.Muted() {
+			sw("hints-off", "Unmute Intellect", "Toggle Intellect Mute", false, m.toggleIntellectMute)
+		} else {
+			sw("hints", "Mute Intellect", "Toggle Intellect Mute", true, m.toggleIntellectMute)
+		}
 	})
 }
 
