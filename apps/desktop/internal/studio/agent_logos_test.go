@@ -1,13 +1,19 @@
 package studio
 
 import (
+	"image"
+	"image/color"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
@@ -329,9 +335,10 @@ func TestAgentLogosRenderAcrossStudioViews(t *testing.T) {
 }
 
 // TestAgentAvatarCoversEveryMessageAuthor proves the window holds one parsed
-// AI-girl avatar per model family, that no two families share the same art, and
-// that an author no family claims - which is every HoneyComb system message and
-// every domain bot - still paints the default one.
+// Q-style companion headshot per model family, painted from CompanionSVG, that
+// no two families share the same art, and that an author no family claims -
+// which is every HoneyComb system message and every domain bot - still paints
+// the default one.
 func TestAgentAvatarCoversEveryMessageAuthor(t *testing.T) {
 	portraits := chatPortraits()
 	kinds := assets.ListMascotKinds()
@@ -342,12 +349,12 @@ func TestAgentAvatarCoversEveryMessageAuthor(t *testing.T) {
 	for _, kind := range kinds {
 		portrait, ok := portraits[kind]
 		if !ok || !portrait.valid() {
-			t.Fatalf("no AI-girl avatar cached for %s", kind)
+			t.Fatalf("no companion headshot cached for %s", kind)
 		}
 		if portrait.monochrome {
 			t.Errorf("avatar %s is painted as a monochrome icon, want a colour drawing", kind)
 		}
-		art := string(assets.AvatarSVG(kind))
+		art := string(assets.CompanionSVG(kind))
 		if previous, duplicate := seen[art]; duplicate {
 			t.Errorf("avatar %s paints the same art as %s", kind, previous)
 		}
@@ -366,18 +373,92 @@ func TestAgentAvatarCoversEveryMessageAuthor(t *testing.T) {
 	}
 }
 
-// TestAgentAvatarPaintsTheAIGirlInTheMessageGutter proves the transcript paints
-// the circular AI-girl plate beside a message that did not come from the user:
-// the corners of the avatar box stay the surface behind it, so the plate is a
-// circle, while the face inside it paints the skin, the white headdress and the
-// dark eyes of the drawing.
-func TestAgentAvatarPaintsTheAIGirlInTheMessageGutter(t *testing.T) {
+// companionFaceInk is the light skin every CompanionSVG character paints its
+// face with and companionBlushInk the paired cheeks. The retired circular
+// plate painted another skin and other cheeks, so finding these inks on screen
+// proves the Q-style headshot is the drawing the window paints.
+const (
+	companionFaceInk  = "#FFF6EF"
+	companionBlushInk = "#FFD3CF"
+)
+
+// companionInks reports the face, blush and eye inks of one family, read out
+// of the very drawing CompanionSVG hands the window.
+func companionInks(t *testing.T, kind assets.MascotKind) [3]string {
+	t.Helper()
+	svg := string(assets.CompanionSVG(kind))
+	if !strings.Contains(svg, `fill="`+companionFaceInk+`"`) || !strings.Contains(svg, `fill="`+companionBlushInk+`"`) {
+		t.Fatalf("the %s companion headshot lost its face or blush ink", kind)
+	}
+	match := regexp.MustCompile(`width="7" height="19" rx="3\.5" fill="(#[0-9A-Fa-f]{6})"`).FindStringSubmatch(svg)
+	if match == nil {
+		t.Fatalf("the %s companion headshot paints no capsule eyes", kind)
+	}
+	return [3]string{companionFaceInk, companionBlushInk, match[1]}
+}
+
+// companionNearHex reports whether a pixel is one #RRGGBB colour to the eye,
+// so that the antialiased edge of the drawing is still counted.
+func companionNearHex(c color.RGBA, hex string, tolerance int) bool {
+	value, err := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 32)
+	if err != nil {
+		return false
+	}
+	r := int((value >> 16) & 0xFF)
+	g := int((value >> 8) & 0xFF)
+	b := int(value & 0xFF)
+	return abs(int(c.R)-r)+abs(int(c.G)-g)+abs(int(c.B)-b) <= tolerance
+}
+
+// companionInkCounts counts the pixels of every ink inside one square avatar
+// box, two pixels in from its edge so the rounded corners stay out.
+func companionInkCounts(picture *image.RGBA, left, top, size int, inks [3]string) [3]int {
+	var counts [3]int
+	for y := top + 2; y < top+size-2; y++ {
+		for x := left + 2; x < left+size-2; x++ {
+			pixel := picture.RGBAAt(x, y)
+			for i, ink := range inks {
+				if companionNearHex(pixel, ink, 30) {
+					counts[i]++
+				}
+			}
+		}
+	}
+	return counts
+}
+
+// companionCornersKeepSurface proves the avatar box is a cut out character:
+// the corners of the box keep the surface behind them instead of a plate.
+func companionCornersKeepSurface(t *testing.T, picture *image.RGBA, left, top, size int) {
+	t.Helper()
+	surface := picture.RGBAAt(left+1, top+1)
+	for _, corner := range [][2]int{
+		{left + 1, top + 1},
+		{left + size - 2, top + 1},
+		{left + 1, top + size - 2},
+		{left + size - 2, top + size - 2},
+	} {
+		if got := picture.RGBAAt(corner[0], corner[1]); !nearColor(got, surface) {
+			t.Errorf("avatar corner %v paints %v, want the surface %v: the headshot is not cut out", corner, got, surface)
+		}
+	}
+}
+
+// TestAgentAvatarPaintsTheCompanionHeadshotInTheMessageGutter proves the
+// transcript paints the Q-style companion headshot beside a message that did
+// not come from the user: the corners of the avatar box stay the surface
+// behind them, so the character is a cut out and not a filled plate, while the
+// drawing inside paints the light face, the paired blush and the capsule eyes
+// of the family the message came from.
+func TestAgentAvatarPaintsTheCompanionHeadshotInTheMessageGutter(t *testing.T) {
 	model, tt := conversationWindow(t)
 	tt.Frame()
 	label := ""
+	kind := assets.MascotDefault
 	for _, entry := range model.Shell().Stage().Conversation().Entries() {
 		if entry.Kind == stage.EntryBotMessage && !entry.Message.FromUser {
 			label = conversationEntryLabel(entry)
+			kind = model.chatKind(entry.Message.Author, entry.Message.SessionID)
 			break
 		}
 	}
@@ -388,43 +469,94 @@ func TestAgentAvatarPaintsTheAIGirlInTheMessageGutter(t *testing.T) {
 	picture := tt.Image()
 	left, top := int(box.X), int(box.Y)
 	size := int(conversationAvatar)
-	surface := picture.RGBAAt(left+1, top+1)
-	for _, corner := range [][2]int{
-		{left + 1, top + 1},
-		{left + size - 2, top + 1},
-		{left + 1, top + size - 2},
-		{left + size - 2, top + size - 2},
-	} {
-		if got := picture.RGBAAt(corner[0], corner[1]); !nearColor(got, surface) {
-			t.Errorf("avatar corner %v paints %v, want the surface %v: the plate is not a circle", corner, got, surface)
-		}
-	}
+	companionCornersKeepSurface(t, picture, left, top, size)
 	colours := map[[3]uint8]bool{}
-	skin, eyes, white := 0, 0, 0
 	for y := top + 2; y < top+size-2; y++ {
 		for x := left + 2; x < left+size-2; x++ {
 			c := picture.RGBAAt(x, y)
 			colours[[3]uint8{c.R >> 4, c.G >> 4, c.B >> 4}] = true
-			switch {
-			case c.R > 235 && c.G > 195 && c.G < 245 && c.B > 175 && c.B < 230:
-				skin++
-			case c.R < 80 && c.G < 80 && c.B < 100:
-				eyes++
-			case c.R > 235 && c.G > 235 && c.B > 240:
-				white++
-			}
 		}
 	}
 	if len(colours) < 8 {
 		t.Errorf("the avatar paints %d colours, want a flat colour drawing", len(colours))
 	}
-	if skin == 0 {
-		t.Error("the avatar paints no skin: the AI girl is not drawn")
+	inks := companionInks(t, kind)
+	counts := companionInkCounts(picture, left, top, size, inks)
+	for i, part := range []string{"the light face", "the paired blush", "the capsule eyes in " + inks[2]} {
+		if counts[i] == 0 {
+			t.Errorf("the %s avatar paints no pixels of %s", kind, part)
+		}
 	}
-	if eyes == 0 {
-		t.Error("the avatar paints no eyes")
+}
+
+// TestBoardAndPlanCardPaintTheCompanionHeadshot proves the other two places a
+// model family is painted - the owner avatar of a subtask row in a plan card
+// and the owner avatar of a card on the task board - paint the same
+// CompanionSVG headshot the transcript holds in chatPortraits.
+func TestBoardAndPlanCardPaintTheCompanionHeadshot(t *testing.T) {
+	model, tt := planRefinementWindow(t)
+	plan := activePlan(t, model)
+	press(t, tt, "Toggle subtasks "+plan.ID)
+	tt.Frame()
+	picture := tt.Image()
+	box, kind, found := ui.Rect{}, assets.MascotDefault, false
+	for _, subtask := range plan.Subtasks {
+		name := firstToken(subtask.Owner, subtask.WorkerSessionID)
+		if name == "" {
+			continue
+		}
+		rect, ok := tt.Find(name)
+		if !ok {
+			continue
+		}
+		_, kind = model.taskAgent(subtask.ID, subtask.Owner, subtask.WorkerSessionID)
+		box, found = rect, true
+		break
 	}
-	if white == 0 {
-		t.Error("the avatar paints no white headdress")
+	if !found {
+		t.Fatal("no plan card subtask row paints an owner avatar")
+	}
+	const planAvatarSide = 26
+	companionCornersKeepSurface(t, picture, int(box.X), int(box.Y), planAvatarSide)
+	inks := companionInks(t, kind)
+	counts := companionInkCounts(picture, int(box.X), int(box.Y), planAvatarSide, inks)
+	for i, part := range []string{"the light face", "the paired blush", "the capsule eyes in " + inks[2]} {
+		if counts[i] == 0 {
+			t.Errorf("the plan card avatar of %s paints no pixels of %s", kind, part)
+		}
+	}
+
+	board := standaloneWindow(t)
+	board.Shell().ApplyWorkItems([]protocol.WorkItem{{
+		ID: "board-headshot", ProjectID: "honeycomb", Kind: protocol.WorkKindTask,
+		WorkType: protocol.WorkTypeFeature, Title: "Board headshot", Status: protocol.WorkStatusInProgress,
+		Priority: protocol.PriorityNormal, Owner: "claude",
+	}})
+	if err := board.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban) = %v", err)
+	}
+	bt := ui.NewTesterWith(board.View, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(bt.Close)
+	bt.Frame()
+	_, boardKind := board.taskAgent("board-headshot", "claude", "")
+	boardInks := companionInks(t, boardKind)
+	frame := bt.Image()
+	face, blush, eyes := 0, 0, 0
+	for y := 0; y < frame.Bounds().Dy(); y++ {
+		for x := 0; x < frame.Bounds().Dx(); x++ {
+			pixel := frame.RGBAAt(x, y)
+			if companionNearHex(pixel, boardInks[0], 24) {
+				face++
+			}
+			if companionNearHex(pixel, boardInks[1], 30) {
+				blush++
+			}
+			if companionNearHex(pixel, boardInks[2], 40) {
+				eyes++
+			}
+		}
+	}
+	if face == 0 || blush == 0 || eyes == 0 {
+		t.Errorf("the task board paints face=%d blush=%d eyes=%d pixels of the %s headshot, want all three", face, blush, eyes, boardKind)
 	}
 }
