@@ -327,8 +327,10 @@ func TestComposerSendsIntoTheTranscript(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEnter)
 	entries := model.Shell().Stage().Conversation().Entries()
-	if len(entries) != before+1 {
-		t.Fatalf("entries = %d, want %d", len(entries), before+1)
+	// The demo workspace answers the message it was given, so one send adds the
+	// prompt and the answer to it.
+	if len(entries) != before+2 {
+		t.Fatalf("entries = %d, want %d", len(entries), before+2)
 	}
 	if model.Shell().Stage().Conversation().Composer().Draft != "" {
 		t.Error("draft not cleared after send")

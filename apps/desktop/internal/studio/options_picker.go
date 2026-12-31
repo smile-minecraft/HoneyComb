@@ -218,13 +218,15 @@ func optionStep(rows []optionRow, at, delta int) int {
 }
 
 // optionTitle is what a menu is called: the word the agent has for the option
-// when it gives one, else the name of its category.
-func optionTitle(option daemonlink.AgentOption) string {
+// when it gives one, else the name of its category. The name the menu shows is
+// the one the language in use uses, so a menu is never named in English in a
+// window set to another language.
+func (m *Model) optionTitle(option daemonlink.AgentOption) string {
 	if name := strings.TrimSpace(option.Name); name != "" {
-		return name
+		return m.t(name)
 	}
 	if title, ok := optionCategoryTitles[option.Category]; ok {
-		return title
+		return m.t(title)
 	}
 	return option.Category
 }
@@ -674,7 +676,7 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 				} else {
 					delete(m.options.sessionPicks[session], option.ID)
 				}
-				m.status.Set(m.tf("Could not change the %s: %s", strings.ToLower(optionTitle(option)), reason(err)))
+				m.status.Set(m.tf("Could not change the %s: %s", strings.ToLower(m.optionTitle(option)), reason(err)))
 				// The menus show what the conversation holds, not what the pick
 				// that failed would have made of it.
 				m.askCurrentOptions(false)
@@ -740,7 +742,7 @@ func (m *Model) optionPickers() {
 		m.optionNotice(menu.Notice)
 		m.optionNote()
 	case menu.Loading:
-		ui.Text(m.tDyn("Loading the options...")).Label("Loading the options of the agent...").Style(
+		ui.Text(m.tDyn("Loading the options...")).Label(m.tDyn("Loading the options...")).Style(
 			m.uiText(12, s.SingleLine(true)), s.Padding(4, 0), s.MinHeight(24), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("textMuted")),
 		)
 	}
@@ -851,7 +853,7 @@ func (m *Model) optionMenuButton(option daemonlink.AgentOption, picked string) {
 		return
 	}
 	value := optionValue(option, picked)
-	title, name := optionTitle(option), optionValueName(option, value)
+	title, name := m.optionTitle(option), optionValueName(option, value)
 	label := title
 	if value != "" {
 		label = title + ": " + name
@@ -863,7 +865,9 @@ func (m *Model) optionMenuButton(option daemonlink.AgentOption, picked string) {
 		m.openOptionMenu(option)
 	})
 	button.Children(func() {
-		ui.Text(title).Style(m.uiText(11, s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textMuted")))
+		// The name of the menu says what the value belongs to, so it keeps its
+		// width; a long value is what gives way with an ellipsis.
+		ui.Text(title).Style(m.uiText(11, s.SingleLine(true), s.NoShrink(true)), s.TextColor(m.tok("textMuted")))
 		if value != "" {
 			ui.Text(name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		}
@@ -895,7 +899,7 @@ func (m *Model) closeOptionMenu() {
 // optionMenuPanel draws one menu: a search field when the agent offers many
 // choices, the choices in their groups, and what the keys and a press do.
 func (m *Model) optionMenuPanel(panel ui.Element, option daemonlink.AgentOption) {
-	title := optionTitle(option)
+	title := m.optionTitle(option)
 	panel.Label(title).Style(
 		s.Width(optionMenuWidth), s.Padding(10), s.Gap(4), m.panelShadow(), jellyPanelEnter(), s.Radius(cornerPanel), s.Background(m.tok("bgElevated")),
 		s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),

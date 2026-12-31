@@ -141,14 +141,48 @@ func (m *Model) stageOverlayPress(x, y float32) bool {
 		return true
 	}
 	// The hex popover sits on top of the card the map controller resolved. A
-	// press inside it must not reach the map, which would read it as a press
-	// outside the card and clear the selection the popover shows.
-	if rect, open := m.hexPopoverRect(); open {
-		if overlayHolds(rect, x, y) {
-			return true
-		}
+	// press inside the panel it painted must not reach the map, which would
+	// read it as a press outside the card and clear the selection the popover
+	// shows.
+	if m.hexPopoverHolds(x, y) {
+		return true
 	}
 	return false
+}
+
+// hexPopoverHolds reports whether a canvas press lands on the hex popover the
+// last frame painted. It measures the panel itself rather than the rectangle
+// the layout reserves for the tallest card: that reserve is empty space over
+// the tiles of the map, and a press on a tile below it belongs to the tile.
+// Until a frame has measured the panel the reserved rectangle answers, so a
+// press on the frame the popover opened never leaks into the map.
+func (m *Model) hexPopoverHolds(x, y float32) bool {
+	if rect, measured := m.hexPopoverPaintedRect(); measured {
+		return overlayHolds(rect, x, y)
+	}
+	rect, open := m.hexPopoverRect()
+	return open && overlayHolds(rect, x, y)
+}
+
+// hexPopoverPaintedRect is the box the popover took in canvas coordinates, and
+// whether a frame has laid it out. The layout reports the box of a widget in
+// window coordinates, so the canvas origin the press is measured from is taken
+// off it.
+func (m *Model) hexPopoverPaintedRect() (stage.Rect, bool) {
+	if _, open := m.hexPopoverRect(); !open || !m.hexPopoverSet {
+		return stage.Rect{}, false
+	}
+	box := m.hexPopoverEl.Bounds()
+	if box.W <= 0 || box.H <= 0 {
+		return stage.Rect{}, false
+	}
+	canvas := m.stageCanvasEl.Bounds()
+	return stage.Rect{
+		X:      float64(box.X - canvas.X),
+		Y:      float64(box.Y - canvas.Y),
+		Width:  float64(box.W),
+		Height: float64(box.H),
+	}, true
 }
 
 // focusStageCanvas hands the keyboard focus back to the stage canvas. An
@@ -247,13 +281,16 @@ func (m *Model) hexPopoverRect() (stage.Rect, bool) {
 func (m *Model) stageCardPopover(controller *stage.Controller) {
 	card, ok := controller.HexMap().Card()
 	if !ok {
+		m.hexPopoverSet = false
 		return
 	}
 	rect, placed := m.hexPopoverRect()
 	if !placed {
+		m.hexPopoverSet = false
 		return
 	}
-	ui.Column().Label("Hex card popover").Style(
+	var panel ui.Element
+	ui.Column().Ref(&panel).Label("Hex card popover").Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.MaxHeight(float32(rect.Height)),
 		s.Padding(16), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),
@@ -292,6 +329,8 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 			})
 		})
 	})
+	m.hexPopoverEl = panel
+	m.hexPopoverSet = true
 }
 
 // popoverRow draws one label and value line of the hex popover.

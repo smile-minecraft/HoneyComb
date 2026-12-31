@@ -70,8 +70,10 @@ func TestComposerIMECompositionHoldsTheSendAndCommitsTheText(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	entries := model.Shell().Stage().Conversation().Entries()
-	if len(entries) != before+1 {
-		t.Fatalf("entries after the send = %d, want %d", len(entries), before+1)
+	// The demo workspace answers the message it was given, so one send adds the
+	// prompt and the answer to it.
+	if len(entries) != before+2 {
+		t.Fatalf("entries after the send = %d, want %d", len(entries), before+2)
 	}
 	if got := entries[before].Message.Text; got != imeCommit {
 		t.Fatalf("sent message = %q, want %q", got, imeCommit)

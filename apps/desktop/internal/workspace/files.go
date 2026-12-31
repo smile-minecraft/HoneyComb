@@ -116,6 +116,12 @@ func Scan(ctx context.Context, root string, opts ScanOptions) (Tree, error) {
 		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() || name == ".DS_Store" {
 			return nil
 		}
+		// A worktree keeps the pointer to its git directory in a file named
+		// .git, which is no file of the project: a tree that listed it offered
+		// the person a row they could neither read nor diff.
+		if name == ".git" || !plainPathName(rel) {
+			return nil
+		}
 		if len(tree.Entries) >= opts.MaxEntries {
 			tree.Truncated = true
 			return stop
@@ -134,7 +140,7 @@ func Scan(ctx context.Context, root string, opts ScanOptions) (Tree, error) {
 		walked[entry.Path] = true
 	}
 	for path, st := range status {
-		if walked[path] || skippedPath(path) {
+		if walked[path] || skippedPath(path) || !plainPathName(path) {
 			continue
 		}
 		tree.Entries = append(tree.Entries, deck.FileEntry{Path: path, Status: st})
@@ -200,6 +206,26 @@ func skippedPath(path string) bool {
 		}
 	}
 	return false
+}
+
+// plainPathName reports a path a file tree can carry. One name outside that
+// set, a control character in a name a script wrote, is no reason for the
+// whole tree to go missing: the scan leaves that entry out and lists the rest.
+func plainPathName(path string) bool {
+	if path == "" || strings.ContainsRune(path, '\\') || strings.ContainsRune(path, ':') || strings.HasPrefix(path, "/") {
+		return false
+	}
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // statusFor maps a two-letter porcelain code onto a deck file status.

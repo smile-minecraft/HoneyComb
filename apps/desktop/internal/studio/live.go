@@ -620,7 +620,7 @@ func (m *Model) echoLocalMessageAttachments(text string, attachments []attachmen
 			ID: ref, Name: attachment.Name, MIMEType: attachment.MIMEType, Bytes: len(attachment.Data),
 		})
 	}
-	conversation.AppendMessage(stage.BotMessage{
+	message := stage.BotMessage{
 		ID:          id,
 		SessionID:   m.shell.Sidebar().SelectedID(),
 		Author:      "You",
@@ -628,7 +628,35 @@ func (m *Model) echoLocalMessageAttachments(text string, attachments []attachmen
 		Timestamp:   m.now(),
 		Text:        text,
 		Attachments: messages,
-	})
+	}
+	conversation.AppendMessage(message)
+	if m.mode != ModeDemo {
+		return
+	}
+	// The demo workspace keeps its own transcript: the message, and the answer
+	// the window gives it, are recorded there, so a session the window shows
+	// again still holds what was sent in it.
+	answer := m.demoReply(message)
+	m.demo.Messages = append(m.demo.Messages, message, answer)
+	conversation.AppendMessage(answer)
+}
+
+// demoReplyText is what a demo window answers a message with. A window that
+// runs without honeycombd has no agent to hand the words to, and a send that
+// answered nothing at all, with no reply, no error and no loading, read as a
+// control that did nothing.
+const demoReplyText = "The demo workspace answers locally. This window runs without the background service, so no agent received your message."
+
+// demoReply builds the answer of the demo workspace to one message.
+func (m *Model) demoReply(sent stage.BotMessage) stage.BotMessage {
+	return stage.BotMessage{
+		ID:        sent.ID + "-reply",
+		SessionID: sent.SessionID,
+		Author:    "HoneyComb",
+		Badge:     stage.BadgeApp,
+		Timestamp: m.now().Add(time.Second),
+		Text:      demoReplyText,
+	}
 }
 
 // postMessage sends one message of images to a session on the daemon. It is

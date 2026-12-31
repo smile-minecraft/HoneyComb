@@ -326,7 +326,11 @@ func (m *Model) openPluginChannelSurface(channelID string) {
 			}
 		}
 		if ownsChannel && len(manifest.Contributes.Surfaces) > 0 {
-			_, _ = m.shell.Deck().OpenSurface(manifest.Contributes.Surfaces[0].ID)
+			// The deck shows the surface the channel stands for: the task
+			// board otherwise keeps the whole stage and the press answered
+			// with nothing on screen.
+			_ = m.shell.RevealSurface(manifest.Contributes.Surfaces[0].ID)
+			m.refresh()
 			return
 		}
 	}
@@ -440,6 +444,13 @@ func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(
 				m.loadPluginSurface(surfaceID, nil)
 			}
 			state.End(scope)
+			if result.err == nil && action.Kind == genuiActionSubmit {
+				// The host took what the form carried, so the form gives it up:
+				// a form that keeps the values it just sent reads as a submit
+				// that did nothing.
+				state.ResetForm(action.NodeID)
+				m.refresh()
+			}
 		}
 		var (
 			event pluginui.Event

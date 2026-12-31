@@ -34,6 +34,8 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/execgate"
+
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/acpbridge"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
@@ -78,6 +80,14 @@ type Config struct {
 	// bridge stopped. It is off by default: the embedding daemon owns the
 	// shared broker and keeps using it for other work.
 	OwnBroker bool
+	// HeavyExecGate is the daemon wide gate the heavy compile and test presets
+	// of the conversations of this bridge queue behind. Empty selects
+	// execgate.Process, the gate the daemon of this process built for its heavy
+	// commands, so a preset build of an embedded bee and a server side
+	// verification share one set of slots instead of starting together. A host
+	// that never built a gate of its own throttles nothing, which is what a
+	// standalone broker wants.
+	HeavyExecGate *execgate.Gate
 }
 
 // StreamParams binds one ACP conversation to the shared broker.
@@ -145,6 +155,11 @@ type Bridge struct {
 	mu      sync.Mutex
 	streams map[*Stream]struct{}
 	closed  bool
+
+	// restoreHeavyGuard puts back the heavy execution guard that was installed
+	// for this process before the bridge installed its own. It is nil when the
+	// bridge installed none.
+	restoreHeavyGuard func()
 }
 
 // New validates cfg and builds a bridge. It starts no goroutine and touches no
@@ -157,7 +172,18 @@ func New(cfg Config) (*Bridge, error) {
 	if cfg.ShutdownTimeout <= 0 {
 		cfg.ShutdownTimeout = DefaultShutdownTimeout
 	}
-	return &Bridge{cfg: cfg, streams: make(map[*Stream]struct{})}, nil
+	if cfg.HeavyExecGate == nil {
+		cfg.HeavyExecGate = execgate.Process()
+	}
+	bridge := &Bridge{cfg: cfg, streams: make(map[*Stream]struct{})}
+	// The presets of every conversation of this bridge run through the sandbox
+	// of the process, which is where the WorkBee preset runner takes its heavy
+	// execution slot. Installing the daemon gate there is what makes a preset
+	// compile and a hivework_verify_run wait for each other.
+	if cfg.HeavyExecGate != nil {
+		bridge.restoreHeavyGuard = swarm.SetProcessHeavyExecGuard(cfg.HeavyExecGate)
+	}
+	return bridge, nil
 }
 
 // OpenStream starts one ACP conversation on the shared broker and returns the
@@ -258,6 +284,10 @@ func (b *Bridge) Close(ctx context.Context) error {
 		case <-ctx.Done():
 			return fmt.Errorf("embeddedbee: close bridge: %w", ctx.Err())
 		}
+	}
+	if b.restoreHeavyGuard != nil {
+		b.restoreHeavyGuard()
+		b.restoreHeavyGuard = nil
 	}
 	if b.cfg.OwnBroker {
 		if err := b.cfg.Broker.Close(ctx); err != nil {

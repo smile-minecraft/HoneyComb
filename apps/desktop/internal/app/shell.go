@@ -83,6 +83,9 @@ type Bounds struct {
 type Shell struct {
 	// A manual expansion wins over automatic compact layout for this window.
 	keepConversationDeck bool
+	// boardDeck lets a surface the person opened show beside the task board,
+	// which otherwise gives the whole stage to its columns.
+	boardDeck bool
 	// inspectedWorkID keeps the task board inspector drawer open on ViewKanban
 	// while the code deck itself remains banned on non-coding board/plugin views.
 	inspectedWorkID string
@@ -476,7 +479,7 @@ func (s *Shell) SetInspectedWorkID(workID string) {
 // the temporary collapse of Files on compact conversations.
 func (s *Shell) DeckHidden() bool {
 	if s.stage != nil && s.stage.View() == stage.ViewKanban {
-		return !s.BoardInspectorActive()
+		return !s.BoardInspectorActive() && !s.boardDeck
 	}
 	if s.deck.Collapsed() {
 		return true
@@ -562,6 +565,16 @@ func (s *Shell) ToggleDeck() (bool, error) {
 	if s.DeckBanned() {
 		return true, nil
 	}
+	if s.stage != nil && s.stage.View() == stage.ViewKanban {
+		// The board fills the stage unless a surface was opened beside it; the
+		// button gives that room over to the board and takes it back.
+		s.boardDeck = !s.boardDeck
+		s.stage.SetBounds(s.Bounds().Stage)
+		if err := s.persist(); err != nil {
+			return !s.boardDeck, err
+		}
+		return !s.boardDeck, nil
+	}
 	collapsed := !s.DeckHidden()
 	if !collapsed && s.stage.View() == stage.ViewConversation {
 		s.keepConversationDeck = true
@@ -572,6 +585,21 @@ func (s *Shell) ToggleDeck() (bool, error) {
 		return collapsed, err
 	}
 	return collapsed, nil
+}
+
+// RevealSurface opens a surface in the deck and shows the deck for it, so a
+// channel that stands for that surface answers the press with the surface on
+// screen. A surface the window holds but does not show reads as a channel that
+// does nothing, which is what the task board did while it filled the stage.
+func (s *Shell) RevealSurface(surfaceID string) error {
+	if _, err := s.deck.OpenSurface(surfaceID); err != nil {
+		return err
+	}
+	if s.stage != nil && s.stage.View() == stage.ViewKanban {
+		s.boardDeck = true
+	}
+	s.stage.SetBounds(s.Bounds().Stage)
+	return s.persist()
 }
 
 // SetSidebarWidth resizes the sidebar inside its 180 px to 420 px range and
@@ -871,6 +899,8 @@ func (s *Shell) SetStageView(view stage.View) error {
 	if err := s.stage.SetView(view); err != nil {
 		return err
 	}
+	// A view the person asked for fills the stage on its own again.
+	s.boardDeck = false
 	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.followStage(); err != nil {
 		return err
@@ -883,6 +913,17 @@ func (s *Shell) SetStageView(view stage.View) error {
 // and Locate in Hex Map is handled by the stage itself.
 func (s *Shell) ClickStage(point stage.Point) (stage.Outcome, error) {
 	outcome := s.stage.Click(point)
+	if err := s.applyStageOutcome(outcome); err != nil {
+		return outcome, err
+	}
+	return outcome, nil
+}
+
+// ClickHexCanvas forwards a press on the hex map while the window floats the
+// info card as a native panel: the panel takes the presses on itself, so the
+// press the window did not claim reaches the tile under it.
+func (s *Shell) ClickHexCanvas(point stage.Point) (stage.Outcome, error) {
+	outcome := s.stage.ClickHexCanvas(point)
 	if err := s.applyStageOutcome(outcome); err != nil {
 		return outcome, err
 	}

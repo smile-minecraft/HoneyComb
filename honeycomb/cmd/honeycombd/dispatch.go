@@ -51,12 +51,10 @@ const eventAgentDispatchChanged = "agent.dispatch.changed"
 // Bounds of the work agents hand out.
 const (
 	// maxTasksPerSession is how many handed-out sessions of one parent work at
-	// the same time in the peer pool, and maxTasksOverall how many work there in
-	// all parents together. Both are the defaults of the protocol, which a
+	// the same time in the peer pool. It is the default of the protocol, which a
 	// person may raise: the quota the daemon enforces is the stored one, and the
 	// WorkBee pool is counted apart with its own, wider default.
 	maxTasksPerSession = protocol.DefaultPeerPerSession
-	maxTasksOverall    = protocol.DefaultPeerOverall
 	// maxTaskWait bounds one wait for a task. The agents give a tool between
 	// half a minute and a minute, and a wait that is cut off tells them nothing.
 	maxTaskWait = 25 * time.Second
@@ -357,6 +355,11 @@ type dispatchParams struct {
 	Text string `json:"text,omitempty"`
 	// TaskID names a task that was handed out before.
 	TaskID string `json:"taskId,omitempty"`
+	// ScopePaths are the paths the task may touch, as the caller declared them.
+	// A task started on its own may name none; one that does is part of the
+	// check a later wave of tasks is held to, so no wave writes the file it
+	// works on.
+	ScopePaths []string `json:"scopePaths,omitempty"`
 	// WaitSeconds asks to wait for the task to rest.
 	WaitSeconds int `json:"waitSeconds,omitempty"`
 }
@@ -765,6 +768,11 @@ func (d *Daemon) handleDispatchStart(ctx context.Context, params json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	// The scope a task was handed out with outlives the call: a wave of tasks
+	// that would write the same file while this one works is refused whole.
+	if scopes := swarmScopePaths(p.ScopePaths); len(scopes) > 0 {
+		d.dispatch.swarm().recordScope(message.SessionID, parent.Session.ProjectID, scopes)
+	}
 	d.logger.Info("work handed out", "session", parentID, "task", message.SessionID, "agent", agent)
 	return d.taskNow(message.SessionID)
 }
@@ -966,22 +974,23 @@ func (d *Daemon) handleDispatchTask(ctx context.Context, params json.RawMessage)
 	return d.waitForTask(ctx, session.ID, time.Duration(min(max(p.WaitSeconds, 0), longest))*time.Second)
 }
 
-// waitForTask returns a task once it rests, once it starts to wait for the user,
-// or as it is when the time is up.
+// waitForTask returns a task once it rests, which is once it is neither working
+// nor waiting for the user, or as it is when the time is up.
+//
+// A task that waits for the user has not come to rest: its agent goes on as soon
+// as the answer comes, so the wait watches it the same way a wave does
+// (waitForTasks) and the answer of a wait that ran out names the question.
 func (d *Daemon) waitForTask(ctx context.Context, id string, wait time.Duration) (dispatchTask, error) {
 	enough := time.NewTimer(wait)
 	defer enough.Stop()
-	for first := ""; ; {
+	for {
 		// The channel comes before the look, so a change between the two counts.
 		changed := d.dispatch.next(id)
 		task, err := d.taskNow(id)
 		if err != nil || wait <= 0 {
 			return task, err
 		}
-		if first == "" {
-			first = task.Status
-		}
-		if task.Status != taskRunning && (task.Status != taskWaiting || first != taskWaiting) {
+		if task.Status != taskRunning && task.Status != taskWaiting {
 			return task, nil
 		}
 		select {

@@ -180,7 +180,8 @@ func (m *Model) settingsNavColumn() {
 						ui.Text(m.tDyn(heading)).Style(s.Padding(9, 10, 3, 10), m.metaText(), s.TextColor(m.tok("textMuted")))
 					}
 					active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
-					row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
+					rowLabel := func() string { return m.tf("Open the %s settings page", m.t(label)) }
+					row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(rowLabel).Style(
 						s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 10), s.Gap(10), s.Radius(cornerControl),
 						s.Align(s.Center), s.Cursor(s.CursorPointer),
 						s.Background(func() s.Color {
@@ -453,7 +454,7 @@ func (m *Model) importThemeControls() {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.themeImport).Placeholder(m.tDyn("Path to *-color-theme.json or .jsonc")).
 			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
+		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label(m.tDyn("Import theme"))
 	})
 }
 func (m *Model) themeControls() {
@@ -527,12 +528,12 @@ func (m *Model) zoomControls() {
 	m.settingsCard("Zoom controls", func() {
 		ui.Row().Tooltip(m.tDyn("Shortcuts: Cmd +, Cmd -, Cmd 0")).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(m.tDyn("Interface zoom")).Style(m.uiText(13, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
-			m.textButtonDyn(m.tDyn("Zoom out"), never, func() { m.adjustZoom(-1) }).Label("Zoom out")
+			m.textButtonDyn(m.tDyn("Zoom out"), never, func() { m.adjustZoom(-1) }).Label(m.tDyn("Zoom out"))
 			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
 				s.TextColor(m.tok("textPrimary")),
 			)
-			m.textButtonDyn(m.tDyn("Zoom in"), never, func() { m.adjustZoom(1) }).Label("Zoom in")
+			m.textButtonDyn(m.tDyn("Zoom in"), never, func() { m.adjustZoom(1) }).Label(m.tDyn("Zoom in"))
 			m.textButtonDyn(m.tDyn("Reset"), never, func() {
 				m.act(func() error {
 					_, err := m.shell.ZoomReset()

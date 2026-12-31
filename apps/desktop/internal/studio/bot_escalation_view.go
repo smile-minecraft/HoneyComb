@@ -576,21 +576,21 @@ func (m *Model) submitBotEscalationForm() {
 	acceptance := botEscalationLines(form.acceptance.Peek())
 	switch {
 	case projectID == "":
-		form.notice.Set("Choose the project the plan would work in.")
+		form.notice.Set(m.t("Choose the project the plan would work in."))
 		return
 	case title == "":
-		form.notice.Set("Write the title of the plan.")
+		form.notice.Set(m.t("Write the title of the plan."))
 		return
 	case goal == "":
-		form.notice.Set("Write the goal of the plan.")
+		form.notice.Set(m.t("Write the goal of the plan."))
 		return
 	case len(acceptance) == 0:
-		form.notice.Set("Write at least one acceptance item.")
+		form.notice.Set(m.t("Write at least one acceptance item."))
 		return
 	}
 	link := m.live.link
 	if link == nil {
-		form.notice.Set("The plan needs the background service.")
+		form.notice.Set(m.t("The plan needs the background service."))
 		return
 	}
 	plan := botEscalationPlan{

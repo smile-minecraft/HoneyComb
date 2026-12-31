@@ -128,6 +128,11 @@ func (s *Session) toolRunPreset(ctx context.Context, call Call) (Result, error) 
 			}
 			return Result{}, &PolicyDenyError{Tool: ToolRunPreset, Reason: reason}
 		}
+		if errors.Is(err, sandbox.ErrHeavyExecCanceled) {
+			// The command never started, so the empty output of a run that did
+			// not happen must not be read as a passing one.
+			return Result{Text: heavyExecCanceledNote(err), IsError: true}, nil
+		}
 		return Result{}, err
 	}
 	text := renderCommandResult(args.Args, outcome)
@@ -194,6 +199,13 @@ func (s *Session) toolCodemode(ctx context.Context, call Call) (Result, error) {
 		return Result{Text: "codemode failed: " + err.Error() + "\n" + rendered, IsError: true}, nil
 	}
 	return Result{Text: rendered}, nil
+}
+
+// heavyExecCanceledNote tells the model that a heavy command never started
+// because its wait for a heavy execution slot was canceled.
+func heavyExecCanceledNote(err error) string {
+	return "runPreset did not start: waiting for a heavy execution slot was canceled (" +
+		err.Error() + "). The command ran nowhere and its output says nothing about the code; retry when the host has a free slot."
 }
 
 // isSandboxPolicyError reports whether a sandbox error is a policy refusal that

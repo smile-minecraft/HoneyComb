@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -430,5 +431,52 @@ func TestPreviewKindForRecognizesImages(t *testing.T) {
 		if got := PreviewKindFor(tc.name, tc.contentType); got != tc.want {
 			t.Errorf("PreviewKindFor(%q, %q) = %q, want %q", tc.name, tc.contentType, got, tc.want)
 		}
+	}
+}
+
+// TestScanLeavesOutTheGitPointerAndUnreadableNames proves a tree scan lists the
+// files of the project and nothing that is none of them: a worktree keeps the
+// pointer to its git directory in a file named .git, and a name a script wrote
+// with a control character in it is no reason for the whole tree to go missing.
+func TestScanLeavesOutTheGitPointerAndUnreadableNames(t *testing.T) {
+	root := t.TempDir()
+	// A name with a control character in it is a name a script wrote, and only
+	// a platform that allows the name can hold one: Windows rejects it outright,
+	// so there the guard against listing it is proved on plainPathName alone.
+	const controlName = "bad\x01.txt"
+	files := map[string]string{
+		"README.md":   "# Studio\n",
+		"src/main.go": "package main\n",
+		".git":        "gitdir: /tmp/gitdir\n",
+	}
+	if runtime.GOOS != "windows" {
+		files[controlName] = "control character in the name\n"
+	}
+	for name, text := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if plainPathName(controlName) {
+		t.Errorf("plainPathName(%q) = true: a control character is no name a file tree can carry", controlName)
+	}
+	tree, err := Scan(context.Background(), root, ScanOptions{})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for _, entry := range tree.Entries {
+		if entry.Path == ".git" {
+			t.Errorf("the scan lists the git directory pointer as a file of the project: %q", tree.Entries)
+		}
+		if strings.ContainsRune(entry.Path, 0x01) {
+			t.Errorf("the scan lists a name no file tree can carry: %q", entry.Path)
+		}
+	}
+	if !slices.ContainsFunc(tree.Entries, func(e deck.FileEntry) bool { return e.Path == "README.md" }) {
+		t.Errorf("the scan dropped the files of the project with the one it cannot list: %q", tree.Entries)
 	}
 }

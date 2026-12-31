@@ -74,10 +74,20 @@ func (s *State) Begin(address string) {
 	s.pending = true
 }
 
+// blankAddress is the page a view starts on. Going back to it leaves no page
+// of its own behind.
+const blankAddress = "about:blank"
+
 // Commit records the address a page navigated to: the view shows it now.
 func (s *State) Commit(address string) {
 	s.address = CleanText(withoutUser(address), 0)
 	s.started = true
+	// The empty page names nothing, so the title of the page the reader came
+	// from goes with it: a preview that kept "Example Domain" over about:blank
+	// named a page that is not on screen.
+	if s.address == blankAddress {
+		s.title = ""
+	}
 	s.settle()
 }
 

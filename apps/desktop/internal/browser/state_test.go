@@ -219,3 +219,21 @@ func TestStateReturnsToThePageStillShown(t *testing.T) {
 		}
 	})
 }
+
+// TestCommitToTheEmptyPageDropsTheTitleOfTheOneBefore proves going back to
+// about:blank leaves no title behind: the preview kept naming the page the
+// reader had come from.
+func TestCommitToTheEmptyPageDropsTheTitleOfTheOneBefore(t *testing.T) {
+	var s State
+	s.Begin("https://example.com")
+	s.Commit("https://example.com")
+	s.SetTitle("Example Domain")
+	s.Finish()
+	s.Commit(blankAddress)
+	if got := s.Title(); got != "" {
+		t.Errorf("title over about:blank = %q, want none", got)
+	}
+	if got := s.Address(); got != blankAddress {
+		t.Errorf("address = %q, want %q", got, blankAddress)
+	}
+}

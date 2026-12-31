@@ -1129,7 +1129,7 @@ func (m *Model) accountAgentBlock(entry daemonlink.AccountAgent) {
 		ui.Text(name).Role(ui.RoleHeading).Level(3).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
 		ui.Column().Label("Default account of "+name).Style(s.Gap(2), s.Padding(0, 4)).Children(func() {
 			ui.Row().Label("Default account of "+name).Tooltip(m.tDyn("The sign-in this computer already has.")).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(accountDefaultName(entry)).Style(m.uiText(13, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn(accountDefaultName(entry))).Style(m.uiText(13, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(m.tDyn("Default account")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			})
 			ui.Text(m.tDyn("The default account keeps the sign-in folder this computer already has. HoneyComb never writes to that folder: MCP servers reach the account by a dynamic injection at launch.")).Style(
@@ -1350,7 +1350,7 @@ func (m *Model) accountPicker() {
 			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), m.panelShadow(),
 		)
 		chosen := m.newAccount()
-		m.pickerRow(accountDefaultName(entry), chosen == "", func() {
+		m.pickerRow(m.t(accountDefaultName(entry)), chosen == "", func() {
 			open.Set(false)
 			m.chooseAccount(next.ID, "")
 			m.composerFocus.Set(true)

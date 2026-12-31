@@ -1160,6 +1160,10 @@ var studioUxIdentity = map[string]bool{
 	"https://api.example.com/v1": true, "sk-...": true,
 	"蜂巢任務 01  ·  I l 1  O 0  ·  go test ./...": true,
 	"Accounts notice": true, "Add account error": true,
+	// Format-only strings: a number, a sign or a separator carries no word to
+	// translate, so every locale prints them the same way.
+	"%d%%": true, "%.0f%%": true, "%d/%d": true, "#%d": true, "%dx%d": true,
+	"+%d  -%d": true, "+%d -%d": true, "%s (%s)": true,
 }
 
 // TestStudioUxSinksAreLocalized guards against catalog keys that are added but
@@ -1197,6 +1201,13 @@ func TestStudioUxSinksAreLocalized(t *testing.T) {
 		"err": true, "notice": true, "errText": true, "problem": true,
 		"reason": true,
 	}
+	// setSinks are the notice signals a Studio view writes its sentence into.
+	// A sentence reaches the screen through .Set, so the sink belongs in the
+	// guard as much as a text call does.
+	setSinks := map[string]bool{
+		"status": true, "notice": true, "avatarNotice": true,
+		"composerNotice": true, "localeNotice": true,
+	}
 	isTranslatedCall := func(expr ast.Expr) bool {
 		call, ok := expr.(*ast.CallExpr)
 		if !ok {
@@ -1226,6 +1237,29 @@ func TestStudioUxSinksAreLocalized(t *testing.T) {
 		case *ast.BinaryExpr:
 			walkExpr(name, fset, e.X)
 			walkExpr(name, fset, e.Y)
+		case *ast.FuncLit:
+			// A getter handed to a text call may build its sentence in its own
+			// body, so the returned expressions are walked as well. Only the
+			// values the getter returns are UI copy; what it compares, stores
+			// or looks up is not.
+			ast.Inspect(e.Body, func(node ast.Node) bool {
+				if ret, ok := node.(*ast.ReturnStmt); ok {
+					for _, result := range ret.Results {
+						walkExpr(name, fset, result)
+					}
+				}
+				return true
+			})
+		case *ast.CallExpr:
+			// fmt.Sprintf builds a sentence the same way a string join does, so
+			// its format and arguments are walked. Other calls pass the copy in
+			// as one of their own literals, which a display sink already checks.
+			if exprText(e.Fun) != "fmt.Sprintf" {
+				return
+			}
+			for _, arg := range e.Args {
+				walkExpr(name, fset, arg)
+			}
 		}
 	}
 	for _, entry := range entries {
@@ -1246,7 +1280,7 @@ func TestStudioUxSinksAreLocalized(t *testing.T) {
 					return true
 				}
 				if sel.Sel.Name == "Set" {
-					if x, ok := sel.X.(*ast.SelectorExpr); !ok || x.Sel.Name != "status" {
+					if x, ok := sel.X.(*ast.SelectorExpr); !ok || !setSinks[x.Sel.Name] {
 						return true
 					}
 					for _, arg := range n.Args {

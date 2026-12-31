@@ -39,8 +39,11 @@ const (
 
 // Bounds and words of a swarm call.
 const (
-	// maxBatchTasks is how many tasks one batch may hold. A wave that does not
-	// fit into one call is two waves.
+	// maxBatchTasks is how many tasks one batch may hold, whatever the pools
+	// allow. A wave that does not fit into one call is two waves, and a wave
+	// that holds more than one conversation may run in the pool of its agents
+	// is refused as well: the quota of the conversation, not this bound, is
+	// what a caller meets first.
 	maxBatchTasks = 20
 	// workBeeAgentID is the id of the WorkBee agent: the one agent that works in
 	// the WorkBee pool. Every other agent is a peer agent.
@@ -142,10 +145,15 @@ func (t *swarmTracker) setPolicy(p protocol.SwarmConcurrencyPolicy) error {
 // limits returns the quota of one session and the quota of all sessions of one
 // pool. The caller holds the mutex.
 func (t *swarmTracker) limits(pool swarmPool) (perSession, overall int) {
+	return swarmLimits(t.quota, pool)
+}
+
+// swarmLimits reads the two bounds of one pool out of a quota.
+func swarmLimits(quota protocol.SwarmConcurrencyPolicy, pool swarmPool) (perSession, overall int) {
 	if pool == swarmPoolWorkBee {
-		return t.quota.WorkBeePerSession, t.quota.WorkBeeOverall
+		return quota.WorkBeePerSession, quota.WorkBeeOverall
 	}
-	return t.quota.PeerPerSession, t.quota.PeerOverall
+	return quota.PeerPerSession, quota.PeerOverall
 }
 
 // take reserves one slot of a pool for a task of a session, or says why not.
@@ -250,7 +258,8 @@ type swarmPlaces struct {
 	// places holds the place of every task of the batch, in the order of the
 	// tasks.
 	places []*place
-	// slots holds the slot of every task in its pool, in the same order.
+	// slots holds the slot of every task in its pool, in the same order. A task
+	// that only reads holds none, so its entry stays nil.
 	slots []*swarmSlot
 }
 
@@ -314,17 +323,29 @@ func (d *Daemon) takeSwarmPlaces(parentID string, plans []swarmPlan) (*swarmPlac
 	}
 	pools := make([]swarmPool, 0, len(plans))
 	for _, plan := range plans {
+		if plan.readOnly {
+			// A task that only reads writes nothing, so it waits for no slot of
+			// the pool of its agent and holds none of it.
+			continue
+		}
 		pools = append(pools, plan.pool)
 	}
 	slots, err := d.reserveSwarm(parentID, pools)
 	if err != nil {
 		return nil, err
 	}
-	taken := &swarmPlaces{slots: slots}
-	for range slots {
+	taken := &swarmPlaces{slots: make([]*swarmSlot, len(plans))}
+	at := 0
+	for i, plan := range plans {
+		if plan.readOnly {
+			continue
+		}
+		taken.slots[i], at = slots[at], at+1
+	}
+	for range plans {
 		taken.places = append(taken.places, &place{parentID: parentID, stops: d.dispatch.stops[parentID], held: true})
 	}
-	d.dispatch.starting[parentID] += len(slots)
+	d.dispatch.starting[parentID] += len(plans)
 	return taken, nil
 }
 
@@ -550,6 +571,9 @@ func (d *Daemon) handleDispatchStartBatch(ctx context.Context, params json.RawMe
 	if err != nil {
 		return nil, err
 	}
+	if err := d.checkSwarmBatchRoom(plans); err != nil {
+		return nil, err
+	}
 	if err := d.checkSwarmScopes(parent, plans); err != nil {
 		return nil, err
 	}
@@ -608,6 +632,32 @@ func (d *Daemon) swarmPlans(p swarmBatchParams) ([]swarmPlan, error) {
 		plans = append(plans, plan)
 	}
 	return plans, nil
+}
+
+// checkSwarmBatchRoom refuses a batch that holds more tasks of one pool than a
+// conversation may run in it at a time. The bound of a call is not the only one
+// a wave meets: a batch of seventeen WorkBee workers does not fit into the
+// sixteen a conversation may run by default, so the caller is told before any
+// slot is asked for instead of meeting the refusal of the pool.
+//
+// A task that only reads takes no slot of its pool, so it is counted in no
+// bound; a task of the peer pool is counted against the peer quota alone.
+func (d *Daemon) checkSwarmBatchRoom(plans []swarmPlan) error {
+	counts := map[swarmPool]int{}
+	for _, plan := range plans {
+		if plan.readOnly {
+			continue
+		}
+		counts[plan.pool]++
+	}
+	quota := d.dispatch.swarm().policy()
+	for _, pool := range []swarmPool{swarmPoolWorkBee, swarmPoolPeer} {
+		perSession, _ := swarmLimits(quota, pool)
+		if counts[pool] > perSession {
+			return refused(fmt.Errorf("a batch from one conversation holds at most %d tasks in the %s pool at a time, which is what the conversation may run there; this one holds %d, so split the wave in two or raise the quota", perSession, pool, counts[pool]))
+		}
+	}
+	return nil
 }
 
 // swarmPlan checks one task of a batch.
@@ -793,7 +843,8 @@ type swarmWaitResult struct {
 	Settled bool `json:"settled"`
 	// Tasks are the watched tasks, in the order they were watched.
 	Tasks []dispatchTask `json:"tasks"`
-	// Running names the tasks that still work.
+	// Running names the tasks that have not settled yet: the ones that work and
+	// the ones that wait for the user.
 	Running []string `json:"running,omitempty"`
 }
 
@@ -803,8 +854,10 @@ type swarmWaitResult struct {
 //
 // With mode any the call returns as soon as one of the tasks has settled, and
 // with mode all once every one of them has, or when the time is up. A task that
-// rests, that failed, that was stopped, that waits for the user or that the user
-// deleted does not run any more, so it has settled.
+// rests, that failed, that was stopped or that the user deleted does not run any
+// more, so it has settled. A task that waits for the user has not: its agent
+// goes on as soon as the answer comes, so the wait keeps watching it, the same
+// way a wait of get_task does.
 func (d *Daemon) handleDispatchWaitMany(ctx context.Context, params json.RawMessage) (any, error) {
 	var p swarmWaitParams
 	parent, err := d.swarmCall(params, &p)
@@ -834,8 +887,10 @@ func (d *Daemon) swarmWatchList(parent sessionRecord, named []string) ([]string,
 	if len(named) == 0 {
 		ids := []string{}
 		for _, child := range d.sessions.Children(parent.Session.ID) {
-			// A task that has already settled is nothing to wait for.
-			if task, err := d.taskNow(child.ID); err == nil && task.Status == taskRunning {
+			// A task that has already settled is nothing to wait for: one that
+			// works still counts, and so does one that waits for the user, whose
+			// agent goes on once the answer comes.
+			if task, err := d.taskNow(child.ID); err == nil && (task.Status == taskRunning || task.Status == taskWaiting) {
 				ids = append(ids, child.ID)
 			}
 		}
@@ -890,8 +945,10 @@ func (d *Daemon) waitForTasks(ctx context.Context, ids []string, mode string, wa
 	}
 }
 
-// swarmStates reads every watched task as it is and names the ones that still
-// work. A task whose conversation the user deleted is gone and works no more.
+// swarmStates reads every watched task as it is and names the ones that have
+// not settled yet: a task that works, and a task that waits for the user in its
+// own conversation, whose agent goes on as soon as the answer comes. A task
+// whose conversation the user deleted is gone and works no more.
 func (d *Daemon) swarmStates(ids []string) (tasks []dispatchTask, running []string, err error) {
 	tasks = make([]dispatchTask, 0, len(ids))
 	running = []string{}
@@ -903,7 +960,7 @@ func (d *Daemon) swarmStates(ids []string) (tasks []dispatchTask, running []stri
 			}
 			task = dispatchTask{TaskID: id, Status: taskIdle, Note: swarmNoteTaskGone}
 		}
-		if task.Status == taskRunning {
+		if task.Status == taskRunning || task.Status == taskWaiting {
 			running = append(running, id)
 		}
 		tasks = append(tasks, task)
@@ -943,24 +1000,10 @@ func (d *Daemon) handleSwarmQuotaGet(_ context.Context, _ json.RawMessage) (any,
 	return d.swarmQuotaView(), nil
 }
 
-// handleSwarmQuotaSet replaces the live two-pool quota enforced by the swarm
-// tracker and publishes the update event. Persistent settings wiring connects
-// settings.json to this tracker in Wave 2.
-func (d *Daemon) handleSwarmQuotaSet(_ context.Context, params json.RawMessage) (any, error) {
-	var p protocol.SwarmConcurrencyPolicy
-	if err := decodeParams(params, &p); err != nil {
-		return nil, err
-	}
-	if err := d.dispatch.swarm().setPolicy(p); err != nil {
-		return nil, invalidParams("%v", err)
-	}
-	view := d.swarmQuotaView()
-	d.publish(client.EventDispatchQuotaChanged, view)
-	return view, nil
-}
-
 // swarmQuotaView is the quota as the swarm tracker holds it, with the ceilings
-// of both pools.
+// of both pools. The quota a caller sets travels the registered path
+// (dispatch.quota.set, handleDispatchQuotaSetNow), which stores it, enforces it
+// and publishes it; this view only reports what this boot enforces.
 func (d *Daemon) swarmQuotaView() client.DispatchQuotaView {
 	view := client.DefaultDispatchQuotaView()
 	view.Policy = d.dispatch.swarm().policy()

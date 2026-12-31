@@ -48,6 +48,40 @@ const (
 	defaultUserAvatarName = "You"
 )
 
+// avatarProblem is why an avatar could not be kept, carried as the catalog key
+// that says it instead of as a sentence of its own, so the window words it in
+// the language the person reading it chose.
+type avatarProblem struct {
+	// Key is the English catalog key of the reason.
+	Key string
+	// Args fill the format verbs of the key.
+	Args []any
+}
+
+// newAvatarProblem records one reason the catalog knows, with the values its
+// format verbs ask for.
+func newAvatarProblem(key string, args ...any) *avatarProblem {
+	return &avatarProblem{Key: key, Args: args}
+}
+
+// Error words the reason in English, which is what a log and a test read.
+func (p *avatarProblem) Error() string {
+	if len(p.Args) == 0 {
+		return p.Key
+	}
+	return fmt.Sprintf(p.Key, p.Args...)
+}
+
+// avatarReason words one avatar error for the user: a reason the catalog knows
+// is said in the language in use, anything else keeps the words it came with.
+func (m *Model) avatarReason(err error) string {
+	var problem *avatarProblem
+	if errors.As(err, &problem) {
+		return startSentence(m.tf(problem.Key, problem.Args...))
+	}
+	return sentence(err)
+}
+
 // userAvatarCache holds the round bitmap of the avatar the window last painted,
 // so a transcript of a hundred messages decodes the picture once. The avatar
 // revision of the appearance settings says when the file is another one.
@@ -190,7 +224,7 @@ func (m *Model) chooseUserAvatar() {
 		switch {
 		case err != nil:
 			return func() {
-				m.avatarNotice.Set(m.tf("The picture could not be picked: %s", reason(err)))
+				m.avatarNotice.Set(m.tf("The picture could not be picked: %s", m.avatarReason(err)))
 				m.refresh()
 			}
 		case len(paths) == 0:
@@ -207,34 +241,35 @@ func (m *Model) chooseUserAvatar() {
 }
 
 // userAvatarCrop reads one picture file and cuts it into the avatar the window
-// keeps. It answers the sentence that says why the picture is not an avatar
-// now, empty when it is one, and reads nothing of the window, so it can run off
-// the main thread.
-func userAvatarCrop(source string) ([]byte, string) {
+// keeps. It answers why the picture is not an avatar now, or nil when it is
+// one, and reads nothing of the window, so it can run off the main thread. The
+// reason is handed back as an error rather than as a sentence so the window can
+// word it in the language in use.
+func userAvatarCrop(source string) ([]byte, error) {
 	data, err := readUserAvatarSource(source)
 	if err != nil {
-		return nil, sentence(err)
+		return nil, err
 	}
 	cropped, err := cropUserAvatar(data)
 	if err != nil {
-		return nil, sentence(err)
+		return nil, err
 	}
-	return cropped, ""
+	return cropped, nil
 }
 
 // applyUserAvatar writes one cropped avatar into the settings folder and
 // records it in the settings. It answers the sentence that says why the picture
 // is not an avatar now, empty when it is one.
-func (m *Model) applyUserAvatar(cropped []byte, problem string) string {
-	if problem != "" {
-		return problem
+func (m *Model) applyUserAvatar(cropped []byte, problem error) string {
+	if problem != nil {
+		return m.avatarReason(problem)
 	}
 	path := m.userAvatarPath()
 	if path == "" {
 		return m.t("This window keeps its settings in memory, so it has nowhere to keep an avatar.")
 	}
 	if err := writeUserAvatarFile(path, cropped); err != nil {
-		return sentence(err)
+		return m.avatarReason(err)
 	}
 	m.avatar.reset()
 	m.act(func() error {
@@ -258,7 +293,7 @@ func (m *Model) resetUserAvatar() {
 		return
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		m.avatarNotice.Set(m.tf("The avatar could not be removed: %s", reason(err)))
+		m.avatarNotice.Set(m.tf("The avatar could not be removed: %s", m.avatarReason(err)))
 		m.refresh()
 		return
 	}
@@ -277,26 +312,26 @@ func readUserAvatarSource(path string) ([]byte, error) {
 	name := filepath.Base(path)
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s can not be read", name)
+		return nil, newAvatarProblem("%s can not be read", name)
 	}
 	if info.IsDir() {
-		return nil, fmt.Errorf("%s is a folder, not a picture", name)
+		return nil, newAvatarProblem("%s is a folder, not a picture", name)
 	}
 	if info.Size() > maxUserAvatarSourceBytes {
-		return nil, fmt.Errorf("%s is %s, and a picture an avatar is cut from can be at most %s",
+		return nil, newAvatarProblem("%s is %s, and a picture an avatar is cut from can be at most %s",
 			name, humanSize(int(info.Size())), humanSize(maxUserAvatarSourceBytes))
 	}
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
-		return nil, fmt.Errorf("%s can not be read", name)
+		return nil, newAvatarProblem("%s can not be read", name)
 	}
 	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxUserAvatarSourceBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s can not be read", name)
+		return nil, newAvatarProblem("%s can not be read", name)
 	}
 	if len(data) > maxUserAvatarSourceBytes {
-		return nil, fmt.Errorf("%s is larger than %s, the most a picture an avatar is cut from can be",
+		return nil, newAvatarProblem("%s is larger than %s, the most a picture an avatar is cut from can be",
 			name, humanSize(maxUserAvatarSourceBytes))
 	}
 	return data, nil
@@ -309,25 +344,25 @@ func writeUserAvatarFile(path string, data []byte) error {
 	clean := filepath.Clean(path)
 	dir := filepath.Dir(clean)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("the avatar folder can not be created: %v", err)
+		return newAvatarProblem("the avatar folder can not be created: %s", err.Error())
 	}
 	temp, err := os.CreateTemp(dir, ".honeycomb-avatar-*.png")
 	if err != nil {
-		return fmt.Errorf("the avatar can not be written: %v", err)
+		return newAvatarProblem("the avatar can not be written: %s", err.Error())
 	}
 	name := temp.Name()
 	if _, err := temp.Write(data); err != nil {
 		_ = temp.Close()
 		_ = os.Remove(name)
-		return fmt.Errorf("the avatar can not be written: %v", err)
+		return newAvatarProblem("the avatar can not be written: %s", err.Error())
 	}
 	if err := temp.Close(); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("the avatar can not be written: %v", err)
+		return newAvatarProblem("the avatar can not be written: %s", err.Error())
 	}
 	if err := os.Rename(name, clean); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("the avatar can not be replaced: %v", err)
+		return newAvatarProblem("the avatar can not be replaced: %s", err.Error())
 	}
 	return nil
 }
@@ -339,22 +374,22 @@ func writeUserAvatarFile(path string, data []byte) error {
 // it was cut from again.
 func cropUserAvatar(data []byte) ([]byte, error) {
 	if len(data) == 0 {
-		return nil, errors.New("the picture is empty")
+		return nil, newAvatarProblem("the picture is empty")
 	}
 	if imageMIME(data) == "" {
-		return nil, errors.New("only PNG, JPEG, GIF and WebP pictures can be an avatar")
+		return nil, newAvatarProblem("only PNG, JPEG, GIF and WebP pictures can be an avatar")
 	}
 	width, height, ok := imageSize(data)
 	if !ok {
-		return nil, errors.New("the picture can not be read as an image")
+		return nil, newAvatarProblem("the picture can not be read as an image")
 	}
 	if width*height > maxUserAvatarPixels {
-		return nil, fmt.Errorf("the picture is %dx%d pixels, and an avatar is cut from at most %d megapixels",
+		return nil, newAvatarProblem("the picture is %dx%d pixels, and an avatar is cut from at most %d megapixels",
 			width, height, maxUserAvatarPixels>>20)
 	}
 	picture, err := decodeOriented(data)
 	if err != nil {
-		return nil, errors.New("the picture can not be decoded")
+		return nil, newAvatarProblem("the picture can not be decoded")
 	}
 	return encodeImage(scaleToSide(centerSquare(picture), userAvatarSide), formatPNG)
 }

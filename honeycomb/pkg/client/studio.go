@@ -799,6 +799,13 @@ type ACPAgentInfo struct {
 	SupportsModelSelection bool `json:"supportsModelSelection"`
 	// SupportsThoughtLevel reports whether a reasoning effort can be selected.
 	SupportsThoughtLevel bool `json:"supportsThoughtLevel"`
+	// Protocol is the ACP protocol version range the agent declares. It is
+	// empty for an agent that declares none, which negotiates the host default.
+	Protocol protocol.ACPProtocolSpec `json:"protocol,omitzero"`
+	// EnvOverrides is the environment the agent process may start with. Every
+	// L2 and L3 value arrives masked: a read model shows which variable is set
+	// and which secret reference backs it, never the credential itself.
+	EnvOverrides protocol.EnvOverrides `json:"envOverrides,omitempty"`
 }
 
 // ACPCustomAgent is the payload of acp.register: an ACP executable the daemon

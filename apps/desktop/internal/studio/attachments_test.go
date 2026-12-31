@@ -206,12 +206,14 @@ func TestSendAComposerOfImagesSendsAMessage(t *testing.T) {
 		t.Fatalf("Focus(Message composer): %v", err)
 	}
 	tt.Key(0, ui.KeyEnter)
+	// The demo workspace answers the message it was given, so the send reaches
+	// the transcript with the answer that follows it.
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return len(model.Shell().Stage().Conversation().Entries()) == before+1
+		return len(model.Shell().Stage().Conversation().Entries()) == before+2
 	}, "a message of images alone reaches the transcript")
 
 	entries := model.Shell().Stage().Conversation().Entries()
-	message := entries[len(entries)-1].Message
+	message := entries[len(entries)-2].Message
 	if len(message.Attachments) != 1 {
 		t.Fatalf("the sent message carries %d images, want 1", len(message.Attachments))
 	}

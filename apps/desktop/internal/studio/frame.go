@@ -45,7 +45,7 @@ func never() bool { return false }
 func (m *Model) bellButton() {
 	ui.Dynamic(func() {
 		shell := m.read()
-		button := m.iconButton("bell", "Notifications", func() bool { return m.read().Notifications().IsOpen() }, func() {
+		button := m.iconButton("bell", m.t("Notifications"), func() bool { return m.read().Notifications().IsOpen() }, func() {
 			m.clickRail(rail.KindNotificationBell, "")
 		})
 		button.Style(s.Height(iconButtonSize))
@@ -81,7 +81,7 @@ func (m *Model) searchButton() {
 	if m.shell.Platform() == app.PlatformMacOS {
 		shortcut = "Cmd K"
 	}
-	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Tooltip(m.tDyn("Search or jump to")).Style(
+	button := asButton(ui.Row()).Label(func() string { return m.tf("Command palette  %s", shortcut) }).Tooltip(m.tDyn("Search or jump to")).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(34), s.Margin(0, 8), s.Padding(0, 11), s.Radius(cornerPill),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
@@ -280,11 +280,21 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 			continue
 		}
 		caption := m.t("Blocked") + "  " + strconv.Itoa(column.Count)
+		filtered := onlyBlocked(board.StatusFilter())
 		el := asButton(ui.Row()).Label("Show blocked tasks").Tooltip(caption).Style(
 			s.MinHeight(28), s.Padding(4, 10), s.Gap(5), s.Align(s.Center), s.Radius(cornerPill), s.NoShrink(true),
 			s.Background(func() s.Color { return m.pal.Get().Danger.Alpha(.14) }), s.Cursor(s.CursorPointer),
 			jellyButtonMotion(),
 		).OnClick(func() {
+			// The press answers with a change the person can see whether or not
+			// the column is already in sight: the board narrows to the blocked
+			// tasks, and a second press gives the whole board back.
+			if filtered {
+				board.ClearStatusFilter()
+			} else {
+				board.ClearStatusFilter()
+				board.ToggleStatusFilter(protocol.WorkStatusBlocked)
+			}
 			if board.ColumnCollapsed(protocol.WorkStatusBlocked) {
 				board.ToggleColumn(protocol.WorkStatusBlocked)
 			}
@@ -303,6 +313,12 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 		})
 		return
 	}
+}
+
+// onlyBlocked reports whether a board filter leaves nothing but the blocked
+// tasks, which is the state the Show blocked tasks control toggles.
+func onlyBlocked(filter []protocol.WorkStatus) bool {
+	return len(filter) == 1 && filter[0] == protocol.WorkStatusBlocked
 }
 
 // stageTitle is the icon and the name of what the stage shows.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // sessionRunState is what the window knows about the live agent of the open
@@ -109,6 +110,7 @@ func (m *Model) applySessionRun(run daemonlink.SessionRun) {
 		// The daemon titles a turn with its number, which the capsule that
 		// says how long it worked has no use for.
 		group.Title = ""
+		group.DurationMs = turnWorkedMs(group)
 		for _, shown := range conversation.Groups() {
 			// A group the user opened or closed stays that way while the turn
 			// it belongs to goes on.
@@ -127,6 +129,25 @@ func (m *Model) applySessionRun(run daemonlink.SessionRun) {
 		Badge: stage.BadgeApp, Timestamp: m.now(), Text: run.Draft, Streaming: true,
 	})
 }
+
+// turnWorkedMs is how long a turn worked, in milliseconds. The capsule over a
+// turn says "Worked for 2s" from this number, and a turn that reported no
+// duration of its own while its start and end stood minutes apart said "Worked
+// for 0s": the span the daemon did report answers for it instead.
+func turnWorkedMs(group protocol.TurnWorkGroup) int64 {
+	if group.DurationMs >= minTurnWorkedMs || group.EndedAt == nil {
+		return group.DurationMs
+	}
+	span := group.EndedAt.Sub(group.StartedAt).Milliseconds()
+	if span > group.DurationMs {
+		return span
+	}
+	return group.DurationMs
+}
+
+// minTurnWorkedMs is the shortest stretch of work the capsule over a turn reads
+// as a whole second: anything under it would show as "Worked for 0s".
+const minTurnWorkedMs = 1000
 
 // agentName names the agent of the open session.
 func (m *Model) agentName() string {
