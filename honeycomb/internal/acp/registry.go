@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Sentinel errors returned by the ACP registry and custom agent API. Callers
@@ -204,6 +206,13 @@ type Connector struct {
 	CLI string
 	// CLIHint is the command that installs the agent.
 	CLIHint string
+	// Protocol is the ACP protocol range the connector speaks. The zero value
+	// means no declaration and negotiates the host default.
+	Protocol protocol.ACPProtocolSpec
+	// EnvOverrides is the environment the connector may set for itself. It is
+	// declared in the code of honeycombd and never read from a remote registry,
+	// so a registry document cannot inject an environment variable.
+	EnvOverrides protocol.EnvOverrides
 }
 
 // RegistryEntry describes one ACP agent in the discovery catalog.
@@ -227,6 +236,14 @@ type RegistryEntry struct {
 	// program that speaks ACP for it. It never comes from a remote registry:
 	// honeycombd installs its packages.
 	Connector *Connector `json:"-"`
+	// Protocol is the ACP protocol range the agent declares. A remote registry
+	// may publish it, because it only narrows the versions the host offers;
+	// Validate rejects an impossible range on decode.
+	Protocol protocol.ACPProtocolSpec `json:"protocol,omitzero"`
+	// EnvOverrides is the environment the agent process may set. It never comes
+	// from a remote registry: a registry document that could set environment
+	// variables could try to redirect a credential.
+	EnvOverrides protocol.EnvOverrides `json:"-"`
 	// Homepage is the project URL.
 	Homepage string `json:"homepage,omitempty"`
 	// Icon is the provider logo URL published by the official ACP Registry. It
@@ -257,6 +274,20 @@ func (e RegistryEntry) Validate() error {
 	if strings.TrimSpace(e.Command) == "" {
 		return fmt.Errorf("%w: entry %q requires a command", ErrInvalidRegistryEntry, id)
 	}
+	if err := e.Protocol.Validate(); err != nil {
+		return fmt.Errorf("%w: entry %q declares an invalid ACP protocol range: %v", ErrInvalidRegistryEntry, id, err)
+	}
+	if err := e.EnvOverrides.Validate(); err != nil {
+		return fmt.Errorf("%w: entry %q declares invalid environment overrides: %v", ErrInvalidRegistryEntry, id, err)
+	}
+	if e.Connector != nil {
+		if err := e.Connector.Protocol.Validate(); err != nil {
+			return fmt.Errorf("%w: entry %q connector declares an invalid ACP protocol range: %v", ErrInvalidRegistryEntry, id, err)
+		}
+		if err := e.Connector.EnvOverrides.Validate(); err != nil {
+			return fmt.Errorf("%w: entry %q connector declares invalid environment overrides: %v", ErrInvalidRegistryEntry, id, err)
+		}
+	}
 	return nil
 }
 
@@ -269,12 +300,42 @@ func (e RegistryEntry) clone() RegistryEntry {
 	}
 	out.Args = append([]string(nil), e.Args...)
 	out.Tags = append([]string(nil), e.Tags...)
+	out.EnvOverrides = e.EnvOverrides.Clone()
 	if e.Connector != nil {
 		connector := *e.Connector
 		connector.Packages = append([]string(nil), e.Connector.Packages...)
+		connector.EnvOverrides = e.Connector.EnvOverrides.Clone()
 		out.Connector = &connector
 	}
 	return out
+}
+
+// EffectiveEnvOverrides returns the environment overrides the entry may apply,
+// with a connector declaration folded in: the connector runs the agent, so its
+// overrides stand and the entry adds to them. An entry override wins over a
+// connector override of the same variable, because the entry is the more
+// specific declaration.
+func (e RegistryEntry) EffectiveEnvOverrides() protocol.EnvOverrides {
+	if e.Connector == nil || len(e.Connector.EnvOverrides) == 0 {
+		return e.EnvOverrides.Clone()
+	}
+	if len(e.EnvOverrides) == 0 {
+		return e.Connector.EnvOverrides.Clone()
+	}
+	out := e.Connector.EnvOverrides.Clone()
+	for name, override := range e.EnvOverrides {
+		out[name] = override
+	}
+	return out
+}
+
+// EffectiveProtocol returns the ACP protocol range the entry declares, or the
+// range of its connector when the entry declares none.
+func (e RegistryEntry) EffectiveProtocol() protocol.ACPProtocolSpec {
+	if !e.Protocol.IsZero() || e.Connector == nil {
+		return e.Protocol
+	}
+	return e.Connector.Protocol
 }
 
 // normalized returns a deep copy with trimmed identity and command fields.
