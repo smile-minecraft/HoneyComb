@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // newTestPool builds a pool for repo and closes it when the test ends.
@@ -429,19 +430,68 @@ func TestPoolCloseRemovesPooledWorktrees(t *testing.T) {
 	if err := pool.Close(ctx); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	for _, path := range append(standby, leasePath) {
+	for _, path := range standby {
 		if dirExists(path) {
-			t.Errorf("worktree %s survived Close", path)
+			t.Errorf("idle worktree %s survived Close", path)
 		}
+	}
+	// A worktree that still carries a lease must survive Close: its holder may
+	// still be running commands in it.
+	if !dirExists(leasePath) {
+		t.Errorf("leased worktree %s was removed by Close", leasePath)
+	}
+	if got := pool.LeaseCount(); got != 1 {
+		t.Errorf("lease count after Close = %d, want 1 for the still leased worktree", got)
 	}
 	if err := pool.Close(ctx); err != nil {
 		t.Fatalf("second close: %v", err)
+	}
+	if !dirExists(leasePath) {
+		t.Errorf("leased worktree %s was removed by the second Close", leasePath)
 	}
 	if err := pool.Warm(ctx); !errors.Is(err, ErrPoolClosed) {
 		t.Errorf("warm after close = %v, want ErrPoolClosed", err)
 	}
 	if _, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/after-close"}); !errors.Is(err, ErrPoolClosed) {
 		t.Errorf("acquire after close = %v, want ErrPoolClosed", err)
+	}
+	if got := mustGit(t, repo.git, repo.work, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 2 {
+		t.Errorf("git worktree list = %q, want the main worktree and the leased one", got)
+	}
+}
+
+func TestPoolReleaseAfterCloseRemovesWorktree(t *testing.T) {
+	repo := newTestRepo(t)
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) { cfg.StandbySize = 2 })
+	ctx := context.Background()
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/release-after-close"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := pool.Close(ctx); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if !dirExists(lease.Path) {
+		t.Fatalf("leased worktree %s was removed by Close", lease.Path)
+	}
+
+	// Close freed the standby set, so the lease holder is the last owner and
+	// Release has to delete the worktree instead of parking it where nothing
+	// would reclaim it.
+	if err := pool.Release(ctx, lease, ReleaseOptions{}); err != nil {
+		t.Fatalf("release after close: %v", err)
+	}
+	if dirExists(lease.Path) {
+		t.Errorf("worktree %s survived Release on a closed pool", lease.Path)
+	}
+	if got := pool.StandbyCount(); got != 0 {
+		t.Errorf("standby count after release on a closed pool = %d, want 0", got)
+	}
+	if got := pool.LeaseCount(); got != 0 {
+		t.Errorf("lease count after release on a closed pool = %d, want 0", got)
+	}
+	if got := pool.OrphanPaths(); len(got) != 0 {
+		t.Errorf("orphan paths after release on a closed pool = %v, want none", got)
 	}
 	if got := mustGit(t, repo.git, repo.work, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
 		t.Errorf("git worktree list = %q, want only the main worktree", got)
@@ -580,6 +630,207 @@ func TestPoolReleaseKeepsFailedCleanupTracked(t *testing.T) {
 	}
 	if got := mustGit(t, repo.git, repo.work, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
 		t.Errorf("git worktree list = %q, want only the main worktree", got)
+	}
+}
+
+// TestPoolAcquireResumesExistingBranchWithoutReset pins that Acquire never
+// moves a branch that already carries commits: git's checkout -B and worktree
+// add -B would reset it to the base commit and drop them.
+func TestPoolAcquireResumesExistingBranchWithoutReset(t *testing.T) {
+	repo := newTestRepo(t)
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) { cfg.StandbySize = 1 })
+	ctx := context.Background()
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+
+	writeFile(t, filepath.Join(repo.work, "feature.txt"), "work in progress\n")
+	mustGit(t, repo.git, repo.work, "checkout", "-b", "feat/existing")
+	mustGit(t, repo.git, repo.work, "add", "--", "feature.txt")
+	mustGit(t, repo.git, repo.work, "commit", "-m", "feat: keep me")
+	tip := repo.head(t, repo.work)
+	mustGit(t, repo.git, repo.work, "checkout", "main")
+
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/existing"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if got := repo.head(t, lease.Path); got != tip {
+		t.Errorf("lease head = %s, want the existing branch tip %s", got, tip)
+	}
+	if !lease.Resumed {
+		t.Error("lease.Resumed = false, want true for an existing branch")
+	}
+	if lease.BaseCommit != tip {
+		t.Errorf("lease base commit = %s, want %s", lease.BaseCommit, tip)
+	}
+	if got := mustGit(t, repo.git, repo.work, "rev-parse", "refs/heads/feat/existing"); got != tip {
+		t.Errorf("branch tip = %s, want the existing commit %s", got, tip)
+	}
+	if _, err := os.Stat(filepath.Join(lease.Path, "feature.txt")); err != nil {
+		t.Errorf("committed file of the resumed branch is missing: %v", err)
+	}
+	if err := pool.Release(ctx, lease, ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if got := mustGit(t, repo.git, repo.work, "rev-parse", "refs/heads/feat/existing"); got != tip {
+		t.Errorf("branch tip after release = %s, want %s", got, tip)
+	}
+}
+
+// TestPoolReleasePreservesIgnoredFiles pins that a recycling release removes
+// untracked files but leaves files git ignores alone.
+func TestPoolReleasePreservesIgnoredFiles(t *testing.T) {
+	repo := newTestRepo(t)
+	writeFile(t, filepath.Join(repo.work, ".git", "info", "exclude"), "ignored.txt\n")
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) { cfg.StandbySize = 1 })
+	ctx := context.Background()
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/ignored"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	writeFile(t, filepath.Join(lease.Path, "ignored.txt"), "cache\n")
+	writeFile(t, filepath.Join(lease.Path, "scratch.txt"), "scratch\n")
+	if err := pool.Release(ctx, lease, ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lease.Path, "ignored.txt")); err != nil {
+		t.Errorf("ignored file was removed by Release: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lease.Path, "scratch.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("untracked file survived Release: %v", err)
+	}
+}
+
+// blockingGit blocks the git invocations selected by blockOn until release is
+// closed, so a test can watch what the pool does while a git call runs.
+type blockingGit struct {
+	base    GitRunner
+	blockOn func(args []string) bool
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// Run implements GitRunner.
+func (g *blockingGit) Run(ctx context.Context, dir string, args ...string) (GitResult, error) {
+	if g.blockOn(args) {
+		g.once.Do(func() { close(g.started) })
+		<-g.release
+	}
+	return g.base.Run(ctx, dir, args...)
+}
+
+// TestPoolReleaseDoesNotHoldLockDuringGit pins that a slow cleanup does not
+// serialize the whole pool: bookkeeping stays readable while Release runs git.
+func TestPoolReleaseDoesNotHoldLockDuringGit(t *testing.T) {
+	repo := newTestRepo(t)
+	blocker := &blockingGit{
+		base:    repo.git,
+		blockOn: func(args []string) bool { return len(args) > 0 && args[0] == "clean" },
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) {
+		cfg.StandbySize = 1
+		cfg.Git = blocker
+	})
+	ctx := context.Background()
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/locked"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- pool.Release(ctx, lease, ReleaseOptions{}) }()
+	select {
+	case <-blocker.started:
+	case <-time.After(15 * time.Second):
+		close(blocker.release)
+		t.Fatal("release never reached the git clean step")
+	}
+
+	observed := make(chan int, 1)
+	go func() { observed <- pool.StandbyCount() }()
+	select {
+	case <-observed:
+	case <-time.After(5 * time.Second):
+		close(blocker.release)
+		t.Fatal("pool bookkeeping blocked while a release was running git")
+	}
+
+	close(blocker.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("release: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("release did not finish after the git call was unblocked")
+	}
+	if got := pool.StandbyCount(); got != 1 {
+		t.Errorf("standby count = %d, want 1", got)
+	}
+}
+
+// TestPoolPruneKeepsSymlinkedOrphan pins that reclaimOrphans resolves the path
+// it is about to delete: a symlinked orphan entry that points outside the pool
+// directory is never removed wholesale.
+func TestPoolPruneKeepsSymlinkedOrphan(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) {
+		cfg.StandbySize = 2
+		cfg.Git = failingReset(repo.git)
+	})
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/orphan-link"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	orphanPath := lease.Path
+	if err := pool.Release(ctx, lease, ReleaseOptions{}); err == nil {
+		t.Fatal("release with a failing git reset = nil, want an error")
+	}
+	if got := pool.OrphanPaths(); len(got) != 1 || got[0] != orphanPath {
+		t.Fatalf("orphan paths = %v, want [%s]", got, orphanPath)
+	}
+
+	victimDir := t.TempDir()
+	victim := filepath.Join(victimDir, "victim.txt")
+	writeFile(t, victim, "keep me\n")
+	if err := os.RemoveAll(orphanPath); err != nil {
+		t.Fatalf("clear orphan directory: %v", err)
+	}
+	if err := os.Symlink(victimDir, orphanPath); err != nil {
+		t.Fatalf("plant orphan symlink: %v", err)
+	}
+
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("rewarm: %v", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("symlink target file was deleted: %v", err)
+	}
+	if got := pool.OrphanPaths(); len(got) != 1 || got[0] != orphanPath {
+		t.Errorf("orphan paths = %v, want the symlinked entry [%s] to stay tracked", got, orphanPath)
+	}
+	// Drop the planted symlink so the pool cleanup at the end of the test has
+	// no leftover it refuses to delete through a link.
+	if err := os.Remove(orphanPath); err != nil {
+		t.Fatalf("remove orphan symlink: %v", err)
+	}
+	entries, err := os.ReadDir(victimDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "victim.txt" {
+		t.Errorf("symlink target directory = %v, %v; want only victim.txt", entries, err)
 	}
 }
 

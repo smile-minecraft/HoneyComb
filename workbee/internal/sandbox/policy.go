@@ -33,6 +33,10 @@ var (
 	// platform whose sandbox cannot scope loopback sockets, unix sockets and
 	// PTYs to the policy's writable directories.
 	ErrLocalIPCUnsupported = errors.New("sandbox: local IPC access is supported only by the macOS seatbelt sandbox")
+	// ErrMemoryLimitUnsupported reports that Policy.MaxMemoryBytes cannot be
+	// enforced by the sandbox of the current platform, so the limit would be
+	// silently ignored instead of failing closed.
+	ErrMemoryLimitUnsupported = errors.New("sandbox: memory limit is not enforced by this platform's sandbox")
 )
 
 // Role selects the capability level of a sandboxed agent. A reviewer is always read-only.
@@ -69,6 +73,12 @@ type Policy struct {
 	// a workbee CLI flag or a trusted RunSpec, never by tool arguments or
 	// repository files. Linux and Windows reject it with
 	// ErrLocalIPCUnsupported.
+	//
+	// The seatbelt rules use the "localhost" host, which matches every address
+	// assigned to a local interface rather than only 127.0.0.1, so a listener
+	// bound to 0.0.0.0 stays reachable from any machine that can route to this
+	// host. LocalIPC is a development and test affordance, not a boundary that
+	// keeps services private, and must not be used for untrusted work.
 	LocalIPC bool
 }
 
@@ -93,6 +103,9 @@ func (p Policy) Validate() error {
 	}
 	if p.MaxMemoryBytes < 0 {
 		return fmt.Errorf("%w: max memory bytes must not be negative", ErrInvalidPolicy)
+	}
+	if err := validateMemoryLimit(runtime.GOOS, p.MaxMemoryBytes); err != nil {
+		return err
 	}
 	if p.DefaultTimeout < 0 {
 		return fmt.Errorf("%w: default timeout must not be negative", ErrInvalidPolicy)
@@ -126,6 +139,18 @@ func (p Policy) Validate() error {
 	}
 	if err := validateLocalIPC(runtime.GOOS, p.LocalIPC); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateMemoryLimit enforces the platform gate of Policy.MaxMemoryBytes.
+// The Linux sandbox helper lowers RLIMIT_AS and the Windows sandbox applies a
+// job object memory limit; macOS seatbelt has no memory limit primitive at all,
+// so a positive limit was silently ignored and the policy failed open. Reject
+// it there instead of running commands with no limit.
+func validateMemoryLimit(goos string, maxMemoryBytes int64) error {
+	if maxMemoryBytes > 0 && goos == "darwin" {
+		return fmt.Errorf("%w: platform %s cannot enforce MaxMemoryBytes", ErrMemoryLimitUnsupported, goos)
 	}
 	return nil
 }
@@ -198,6 +223,13 @@ func (p Policy) CheckPath(path string, write bool) (string, error) {
 
 // CheckCommand validates a command invocation against preset allowlists, dangerous
 // command rules, and read-only constraints.
+//
+// The preset allowlist constrains the outermost command only. It is not an OS
+// boundary: an allowlisted command such as "go test" or "cargo test" can start
+// compilers, test binaries and other children, and the sandbox profile allows
+// process-exec and mach-lookup for exactly that reason. The allowlist therefore
+// carries a deny list of its own (shells, command launchers, find -exec, go
+// -exec and -toolexec) rather than pretending those commands cannot run.
 func (p Policy) CheckCommand(args []string) error {
 	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
 		return fmt.Errorf("%w: empty command", ErrCommandNotAllowed)
@@ -587,11 +619,35 @@ func (p Policy) checkDangerous(program string, args []string) error {
 				}
 			}
 		}
+	case "go":
+		return checkGoDangerous(args)
 	case "format", "diskpart", "shutdown", "reboot", "halt", "poweroff", "mkfs":
 		return fmt.Errorf("%w: system command %q is not allowed", ErrDangerousCommand, program)
 	}
 	if strings.HasPrefix(program, "mkfs.") {
 		return fmt.Errorf("%w: system command %q is not allowed", ErrDangerousCommand, program)
+	}
+	return nil
+}
+
+// checkGoDangerous rejects the go flags that run an arbitrary program the
+// preset allowlist never approved. An allowlist entry such as "go test" covers
+// every argument after the matched tokens, so "go test -exec /bin/sh" would
+// otherwise escape the allowlist entirely: -exec and -toolexec both execute the
+// program they name instead of the go toolchain.
+func checkGoDangerous(args []string) error {
+	for _, arg := range args {
+		flag := arg
+		if !strings.HasPrefix(flag, "-") {
+			continue
+		}
+		if idx := strings.IndexByte(flag, '='); idx >= 0 {
+			flag = flag[:idx]
+		}
+		switch strings.TrimLeft(flag, "-") {
+		case "exec", "toolexec":
+			return fmt.Errorf("%w: go flag %q runs an arbitrary program", ErrDangerousCommand, arg)
+		}
 	}
 	return nil
 }

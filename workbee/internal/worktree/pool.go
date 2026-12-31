@@ -123,6 +123,10 @@ type Lease struct {
 	// Reused reports that a warm standby worktree was recycled instead of a new
 	// one being created.
 	Reused bool
+	// Resumed reports that the requested branch already existed at a different
+	// commit than the requested base, so it was checked out at its own tip
+	// instead of being reset. BaseCommit is that tip.
+	Resumed bool
 	// External reports that the lease wraps a caller-provided linked worktree
 	// that the pool does not own.
 	External bool
@@ -142,6 +146,9 @@ type AcquireRequest struct {
 // ReleaseOptions controls what happens to a released worktree.
 type ReleaseOptions struct {
 	// Keep leaves the worktree on disk untouched and only drops pool tracking.
+	// Use it when the worktree still holds work the caller has not committed:
+	// a recycling release detaches the worktree at the base commit, resets it
+	// and removes every file git does not track.
 	Keep bool
 }
 
@@ -152,11 +159,12 @@ type Pool struct {
 	git       GitRunner
 	commonDir string
 
-	mu      sync.Mutex
-	standby []string
-	leases  map[string]Lease
-	orphans []string
-	closed  bool
+	mu        sync.Mutex
+	standby   []string
+	leases    map[string]Lease
+	orphans   []string
+	releasing map[string]bool
+	closed    bool
 }
 
 // NewPool validates cfg and prepares a pool. No worktree is created until Warm
@@ -166,7 +174,12 @@ func NewPool(cfg PoolConfig) (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool := &Pool{cfg: normalized, git: normalized.Git, leases: map[string]Lease{}}
+	pool := &Pool{
+		cfg:       normalized,
+		git:       normalized.Git,
+		leases:    map[string]Lease{},
+		releasing: map[string]bool{},
+	}
 	commonDir, err := pool.resolveGitPath(context.Background(), normalized.RepoRoot, "--git-common-dir")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %s is not a git repository: %w", normalized.RepoRoot, err)
@@ -260,10 +273,48 @@ func (p *Pool) Acquire(ctx context.Context, req AcquireRequest) (*Lease, error) 
 	if p.cfg.reuseLinkedWorktree() && strings.TrimSpace(req.ExistingWorktree) != "" {
 		return p.acquireExternal(ctx, req.ExistingWorktree, branch, baseCommit)
 	}
-	if lease, ok := p.takeStandby(ctx, branch, baseCommit); ok {
+	start, resumed, err := p.branchStart(ctx, branch, baseCommit)
+	if err != nil {
+		return nil, err
+	}
+	if lease, ok := p.takeStandby(ctx, branch, start, resumed); ok {
 		return p.track(lease), nil
 	}
-	return p.createFresh(ctx, branch, baseCommit)
+	return p.createFresh(ctx, branch, start, resumed)
+}
+
+// branchStart decides which commit the lease checks out. git checkout -B and
+// git worktree add -B reset an existing branch to the commit they are given,
+// which silently drops every commit the branch already carried, so a branch
+// that already exists at a different commit is resumed at its own tip instead
+// of being moved back to the base.
+func (p *Pool) branchStart(ctx context.Context, branch, baseCommit string) (string, bool, error) {
+	tip, exists, err := p.localBranchTip(ctx, branch)
+	if err != nil {
+		return "", false, err
+	}
+	if !exists || tip == baseCommit {
+		return baseCommit, false, nil
+	}
+	return tip, true, nil
+}
+
+// localBranchTip reports the commit refs/heads/<branch> points at and whether
+// the branch exists at all.
+func (p *Pool) localBranchTip(ctx context.Context, branch string) (string, bool, error) {
+	res, err := p.git.Run(ctx, p.cfg.RepoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if err != nil {
+		var commandErr *GitCommandError
+		if errors.As(err, &commandErr) && commandErr.Result.ExitCode == 1 && strings.TrimSpace(res.Stdout) == "" {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("worktree: inspect branch %q: %w", branch, err)
+	}
+	tip := strings.TrimSpace(res.Stdout)
+	if tip == "" {
+		return "", false, nil
+	}
+	return tip, true, nil
 }
 
 // acquireExternal adopts a caller-provided linked worktree without touching it.
@@ -287,8 +338,8 @@ func (p *Pool) acquireExternal(ctx context.Context, raw, branch, baseCommit stri
 	}), nil
 }
 
-// takeStandby recycles a warm standby worktree onto branch.
-func (p *Pool) takeStandby(ctx context.Context, branch, baseCommit string) (Lease, bool) {
+// takeStandby recycles a warm standby worktree onto branch at baseCommit.
+func (p *Pool) takeStandby(ctx context.Context, branch, baseCommit string, resumed bool) (Lease, bool) {
 	for len(p.standby) > 0 {
 		path := p.standby[len(p.standby)-1]
 		p.standby = p.standby[:len(p.standby)-1]
@@ -304,13 +355,13 @@ func (p *Pool) takeStandby(ctx context.Context, branch, baseCommit string) (Leas
 			p.prune(ctx)
 			continue
 		}
-		return Lease{Path: path, Branch: branch, BaseCommit: baseCommit, Reused: true}, true
+		return Lease{Path: path, Branch: branch, BaseCommit: baseCommit, Reused: true, Resumed: resumed}, true
 	}
 	return Lease{}, false
 }
 
 // createFresh adds a brand new worktree when no standby worktree is available.
-func (p *Pool) createFresh(ctx context.Context, branch, baseCommit string) (*Lease, error) {
+func (p *Pool) createFresh(ctx context.Context, branch, baseCommit string, resumed bool) (*Lease, error) {
 	if err := os.MkdirAll(p.cfg.PoolDir, 0o750); err != nil {
 		return nil, fmt.Errorf("worktree: create pool dir: %w", err)
 	}
@@ -321,24 +372,34 @@ func (p *Pool) createFresh(ctx context.Context, branch, baseCommit string) (*Lea
 	if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "add", "-B", branch, path, baseCommit); err != nil {
 		return nil, fmt.Errorf("worktree: add worktree for %s: %w", branch, err)
 	}
-	return p.track(Lease{Path: path, Branch: branch, BaseCommit: baseCommit}), nil
+	return p.track(Lease{Path: path, Branch: branch, BaseCommit: baseCommit, Resumed: resumed}), nil
 }
 
 // Release returns a lease to the pool. External leases are only dropped from
 // pool bookkeeping: the pool never touches a caller-provided worktree. With
 // ReleaseOptions.Keep the worktree stays on disk as-is. Otherwise the worktree
 // is cleaned, reset to the base commit and returned to the standby set, or
-// removed when the standby set is already full. The lease stays tracked until
+// removed when the standby set is already full or the pool is already closed.
+// The lease stays tracked until
 // the worktree is cleaned, so a failure leaves the path on the orphan list
 // that prune and Close reclaim.
+//
+// The git work runs outside the pool mutex, so a slow disk cannot block
+// Acquire, Close or the other releases for as long as one cleanup takes.
 func (p *Pool) Release(ctx context.Context, lease *Lease, opts ReleaseOptions) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if lease == nil {
 		return errors.New("worktree: release requires a lease")
 	}
 	path := lease.Path
+
+	p.mu.Lock()
 	if _, tracked := p.leases[path]; !tracked {
+		p.mu.Unlock()
+		return nil
+	}
+	if p.releasing[path] {
+		// Another goroutine is already recycling this worktree.
+		p.mu.Unlock()
 		return nil
 	}
 	// The lease stays tracked until the worktree is back in the standby set
@@ -346,6 +407,7 @@ func (p *Pool) Release(ctx context.Context, lease *Lease, opts ReleaseOptions) e
 	// the worktree.
 	if lease.External || opts.Keep {
 		p.forgetLease(path)
+		p.mu.Unlock()
 		return nil
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -353,31 +415,63 @@ func (p *Pool) Release(ctx context.Context, lease *Lease, opts ReleaseOptions) e
 			p.forgetLease(path)
 			p.dropStandby(path)
 			p.prune(ctx)
+			p.mu.Unlock()
 			return nil
 		}
 		p.markOrphan(path)
+		p.mu.Unlock()
 		return fmt.Errorf("worktree: inspect %s: %w", path, err)
 	}
-	if err := p.cleanWorktree(ctx, path); err != nil {
+	p.releasing[path] = true
+	p.mu.Unlock()
+
+	cleanErr := p.cleanWorktree(ctx, path)
+
+	p.mu.Lock()
+	delete(p.releasing, path)
+	if cleanErr != nil {
 		p.markOrphan(path)
-		return err
+		p.mu.Unlock()
+		return cleanErr
 	}
 	p.forgetLease(path)
-	if len(p.standby) >= p.cfg.StandbySize {
-		if err := p.removeWorktree(ctx, path); err != nil {
+	// A closed pool has no standby set left to recycle into and no later Close
+	// or prune to reclaim a parked worktree, so the last lease holder deletes
+	// it instead of leaving it on disk forever.
+	if p.closed {
+		p.dropStandby(path)
+		p.mu.Unlock()
+		if err := p.deletePooledWorktree(ctx, path); err != nil {
+			p.mu.Lock()
 			p.markOrphan(path)
+			p.mu.Unlock()
 			return err
 		}
 		return nil
 	}
-	if !p.inStandby(path) {
+	overflow := len(p.standby) >= p.cfg.StandbySize
+	if !overflow && !p.inStandby(path) {
 		p.standby = append(p.standby, path)
+	}
+	p.mu.Unlock()
+
+	if !overflow {
+		return nil
+	}
+	if err := p.removeWorktree(ctx, path); err != nil {
+		p.mu.Lock()
+		p.markOrphan(path)
+		p.mu.Unlock()
+		return err
 	}
 	return nil
 }
 
 // cleanWorktree detaches path at the configured base commit and throws away
-// every local change so the worktree can be recycled.
+// every local change git tracks or sees as untracked, so the worktree can be
+// recycled. Ignored files stay: "git clean -fd" (no -x) keeps the dependency
+// and build caches the host or toolchain deliberately ignored instead of
+// deleting them behind the next lease's back.
 func (p *Pool) cleanWorktree(ctx context.Context, path string) error {
 	baseCommit, err := p.baseCommit(ctx, p.cfg.BaseRef)
 	if err != nil {
@@ -389,43 +483,70 @@ func (p *Pool) cleanWorktree(ctx context.Context, path string) error {
 	if _, err := p.git.Run(ctx, path, "reset", "--hard", baseCommit); err != nil {
 		return fmt.Errorf("worktree: reset %s: %w", path, err)
 	}
-	if _, err := p.git.Run(ctx, path, "clean", "-fdx"); err != nil {
+	if _, err := p.git.Run(ctx, path, "clean", "-fd"); err != nil {
 		return fmt.Errorf("worktree: clean %s: %w", path, err)
 	}
 	return nil
 }
 
-// Close removes every worktree the pool owns and releases its bookkeeping.
-// Caller-provided external worktrees are left untouched. Close is idempotent.
+// Close removes every idle worktree the pool owns and releases its
+// bookkeeping. Caller-provided external worktrees are left untouched. A
+// worktree that still carries an outstanding lease is left on disk: its holder
+// may still be running commands in it, so Close never removes a directory out
+// from under a lease. Worktrees Close could not remove stay on the orphan list
+// instead of disappearing from the bookkeeping. Close is idempotent.
 func (p *Pool) Close(ctx context.Context) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return nil
 	}
 	p.closed = true
-	owned := make([]string, 0, len(p.standby)+len(p.leases)+len(p.orphans))
+	owned := make([]string, 0, len(p.standby)+len(p.orphans))
 	owned = append(owned, p.standby...)
 	owned = append(owned, p.orphans...)
+	// Worktrees with an outstanding lease stay, and keep being tracked so the
+	// caller can still see them after Close.
+	leased := make([]string, 0, len(p.leases))
 	for path, lease := range p.leases {
 		if lease.External {
 			continue
 		}
-		owned = append(owned, path)
+		leased = append(leased, path)
 	}
+	p.mu.Unlock()
+
 	var firstErr error
+	kept := make([]string, 0)
 	for _, path := range owned {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("worktree: remove %s: %w", path, err)
+		if err := p.deletePooledWorktree(ctx, path); err != nil {
+			kept = append(kept, path)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	p.prune(ctx)
+	p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "prune")
+
+	p.mu.Lock()
 	p.standby = nil
-	p.leases = map[string]Lease{}
-	p.orphans = nil
+	p.orphans = kept
+	if len(leased) == 0 {
+		p.leases = map[string]Lease{}
+		p.mu.Unlock()
+		return firstErr
+	}
+	remaining := make(map[string]Lease, len(leased))
+	for _, path := range leased {
+		if lease, ok := p.leases[path]; ok {
+			remaining[path] = lease
+		}
+	}
+	p.leases = remaining
+	p.mu.Unlock()
 	return firstErr
 }
 
@@ -436,11 +557,14 @@ func (p *Pool) track(lease Lease) *Lease {
 	return &out
 }
 
-// removeWorktree deletes a pooled worktree and forgets it.
+// removeWorktree deletes a pooled worktree and forgets it. It takes the pool
+// mutex itself, so callers must not hold it: the git call runs unlocked.
 func (p *Pool) removeWorktree(ctx context.Context, path string) error {
 	if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path); err != nil {
 		return fmt.Errorf("worktree: remove %s: %w", path, err)
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.dropStandby(path)
 	p.prune(ctx)
 	return nil
@@ -616,21 +740,39 @@ func (p *Pool) reclaimOrphans(ctx context.Context) {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path); err != nil {
-			// git refuses worktrees it no longer tracks, and the directory is a
-			// pool-owned leftover by then, so delete it directly when it lives
-			// below the pool directory.
-			if !p.insidePoolDir(path) || os.RemoveAll(path) != nil {
-				kept = append(kept, path)
-			}
+		if err := p.deletePooledWorktree(ctx, path); err != nil {
+			kept = append(kept, path)
 		}
 	}
 	p.orphans = kept
 }
 
-// insidePoolDir reports whether path sits below the pool directory.
+// deletePooledWorktree removes one worktree path the pool owns. git refuses
+// paths it no longer tracks as worktrees, so a leftover whose resolved location
+// is still below the pool directory is deleted directly; anything else is left
+// alone and reported.
+func (p *Pool) deletePooledWorktree(ctx context.Context, path string) error {
+	_, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path)
+	if err == nil {
+		return nil
+	}
+	if p.insidePoolDir(path) && os.RemoveAll(path) == nil {
+		return nil
+	}
+	return fmt.Errorf("worktree: remove %s: %w", path, err)
+}
+
+// insidePoolDir reports whether path really sits below the pool directory. Both
+// sides are resolved first: a symlink that replaced a pool entry must never make
+// an arbitrary directory look like a pool-owned leftover that os.RemoveAll may
+// delete.
 func (p *Pool) insidePoolDir(path string) bool {
-	rel, err := filepath.Rel(p.cfg.PoolDir, path)
+	poolDir := canonicalPath(p.cfg.PoolDir)
+	resolved := canonicalPath(path)
+	if poolDir == "" || resolved == "" {
+		return false
+	}
+	rel, err := filepath.Rel(poolDir, resolved)
 	if err != nil {
 		return false
 	}
