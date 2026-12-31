@@ -124,8 +124,8 @@ func ensureLegacyBackup(path string, data []byte) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("sessionstore: write legacy backup %s: %w", backup, err)
 	}
-	if err := os.Rename(tmp, backup); err != nil {
-		_ = os.Remove(tmp)
+	if err := replaceFile(tmp, backup); err != nil {
+		_ = removeFile(tmp)
 		return fmt.Errorf("sessionstore: keep legacy backup %s: %w", backup, err)
 	}
 	return nil
@@ -134,7 +134,7 @@ func ensureLegacyBackup(path string, data []byte) error {
 // retireLegacyFile removes the sessions.json that was imported, so a later run
 // reads the store instead of the file it replaced.
 func retireLegacyFile(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sessionstore: retire legacy sessions %s: %w", path, err)
 	}
 	return nil

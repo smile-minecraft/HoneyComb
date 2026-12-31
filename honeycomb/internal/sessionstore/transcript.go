@@ -88,9 +88,11 @@ func (s *Store) AppendMessages(ctx context.Context, sessionID string, messages .
 	}
 
 	path := s.transcriptPath(sessionID)
+	s.fileMu.Lock()
 	s.mu.Lock()
 	if s.closed.Load() {
 		s.mu.Unlock()
+		s.fileMu.Unlock()
 		return ErrClosed
 	}
 	appendErr := appendTranscript(path, lines)
@@ -99,6 +101,7 @@ func (s *Store) AppendMessages(ctx context.Context, sessionID string, messages .
 		s.armFlushLocked()
 	}
 	s.mu.Unlock()
+	s.fileMu.Unlock()
 	if appendErr != nil {
 		return appendErr
 	}
@@ -123,9 +126,11 @@ func (s *Store) ReplaceMessages(ctx context.Context, sessionID string, messages 
 	}
 
 	path := s.transcriptPath(sessionID)
+	s.fileMu.Lock()
 	s.mu.Lock()
 	if s.closed.Load() {
 		s.mu.Unlock()
+		s.fileMu.Unlock()
 		return ErrClosed
 	}
 	replaceErr := replaceTranscript(path, lines)
@@ -134,6 +139,7 @@ func (s *Store) ReplaceMessages(ctx context.Context, sessionID string, messages 
 		s.armFlushLocked()
 	}
 	s.mu.Unlock()
+	s.fileMu.Unlock()
 	if replaceErr != nil {
 		return replaceErr
 	}
@@ -267,7 +273,9 @@ func encodeTranscriptLines(sessionID string, messages []client.SessionMessage) (
 // readTranscript reads the complete lines of one transcript.
 func (s *Store) readTranscript(sessionID string) ([]client.SessionMessage, error) {
 	path := s.transcriptPath(sessionID)
+	s.fileMu.RLock()
 	messages, _, err := readTranscriptFile(path)
+	s.fileMu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
@@ -345,8 +353,8 @@ func replaceTranscript(path string, lines []byte) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("sessionstore: write transcript %s: %w", path, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := replaceFile(tmp, path); err != nil {
+		_ = removeFile(tmp)
 		return fmt.Errorf("sessionstore: replace transcript %s: %w", path, err)
 	}
 	return nil
@@ -519,6 +527,11 @@ func (s *Store) flush(paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
+	// The sync opens each file, so it holds the file lock while it reads: a
+	// rename or a remove of the same transcript waits for it to let go instead
+	// of failing on Windows with a sharing violation.
+	s.fileMu.RLock()
+	defer s.fileMu.RUnlock()
 	var firstErr error
 	for _, path := range paths {
 		file, err := os.OpenFile(path, os.O_WRONLY, 0o600)

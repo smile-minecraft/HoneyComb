@@ -517,6 +517,77 @@ func TestConcurrentAppendsKeepEveryLineWhole(t *testing.T) {
 	}
 }
 
+// TestConcurrentReadsRewritesAndDeletesDoNotCollide interleaves the operations
+// a daemon runs on a busy data directory: a reader listing a transcript while
+// another goroutine rewrites it and a third deletes another one. On Windows an
+// open handle blocks a rename or a remove, so a missing lock shows up here as a
+// sharing violation.
+func TestConcurrentReadsRewritesAndDeletesDoNotCollide(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t)
+	if err := store.Save(ctx, 3, testRecord("session-1"), testRecord("session-2")); err != nil {
+		t.Fatalf("Save(): %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	report := func(err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	}
+	for reader := 0; reader < 4; reader++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				if _, err := store.Messages(ctx, "session-1"); err != nil {
+					report(fmt.Errorf("Messages(session-1): %w", err))
+					return
+				}
+				if _, err := store.Messages(ctx, "session-2"); err != nil {
+					report(fmt.Errorf("Messages(session-2): %w", err))
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			messages := []client.SessionMessage{
+				testMessage("session-1", fmt.Sprintf("msg-%d-a", i), "first"),
+				testMessage("session-1", fmt.Sprintf("msg-%d-b", i), "second"),
+			}
+			if err := store.ReplaceMessages(ctx, "session-1", messages); err != nil {
+				report(fmt.Errorf("ReplaceMessages(): %w", err))
+				return
+			}
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			if err := store.AppendMessages(ctx, "session-2", testMessage("session-2", fmt.Sprintf("msg-%d", i), "message")); err != nil {
+				report(fmt.Errorf("AppendMessages(): %w", err))
+				return
+			}
+			if err := store.Delete(ctx, "session-2"); err != nil {
+				report(fmt.Errorf("Delete(): %w", err))
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestSearchFindsMessagesAndSessions(t *testing.T) {
 	ctx := context.Background()
 	store, _ := openTestStore(t)

@@ -118,6 +118,11 @@ type Store struct {
 	// appended to by a single writer at a time and two messages can never
 	// interleave on one line.
 	mu sync.Mutex
+	// fileMu guards the transcript files themselves. On Windows an open file
+	// cannot be replaced or removed, so a read or a sync has to finish before a
+	// rename or a remove touches the same transcript, and the writers queue
+	// behind both.
+	fileMu sync.RWMutex
 	// dirty holds the transcripts that were appended to and not synced yet.
 	dirty map[string]struct{}
 	// timer arms the batch flush of dirty.
@@ -319,10 +324,12 @@ func (s *Store) Delete(ctx context.Context, sessionID string) error {
 	}
 
 	path := s.transcriptPath(sessionID)
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
 	s.mu.Lock()
 	delete(s.dirty, path)
 	s.mu.Unlock()
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sessionstore: delete transcript of %q: %w", sessionID, err)
 	}
 	return nil
