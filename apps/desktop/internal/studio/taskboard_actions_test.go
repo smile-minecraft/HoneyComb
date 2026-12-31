@@ -45,12 +45,8 @@ func TestTaskBoardNewTaskAddsACardToTheDemoBoard(t *testing.T) {
 		t.Errorf("the New task form %+v leaves the stage canvas %+v", form, stageBox)
 	}
 
-	if err := tt.Focus("Task title"); err != nil {
-		t.Fatalf("Focus(Task title): %v", err)
-	}
 	tt.Type("Wire the new card")
-	tt.Frame()
-	click(t, tt, "Add task")
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 
 	if _, open := tt.Find("New task form"); open {

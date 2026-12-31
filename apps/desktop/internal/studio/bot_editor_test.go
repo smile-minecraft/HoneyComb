@@ -124,6 +124,9 @@ func TestBotEditorCreateAsksForANameThenCreatesTheBot(t *testing.T) {
 
 	typeInBotEditor(t, tt, "Bot name", "Keeper")
 	typeInBotEditor(t, tt, "Bot system prompt", "You watch the garden.")
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("Report changes.")
+	tt.Frame()
 	typeInBotEditor(t, tt, "Bot domain", "garden")
 	typeInBotEditor(t, tt, "Bot agent", "claude")
 	press(t, tt, botEditorSaveLabel)
@@ -133,7 +136,7 @@ func TestBotEditorCreateAsksForANameThenCreatesTheBot(t *testing.T) {
 	if create.Name != "Keeper" {
 		t.Fatalf("bot.create name = %q, want Keeper", create.Name)
 	}
-	if create.SystemPrompt != "You watch the garden." {
+	if create.SystemPrompt != "You watch the garden.\nReport changes." {
 		t.Fatalf("bot.create system prompt = %q, want the prompt the person typed", create.SystemPrompt)
 	}
 	if create.Domain != "garden" {
@@ -160,13 +163,32 @@ func TestBotEditorBindsTheAgentAndModelChoicesAndTheEnabledState(t *testing.T) {
 	model, tt, stub := botEditorWindow(t)
 	model.registry.agents.Set([]daemonlink.ACPAgent{
 		{ID: "claude", DisplayName: "Claude Code", Installed: true},
+		{ID: "amp", DisplayName: "Amp"},
 	})
-	model.registry.models.Set([]daemonlink.SubscriptionModel{
-		{ID: "sonnet", DisplayName: "Sonnet"},
-	})
+	model.setAccounts(daemonlink.AccountList{Agents: []daemonlink.AccountAgent{
+		{ID: "claude", DisplayName: "Claude Code", Accounts: []daemonlink.Account{{ID: "claude-work", Name: "Work"}}},
+		{ID: "amp", DisplayName: "Amp", Accounts: []daemonlink.Account{{ID: "amp-personal", Name: "Personal"}}},
+	}})
 	press(t, tt, botEditorAddLabel)
 	typeInBotEditor(t, tt, "Bot name", "Keeper")
 	press(t, tt, "Claude Code")
+	if agent, ok := tt.AccessNamed("Amp"); !ok || !agent.Disabled {
+		t.Fatalf("uninstalled agent must be disabled: %+v, found %v", agent, ok)
+	}
+	if tt.HasText("Personal") {
+		t.Fatal("account suggestions include a different agent")
+	}
+	press(t, tt, "Work")
+	model.registry.models.Set([]daemonlink.SubscriptionModel{
+		{ID: "sonnet", DisplayName: "Sonnet"},
+	})
+	tt.Frame()
+	fields, ok := tt.Find(botEditorFieldsLabel)
+	if !ok {
+		t.Fatal("Bot editor has no scrollable form")
+	}
+	tt.Scroll(fields.Center(), 0, 340)
+	tt.Frame()
 	press(t, tt, "Sonnet")
 	if got := model.botEditorState().agent.Peek(); got != "claude" {
 		t.Fatalf("the agent of the dialog = %q, want the one the choice bound", got)
@@ -181,6 +203,9 @@ func TestBotEditorBindsTheAgentAndModelChoicesAndTheEnabledState(t *testing.T) {
 	stub.sent(t, daemonlink.MethodBotCreate, &create)
 	if create.Agent != "claude" {
 		t.Fatalf("bot.create agent = %q, want claude", create.Agent)
+	}
+	if create.Account != "claude-work" {
+		t.Fatalf("bot.create account = %q, want the chosen account", create.Account)
 	}
 	if got := create.Options["model"]; got != "sonnet" {
 		t.Fatalf("bot.create model = %q, want sonnet", got)
