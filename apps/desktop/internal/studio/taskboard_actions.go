@@ -93,7 +93,7 @@ func (m *Model) taskComposerView() {
 		m.panelShadow(),
 	).Children(func() {
 		ui.TextInput(m.taskDraft).Placeholder(m.tDyn("Task title")).OnSubmit(m.createTask).
-			Label("Task title").Style(s.Grow(1), s.MinWidth(0))
+			Label("Task title").AutoFocus().Style(s.Grow(1), s.MinWidth(0))
 		m.textButtonDyn(m.tDyn("Add task"), never, m.createTask).Label("Add task")
 		m.textButtonDyn(m.tDyn("Cancel"), never, m.closeTaskComposer).Label("Cancel the new task")
 	})

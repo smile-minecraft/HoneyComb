@@ -260,6 +260,29 @@ func (m *Model) openBotEditorDialog(bot *daemonlink.NativeBot) {
 	}
 	form.open.Set(true)
 	m.bumpBotEditor()
+	m.loadBotEditorModels()
+}
+
+// loadBotEditorModels makes saved model choices available before Settings has
+// loaded the registry. A newer registry result takes precedence.
+func (m *Model) loadBotEditorModels() {
+	link := m.registryLink()
+	if link == nil || len(m.registry.models.Peek()) != 0 {
+		return
+	}
+	m.async(func() func() {
+		ctx, cancel := linkContext()
+		defer cancel()
+		models, err := link.SubscriptionsModels(ctx)
+		if err != nil || len(models) == 0 {
+			return nil
+		}
+		return func() {
+			if len(m.registry.models.Peek()) == 0 {
+				m.registry.models.Set(models)
+			}
+		}
+	})
 }
 
 // closeBotEditorDialog takes the dialog and any answer it was waiting for off
@@ -594,14 +617,18 @@ func (m *Model) botEditorDialogBody() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			m.botEditorField("Name", "Bot name", "Name", form.name)
 			m.botEditorField("Description", "Bot description", "One sentence about what the bot is for", form.description)
-			m.botEditorField("System prompt", "Bot system prompt", "System prompt", form.prompt)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(m.tDyn("System prompt")).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+				ui.TextArea(form.prompt).Lines(3, 6).Placeholder(m.tDyn("System prompt")).
+					Label("Bot system prompt").Style(s.Width(s.Fill), s.MinWidth(0))
+			})
 			m.botEditorField("Domain", "Bot domain", "Optional domain label", form.domain)
 			m.botEditorField("Agent", "Bot agent", "Agent id, for example opencode", form.agent)
-			m.botEditorAgentChoices(form)
+			ui.Dynamic(func() { m.botEditorAgentChoices(form) })
 			m.botEditorField("Account", "Agent account", "Default account", form.account)
-			m.botEditorAccountChoices(form)
+			ui.Dynamic(func() { m.botEditorAccountChoices(form) })
 			m.botEditorField("Model", "Bot model", "Model", form.model)
-			m.botEditorModelChoices(form)
+			ui.Dynamic(func() { m.botEditorModelChoices(form) })
 			ui.Checkbox(form.enabled, m.t("Enabled")).Label("Bot enabled")
 			if form.editing != "" {
 				ui.Text(func() string {
@@ -671,8 +698,9 @@ func (m *Model) botEditorField(label, name, placeholder string, value *ui.Signal
 
 // botEditorChoice is one option a field of the dialog can be bound to.
 type botEditorChoice struct {
-	Label string
-	Value string
+	Label    string
+	Value    string
+	Disabled bool
 }
 
 // botEditorChoices draws the options one field of the dialog offers, so the
@@ -684,7 +712,7 @@ func (m *Model) botEditorChoices(note string, value *ui.Signal[string], choices 
 	ui.Row().Label(note).Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		for _, choice := range choices {
 			picked := choice.Value
-			el := asButton(ui.Row()).Label(choice.Label).Style(
+			el := asButton(ui.Row()).Label(choice.Label).Disabled(choice.Disabled).Style(
 				s.Padding(3, 10), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer),
 				s.Background(func() s.Color {
@@ -702,7 +730,6 @@ func (m *Model) botEditorChoices(note string, value *ui.Signal[string], choices 
 				}),
 			).OnClick(func() {
 				value.Set(picked)
-				m.bumpBotEditor()
 			})
 			m.hoverFill(el, cornerPill)
 			el.Children(func() {
@@ -718,14 +745,14 @@ func (m *Model) botEditorChoices(note string, value *ui.Signal[string], choices 
 // botEditorAgentChoices offers the ACP agents of this computer, the installed
 // ones first, as the agent a bot can run with.
 func (m *Model) botEditorAgentChoices(form *botEditorForm) {
-	agents := m.registry.agents.Peek()
+	agents := m.registry.agents.Get()
 	choices := make([]botEditorChoice, 0, len(agents))
 	for _, installed := range []bool{true, false} {
 		for _, agent := range agents {
 			if agent.Installed != installed {
 				continue
 			}
-			choices = append(choices, botEditorChoice{Label: agent.Title(), Value: agent.ID})
+			choices = append(choices, botEditorChoice{Label: agent.Title(), Value: agent.ID, Disabled: !agent.Installed})
 		}
 	}
 	m.botEditorChoices(botEditorAgentChoicesNote, form.agent, choices)
@@ -734,7 +761,8 @@ func (m *Model) botEditorAgentChoices(form *botEditorForm) {
 // botEditorAccountChoices offers the accounts added for the agent the dialog is
 // bound to, so a bot runs under the sign-in the person meant.
 func (m *Model) botEditorAccountChoices(form *botEditorForm) {
-	agent := strings.TrimSpace(form.agent.Peek())
+	m.rev.Get() // Account snapshots update with the shell revision.
+	agent := strings.TrimSpace(form.agent.Get())
 	choices := []botEditorChoice{{Label: botEditorDefaultChoice, Value: ""}}
 	for _, entry := range m.accounts.list.Agents {
 		if agent != "" && entry.ID != agent {
@@ -760,7 +788,7 @@ func (m *Model) botEditorAccountChoices(form *botEditorForm) {
 // botEditorModelChoices offers the models the registry reported, so one of them
 // is bound to the bot without typing its id.
 func (m *Model) botEditorModelChoices(form *botEditorForm) {
-	models := m.registry.models.Peek()
+	models := m.registry.models.Get()
 	choices := make([]botEditorChoice, 0, len(models)+1)
 	choices = append(choices, botEditorChoice{Label: botEditorDefaultChoice, Value: ""})
 	for _, model := range models {

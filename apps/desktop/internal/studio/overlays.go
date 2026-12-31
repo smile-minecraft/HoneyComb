@@ -73,7 +73,7 @@ func (m *Model) paletteView() {
 			m.shell.Palette().SetQuery(query)
 			m.refresh()
 		})
-		field := ui.Box().Style(s.Width(s.Fill), s.Padding(0, 12))
+		field := ui.Box().Style(s.Width(s.Fill), s.Padding(0, 12), s.NoShrink(true))
 		field.Children(func() {
 			in := ui.TextInput(m.paletteQuery).Placeholder(m.tDyn("Type a command, a session or a theme")).OnSubmit(m.acceptPalette)
 			in.Label("Command query").Style(s.MinHeight(36), s.Width(s.Fill), m.uiText(14))
@@ -99,18 +99,31 @@ func (m *Model) paletteView() {
 			}
 			return true
 		})
-		ui.ScrollView().Label("Command results").Style(s.Width(s.Fill), s.MaxHeight(380)).Children(func() {
+		// Unrelated shell refreshes must not undo a manual scroll.
+		var shownCommand, shownQuery string
+		shownCursor := -1
+		ui.ScrollView().Label("Command results").KeepScrollbars(true).
+			Style(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(380)).Children(func() {
 			ui.Dynamic(func() {
-				shell := m.read()
-				matches := shell.Palette().Matches()
-				cursor := shell.Palette().Cursor()
+				palette := m.read().Palette()
+				matches := palette.Matches()
+				cursor, query := palette.Cursor(), palette.Query()
 				spots := m.spotWidgetMatches(m.paletteQuery.Peek())
+				selected := ""
+				if cursor < len(matches) {
+					selected = matches[cursor].Command.ID
+				}
+				reveal := selected != shownCommand || cursor != shownCursor || query != shownQuery
+				shownCommand, shownCursor, shownQuery = selected, cursor, query
 				if len(matches) == 0 && len(spots) == 0 {
 					ui.Text(m.t("No matching commands")).Style(m.metaText(), s.Padding(12, 16), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				for i, match := range matches {
-					m.paletteRow(i, match.Command, i == cursor)
+					row := m.paletteRow(i, match.Command, i == cursor)
+					if i == cursor && reveal {
+						row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+					}
 				}
 				// The spot widgets the host serves are the palette's light
 				// parameter cards: a row opens the card over the stage.
@@ -119,7 +132,7 @@ func (m *Model) paletteView() {
 				}
 			})
 		})
-		ui.Row().Style(s.Padding(4, 16), s.Wrap(true), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Padding(4, 16), s.Wrap(true), s.Gap(12), s.NoShrink(true)).Children(func() {
 			for _, hint := range []string{"Up/Down to move", "Enter to run", "Esc to close"} {
 				ui.Text(m.tDyn(hint)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
@@ -128,7 +141,7 @@ func (m *Model) paletteView() {
 }
 
 // paletteRow draws one command row as a rounded Jelly pill row.
-func (m *Model) paletteRow(index int, command app.Command, active bool) {
+func (m *Model) paletteRow(index int, command app.Command, active bool) ui.Element {
 	row := asButton(ui.Row()).TabStop(false).KeepFocus().Label(command.Title).Style(
 		s.MinHeight(38), s.Align(s.Center), s.Margin(1, 10), s.Padding(4, 12), s.Gap(8), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
@@ -157,6 +170,7 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 			)
 		}
 	})
+	return row
 }
 
 // paletteTitlePrefixes are the English prefixes the command index puts in
