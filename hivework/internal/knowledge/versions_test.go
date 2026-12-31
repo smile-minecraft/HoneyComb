@@ -243,3 +243,45 @@ func TestSnapshotsSurviveSoftRetirement(t *testing.T) {
 		t.Fatalf("reverted events = %d, want 1", len(events))
 	}
 }
+
+// TestRevertRejectsEmptySnapshotWithoutWriting covers a version whose content
+// was left empty, the way an incomplete legacy import leaves it. Reverting to it
+// must fail before anything is written: a check after the commit would report
+// the failure while the entry already holds the empty content and the history
+// already carries the new version.
+func TestRevertRejectsEmptySnapshotWithoutWriting(t *testing.T) {
+	f := newFixture(t)
+	created := f.createEntry(t, f.projectEntry("kn-revert-empty", "First title"))
+	second := editEntry(t, f, created.KnowledgeID, "Second title", "second body", nil, "reviewer")
+
+	if _, err := f.store.DB().ExecContext(f.ctx,
+		`UPDATE knowledge_revisions SET title = '', description = '', body = '' WHERE entry_id = ? AND version = 1`,
+		created.ID); err != nil {
+		t.Fatalf("blank the v1 snapshot: %v", err)
+	}
+
+	_, err := f.svc.Revert(f.ctx, created.KnowledgeID, 1, "operator")
+	requireInvalidArgument(t, err, "Revert(empty snapshot)")
+
+	loaded, err := f.svc.Get(f.ctx, created.KnowledgeID)
+	if err != nil {
+		t.Fatalf("Get() after the rejected revert: %v", err)
+	}
+	if loaded.Title != "Second title" || loaded.Body != "second body" {
+		t.Fatalf("stored entry after the rejected revert = %+v, want the content untouched", loaded)
+	}
+	if loaded.CurrentVersion != second.CurrentVersion {
+		t.Fatalf("current version after the rejected revert = %d, want %d", loaded.CurrentVersion, second.CurrentVersion)
+	}
+
+	history, err := f.svc.History(f.ctx, created.KnowledgeID)
+	if err != nil {
+		t.Fatalf("History() after the rejected revert: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history length after the rejected revert = %d, want 2", len(history))
+	}
+	if reverted := f.events(t, EventKnowledgeReverted); len(reverted) != 0 {
+		t.Fatalf("reverted events after the rejected revert = %d, want 0", len(reverted))
+	}
+}

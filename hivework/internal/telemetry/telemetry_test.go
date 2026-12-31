@@ -556,3 +556,48 @@ func TestIngestTelemetryIsVisibleOnTheEventStream(t *testing.T) {
 		t.Fatal("timed out waiting for the ingest event")
 	}
 }
+
+// TestNullOptionalColumnsStayReadable covers a run row whose optional columns
+// are NULL, which is what the legacy importer writes when the source row left
+// them empty. Reading such a row must not fail: NULL means "not recorded".
+func TestNullOptionalColumnsStayReadable(t *testing.T) {
+	ingester, s := testIngester(t)
+	ctx := testContext(t)
+
+	if _, err := s.DB().ExecContext(ctx, `
+		INSERT INTO run_telemetry (run_id, session_id, project_id, role, started_at,
+			ended_at, duration_ms, ingested_at)
+		VALUES ('run-null', NULL, NULL, NULL, NULL, NULL, 0, '2026-05-06T07:08:09.123456Z')`); err != nil {
+		t.Fatalf("insert run with NULL columns: %v", err)
+	}
+
+	records, err := ingester.ListTelemetry(ctx, TelemetryFilter{RunID: "run-null"})
+	if err != nil {
+		t.Fatalf("ListTelemetry(): %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("ListTelemetry() returned %d records, want 1", len(records))
+	}
+	rec := records[0]
+	if rec.SessionID != "" || rec.ProjectID != "" || rec.Role != "" {
+		t.Fatalf("NULL text columns = (%q, %q, %q), want empty strings", rec.SessionID, rec.ProjectID, rec.Role)
+	}
+	if rec.EndedAt != nil {
+		t.Fatalf("endedAt = %v, want nil for a NULL column", *rec.EndedAt)
+	}
+	if !rec.StartedAt.IsZero() {
+		t.Fatalf("startedAt = %v, want the zero time for a NULL column", rec.StartedAt)
+	}
+	if rec.IngestedAt.IsZero() {
+		t.Fatal("ingestedAt is zero, want the stored timestamp")
+	}
+
+	// A row with NULL columns is still a row: ingesting the same run id updates
+	// it instead of failing on the read.
+	if _, err := ingester.IngestTelemetry(ctx, testTelemetry("run-null")); err != nil {
+		t.Fatalf("IngestTelemetry() over a NULL row: %v", err)
+	}
+	if got := scalarString(t, s, "SELECT session_id FROM run_telemetry WHERE run_id = ?", "run-null"); got != "session-alpha" {
+		t.Fatalf("session_id after ingest = %q, want session-alpha", got)
+	}
+}
