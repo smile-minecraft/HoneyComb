@@ -57,3 +57,36 @@ func TestCommandPaletteRevealsSelectedRowAt150Percent(t *testing.T) {
 		t.Fatal("clicking the last command did not accept it")
 	}
 }
+
+// TestCommandPaletteFitsAShortWindow proves the results of the palette stay
+// above its keyboard hints and the panel stays inside the window, so the last
+// row of the list is never half hidden behind the hint row.
+func TestCommandPaletteFitsAShortWindow(t *testing.T) {
+	model, tt := newTestWindow(t)
+	for _, size := range [][2]float32{{1280, 800}, {1100, 680}, {980, 560}, {900, 520}} {
+		tt.Resize(size[0], size[1])
+		tt.Frame()
+		tt.Key(ui.Cmd, ui.KeyK)
+		tt.Frame()
+		if !model.Shell().Palette().IsOpen() {
+			t.Fatalf("size %v: the palette did not open", size)
+		}
+		panel, ok := tt.Find("Command palette")
+		if !ok {
+			t.Fatalf("size %v: the palette panel is missing", size)
+		}
+		results, ok := tt.Find("Command results")
+		hints, found := tt.Find("Up/Down to move")
+		if !ok || !found {
+			t.Fatalf("size %v: the palette results or hints are missing", size)
+		}
+		if results.Y+results.H > hints.Y+0.5 {
+			t.Errorf("size %v: the results %+v run under the keyboard hints %+v", size, results, hints)
+		}
+		if panel.Y < 0 || panel.Y+panel.H > size[1]+0.5 {
+			t.Errorf("size %v: the palette panel %+v runs outside the window", size, panel)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+	}
+}

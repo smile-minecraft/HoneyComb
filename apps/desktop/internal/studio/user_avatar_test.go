@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
@@ -371,5 +372,58 @@ func TestUserAvatarRefusesAFileThatIsNotAPicture(t *testing.T) {
 	}
 	if _, ok := tt.Find("Message letter avatar"); !ok {
 		t.Error("the transcript must keep the default letter plate when no avatar was stored")
+	}
+}
+
+// TestUserAvatarRefusalReadsInTheActiveLanguage proves the reason a picture can
+// not be an avatar is said in the language the window runs in: the reason is
+// carried as a catalog key, so a zh-TW window never mixes an English reason
+// into a Chinese sentence.
+func TestUserAvatarRefusalReadsInTheActiveLanguage(t *testing.T) {
+	model, tt, configPath := userAvatarWindow(t)
+	tt.Frame()
+	appendUserMessage(t, model, tt, "first", "Hello there")
+
+	notes := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(notes, []byte("these are notes, not a picture"), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s): %v", notes, err)
+	}
+	model.pickImages = func() ([]string, error) { return []string{notes}, nil }
+	model.setLocale(i18n.LocaleZhTW)
+	model.openSettingsPage(settingsTabAppearance)
+	tt.Frame()
+	click(t, tt, i18n.T(i18n.LocaleZhTW, "Choose avatar"))
+	tt.Frame()
+
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.avatarNotice.Get() != "" },
+		"the settings page reports the picture it could not use")
+	if got, want := model.avatarNotice.Get(), i18n.T(i18n.LocaleZhTW, "only PNG, JPEG, GIF and WebP pictures can be an avatar"); got != want {
+		t.Fatalf("zh-TW avatar refusal = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), userAvatarFolder, userAvatarFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a file that is not a picture left an avatar behind: %v", err)
+	}
+	if !tt.HasText(i18n.T(i18n.LocaleZhTW, "only PNG, JPEG, GIF and WebP pictures can be an avatar")) {
+		t.Errorf("the settings page does not paint the zh-TW refusal (texts %q)", tt.Texts())
+	}
+	for _, key := range []string{
+		"the picture is empty",
+		"only PNG, JPEG, GIF and WebP pictures can be an avatar",
+		"the picture can not be read as an image",
+		"the picture can not be decoded",
+		"the picture is %dx%d pixels, and an avatar is cut from at most %d megapixels",
+		"%s can not be read",
+		"%s is a folder, not a picture",
+		"%s is %s, and a picture an avatar is cut from can be at most %s",
+		"%s is larger than %s, the most a picture an avatar is cut from can be",
+		"the avatar folder can not be created: %s",
+		"the avatar can not be written: %s",
+		"the avatar can not be replaced: %s",
+	} {
+		for _, locale := range []i18n.Locale{i18n.LocaleZhTW, i18n.LocaleZhCN, i18n.LocaleJA} {
+			if got := i18n.T(locale, key); got == key || strings.TrimSpace(got) == "" {
+				t.Errorf("T(%q, %q) = %q, want a translation of the avatar reason", locale, key, got)
+			}
+		}
 	}
 }

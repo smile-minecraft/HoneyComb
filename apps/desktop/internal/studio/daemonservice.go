@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -114,8 +116,16 @@ func (m *Model) AgentsWorking() int {
 	return working
 }
 
-// DataDir reports the honeycombd data directory the window knows.
-func (m *Model) DataDir() string { return m.daemon.DataDir }
+// DataDir reports the honeycombd data directory the window knows. A path the
+// command line handed over with a repeated separator is cleaned first, so the
+// window never shows a path the file system does not.
+func (m *Model) DataDir() string {
+	dir := strings.TrimSpace(m.daemon.DataDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
 
 // DaemonBinary reports the honeycombd executable the window found.
 func (m *Model) DaemonBinary() string { return m.daemon.Binary }

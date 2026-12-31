@@ -119,7 +119,7 @@ func (m *Model) wizardProjectStep() {
 		return
 	}
 	ui.Row().Children(func() {
-		m.primaryButton("Choose folder...", func() { m.act(func() error { m.addProject(); return nil }) }).Label("Choose a project folder")
+		m.primaryButton("Choose folder...", func() { m.act(func() error { m.addProject(); return nil }) }).Label(m.tDyn("Choose a project folder"))
 	})
 	projects := m.Snapshot().Projects
 	if len(projects) > 0 {
@@ -238,7 +238,7 @@ func (m *Model) emptyWorkspaceView() {
 		ui.Text(m.tDyn("Open a project")).Style(m.uiText(20, s.FontWeight(s.Bold)), s.Margin(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
 		ui.Text(m.tDyn("Choose the folder your agents should work in.")).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
 		ui.Row().Style(s.Margin(10, 0, 0, 0)).Children(func() {
-			m.primaryButton("Choose folder...", func() { m.act(func() error { m.addProject(); return nil }) }).Label("Choose a project folder")
+			m.primaryButton("Choose folder...", func() { m.act(func() error { m.addProject(); return nil }) }).Label(m.tDyn("Choose a project folder"))
 		})
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
 			m.metaText(), s.SingleLine(false), s.MaxWidth(420), s.Margin(8, 0, 0, 0), s.TextColor(m.tok("signalRed")))

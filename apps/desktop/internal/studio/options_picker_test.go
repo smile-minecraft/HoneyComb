@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 )
 
 // optionStub answers the methods a window asks about the options of an agent in
@@ -1323,5 +1325,54 @@ func TestCarefulModeOfTheAgentCanBePicked(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
 	if created := stub.createdSessions()[0]; created.Options["careful_mode"] != "on" {
 		t.Errorf("session = %+v, want it created in careful mode", created)
+	}
+}
+
+// TestComposerMenusReadInTheActiveLanguage proves the menus under the composer
+// are named in the language the window runs in, and that a zh-TW window does
+// not cut a menu name down to a letter to make room for the value beside it.
+func TestComposerMenusReadInTheActiveLanguage(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent(), offers: func(daemonlink.AgentOptionsParams) []daemonlink.AgentOption {
+		return []daemonlink.AgentOption{
+			{
+				ID: "model", Name: "Model", Category: daemonlink.AgentOptionModel, Current: "long",
+				Choices: []daemonlink.AgentOptionChoice{{Value: "long", Name: "Claude Sonnet 4.5 Extended Thinking Preview Build"}},
+			},
+			{
+				ID: "thought", Category: daemonlink.AgentOptionThoughtLevel, Current: "max",
+				Choices: []daemonlink.AgentOptionChoice{{Value: "max", Name: "Max"}},
+			},
+		}
+	}}
+	model, tt, _, _ := openOptionWindow(t, stub)
+	model.setLocale(i18n.LocaleZhTW)
+	tt.Resize(560, DefaultWindowHeight)
+	tt.Frame()
+
+	modelName := i18n.T(i18n.LocaleZhTW, "Model") + ": Claude Sonnet 4.5 Extended Thinking Preview Build"
+	levelName := i18n.T(i18n.LocaleZhTW, "Thought level") + ": Max"
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText(modelName) && tt.HasText(levelName) },
+		"the menus of the composer show their name in zh-TW")
+	if tt.HasText("Model: Claude Sonnet 4.5 Extended Thinking Preview Build") {
+		t.Errorf("the model menu is still named in English in a zh-TW window: %q", tt.Texts())
+	}
+
+	// The name of the menu is the part that says what the value belongs to, so
+	// it never shrinks away; the value beside it gives way instead.
+	for _, title := range []string{i18n.T(i18n.LocaleZhTW, "Model"), i18n.T(i18n.LocaleZhTW, "Thought level")} {
+		name, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("the menu is not named %q: %q", title, tt.Texts())
+		}
+		if name.W < 18 {
+			t.Errorf("the name %q is cut down to %v wide, want the whole name of the menu", title, name.W)
+		}
+	}
+	for _, key := range []string{"Thought level", "Careful mode"} {
+		for _, locale := range []i18n.Locale{i18n.LocaleZhTW, i18n.LocaleZhCN, i18n.LocaleJA} {
+			if got := i18n.T(locale, key); got == key || strings.TrimSpace(got) == "" {
+				t.Errorf("T(%q, %q) = %q, want a translation of the menu name", locale, key, got)
+			}
+		}
 	}
 }

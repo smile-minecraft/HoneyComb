@@ -276,9 +276,9 @@ func (m *Model) agentRow(agent daemonlink.ACPAgent, allowPrimary bool) {
 		case stage == agentNeedsConnector:
 			setUp := func() { m.installConnector(agent.ID) }
 			if allowPrimary && len(m.readyAgents()) == 0 {
-				m.primaryButton("Set up", setUp).Label("Set up " + name)
+				m.primaryButton("Set up", setUp).Label(func() string { return m.t("Set up") + " " + name })
 			} else {
-				m.textButtonDyn(m.tDyn("Set up"), never, setUp).Label("Set up " + name)
+				m.textButtonDyn(m.tDyn("Set up"), never, setUp).Label(func() string { return m.t("Set up") + " " + name })
 			}
 		case stage == agentNeedsModel:
 			m.textButtonDyn(m.tDyn("Choose a model"), never, func() { m.openSettingsPage(settingsTabModels) }).Label("Choose a model for " + name)
@@ -307,7 +307,10 @@ func (m *Model) agentStageText(agent daemonlink.ACPAgent, stage agentStage) stri
 		return m.t("Installed. HoneyComb needs a connector to talk to it, a download of a few hundred megabytes.")
 	default:
 		if installCommand(agent) == "" && agent.InstallHint != "" {
-			return m.tf("Not installed. %s", agent.InstallHint)
+			// A hint the catalog knows is read in the language in use, so an
+			// install sentence is never left in English; a command stays the
+			// command it is.
+			return m.tf("Not installed. %s", m.t(agent.InstallHint))
 		}
 		return m.t("Not installed")
 	}

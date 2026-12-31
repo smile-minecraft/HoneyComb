@@ -3,7 +3,6 @@ package studio
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -169,7 +168,7 @@ func (m *Model) registryLink() *daemonlink.Link {
 func (m *Model) registryAvailable() *daemonlink.Link {
 	link := m.registryLink()
 	if link == nil {
-		m.registry.notice.Set("Background service is not connected yet. Check Settings > General, then reload.")
+		m.registry.notice.Set(m.t("Background service is not connected yet. Check Settings > General, then reload."))
 		return nil
 	}
 	return link
@@ -186,7 +185,7 @@ func (m *Model) unsupportedError(err error) bool {
 		return false
 	}
 	m.registry.unsupported.Set(true)
-	m.registry.notice.Set(unsupportedNotice)
+	m.registry.notice.Set(m.t(unsupportedNotice))
 	return true
 }
 
@@ -233,7 +232,7 @@ func (m *Model) refreshRegistry() {
 		return
 	}
 	m.registry.unsupported.Set(false)
-	if m.registry.notice.Peek() == unsupportedNotice {
+	if m.registry.notice.Peek() == m.t(unsupportedNotice) {
 		m.registry.notice.Set("")
 	}
 	m.refreshIntegrations(link, ctx)
@@ -261,7 +260,7 @@ func (m *Model) importSubscription() {
 			}
 			return
 		}
-		m.registry.notice.Set(fmt.Sprintf("Imported %d subscription(s).", len(plans)))
+		m.registry.notice.Set(m.tf("Imported %d subscription(s).", len(plans)))
 		m.registry.document.Set("")
 		m.refreshRegistry()
 		m.discoverModels()
@@ -273,7 +272,7 @@ func (m *Model) importSubscription() {
 	}
 	token := strings.TrimSpace(m.registry.subToken.Peek())
 	if vendor.ID != "copilot" && token == "" {
-		m.registry.notice.Set("Enter the token for " + vendor.Title + " first.")
+		m.registry.notice.Set(m.tf("Enter the token for %s first.", vendor.Title))
 		return
 	}
 	protocol := vendor.WireProtocol
@@ -304,7 +303,7 @@ func (m *Model) importSubscription() {
 		return
 	}
 	m.registry.subToken.Set("")
-	m.registry.notice.Set("Saved the " + vendor.Title + " subscription. Discovering models.")
+	m.registry.notice.Set(m.tf("Saved the %s subscription. Discovering models.", vendor.Title))
 	m.refreshRegistry()
 	if id := saved.ID; id != "" {
 		m.discoverPlan(id)
@@ -332,13 +331,13 @@ func (m *Model) saveAPIKey() {
 	}
 	apiKey := strings.TrimSpace(m.registry.apiKey.Peek())
 	if vendor.ID != "custom" && apiKey == "" {
-		m.registry.notice.Set("Enter the API key for " + vendor.Title + " first.")
+		m.registry.notice.Set(m.tf("Enter the API key for %s first.", vendor.Title))
 		return
 	}
 	// A gateway such as Magpie and a custom endpoint have no default endpoint,
 	// so an empty base URL would store a plan no client could call.
 	if baseURL == "" {
-		m.registry.notice.Set("Enter the base URL for " + vendor.Title + " first.")
+		m.registry.notice.Set(m.tf("Enter the base URL for %s first.", vendor.Title))
 		return
 	}
 	plan := daemonlink.SubscriptionPlan{
@@ -359,7 +358,7 @@ func (m *Model) saveAPIKey() {
 		return
 	}
 	m.registry.apiKey.Set("")
-	m.registry.notice.Set("Saved the " + vendor.Title + " API key. Discovering models.")
+	m.registry.notice.Set(m.tf("Saved the %s API key. Discovering models.", vendor.Title))
 	m.refreshRegistry()
 	if id := saved.ID; id != "" {
 		m.discoverPlan(id)
@@ -398,7 +397,7 @@ func (m *Model) discoverModels() {
 	}
 	plans := m.registry.plans.Peek()
 	if len(plans) == 0 {
-		m.registry.notice.Set("Import a subscription before discovering its models.")
+		m.registry.notice.Set(m.t("Import a subscription before discovering its models."))
 		return
 	}
 	found := make([]daemonlink.SubscriptionModel, 0, len(plans))
@@ -414,11 +413,11 @@ func (m *Model) discoverModels() {
 		found = append(found, models...)
 	}
 	if len(found) == 0 {
-		m.registry.notice.Set("No plan returned a model. Check the endpoint and the API key.")
+		m.registry.notice.Set(m.t("No plan returned a model. Check the endpoint and the API key."))
 		return
 	}
 	m.registry.models.Set(found)
-	m.registry.notice.Set(fmt.Sprintf("Discovered %d model(s).", len(found)))
+	m.registry.notice.Set(m.tf("Discovered %d model(s).", len(found)))
 }
 
 // discoverPlan asks one plan which models it serves.
@@ -438,7 +437,7 @@ func (m *Model) discoverPlan(planID string) ([]daemonlink.SubscriptionModel, err
 	}
 	if len(models) > 0 {
 		m.registry.models.Set(models)
-		m.registry.notice.Set(fmt.Sprintf("%d model(s) available.", len(models)))
+		m.registry.notice.Set(m.tf("%d model(s) available.", len(models)))
 	}
 	return models, nil
 }
@@ -459,7 +458,7 @@ func (m *Model) selectWorkBeeModel(model string) {
 			return err
 		}
 		m.registry.workbee.Set(model)
-		m.registry.notice.Set("WorkBee now runs " + model + ".")
+		m.registry.notice.Set(m.tf("WorkBee now runs %s.", model))
 		return nil
 	})
 }
@@ -479,7 +478,7 @@ func (m *Model) deleteSubscription(id string) {
 			}
 			return err
 		}
-		m.registry.notice.Set("Removed the " + id + " subscription.")
+		m.registry.notice.Set(m.tf("Removed the %s subscription.", id))
 		m.refreshRegistry()
 		return nil
 	})
@@ -504,9 +503,9 @@ func (m *Model) searchAgents() {
 		}
 		m.registry.results.Set(results)
 		if len(results) == 0 {
-			m.registry.notice.Set("No agent matches that search.")
+			m.registry.notice.Set(m.t("No agent matches that search."))
 		} else {
-			m.registry.notice.Set(fmt.Sprintf("%d agent(s) found.", len(results)))
+			m.registry.notice.Set(m.tf("%d agent(s) found.", len(results)))
 		}
 		return nil
 	})
@@ -525,7 +524,7 @@ func (m *Model) registerCustomAgent() {
 	id := strings.TrimSpace(m.registry.customID.Peek())
 	command := strings.TrimSpace(m.registry.customCMD.Peek())
 	if id == "" || command == "" {
-		m.registry.notice.Set("A custom agent needs an identifier and a command.")
+		m.registry.notice.Set(m.t("A custom agent needs an identifier and a command."))
 		return
 	}
 	m.act(func() error {
@@ -545,7 +544,7 @@ func (m *Model) registerCustomAgent() {
 		m.registry.customID.Set("")
 		m.registry.customCMD.Set("")
 		m.registry.customArg.Set("")
-		m.registry.notice.Set("Registered the agent " + agent.Title() + ".")
+		m.registry.notice.Set(m.tf("Registered the agent %s.", agent.Title()))
 		m.refreshRegistry()
 		return nil
 	})
@@ -566,7 +565,7 @@ func (m *Model) removeCustomAgent(id string) {
 			}
 			return err
 		}
-		m.registry.notice.Set("Removed the agent " + id + ".")
+		m.registry.notice.Set(m.tf("Removed the agent %s.", id))
 		m.refreshRegistry()
 		return nil
 	})
