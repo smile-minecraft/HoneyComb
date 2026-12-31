@@ -151,6 +151,10 @@ expect_contains "scripts/verify.sh" 'for mod in hivework workbee honeycomb apps/
   "verify.sh isolation covers every module that depends on pkg/protocol"
 expect_contains "scripts/verify.sh" 'GOWORK=off CGO_ENABLED=0 go vet' \
   "verify.sh isolation also vets the standalone build"
+expect_contains "scripts/verify.sh" "-exec 'env -u GOWORK'" \
+  "verify.sh isolation lets the nested fixture builds of the test binaries resolve the sibling modules"
+expect_contains ".github/workflows/ci.yml" 'Verify all six modules build, vet and test with GOWORK=off' \
+  "the CI isolation step names every module it covers"
 expect_contains "docs/cli.md" 'honeycombd mcp-cap' \
   "docs/cli.md documents the honeycombd mcp-cap bridge"
 expect_contains "docs/cli.md" 'steer_task' \

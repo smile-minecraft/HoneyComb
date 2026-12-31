@@ -129,7 +129,7 @@ jobs:
           go-version-file: go.work
           cache: true
           cache-dependency-path: '**/go.sum'
-      - name: Verify hivework and workbee build and test with GOWORK=off
+      - name: Verify all six modules build, vet and test with GOWORK=off
         run: bash scripts/verify.sh isolation
 
   cross-build:

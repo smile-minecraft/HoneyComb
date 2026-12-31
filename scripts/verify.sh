@@ -104,7 +104,15 @@ run_isolation() {
       done
       GOWORK=off CGO_ENABLED=0 go build -modfile="$modfile" ./...
       GOWORK=off CGO_ENABLED=0 go vet -modfile="$modfile" ./...
-      GOWORK=off CGO_ENABLED=0 go test -modfile="$modfile" -timeout 30m ./...
+      # Several end-to-end tests build a fixture of their own (honeycombd, hc,
+      # workbee, the console size probe) with exec.Command("go", "build", ...).
+      # Those nested builds inherit GOWORK=off but never see the scratch
+      # modfile, because it only exists on this command line, so a sibling
+      # module would be resolved at a version the proxy cannot serve. -exec
+      # wraps the test binary alone: it drops GOWORK so the nested builds
+      # resolve the siblings through the repository's go.work, while the
+      # build, vet and test compile above stay fully isolated.
+      GOWORK=off CGO_ENABLED=0 go test -modfile="$modfile" -exec 'env -u GOWORK' -timeout 30m ./...
     )
   done
 
