@@ -460,6 +460,44 @@ func TestPoolCloseRemovesPooledWorktrees(t *testing.T) {
 	}
 }
 
+func TestPoolReleaseAfterCloseRemovesWorktree(t *testing.T) {
+	repo := newTestRepo(t)
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) { cfg.StandbySize = 2 })
+	ctx := context.Background()
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/release-after-close"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := pool.Close(ctx); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if !dirExists(lease.Path) {
+		t.Fatalf("leased worktree %s was removed by Close", lease.Path)
+	}
+
+	// Close freed the standby set, so the lease holder is the last owner and
+	// Release has to delete the worktree instead of parking it where nothing
+	// would reclaim it.
+	if err := pool.Release(ctx, lease, ReleaseOptions{}); err != nil {
+		t.Fatalf("release after close: %v", err)
+	}
+	if dirExists(lease.Path) {
+		t.Errorf("worktree %s survived Release on a closed pool", lease.Path)
+	}
+	if got := pool.StandbyCount(); got != 0 {
+		t.Errorf("standby count after release on a closed pool = %d, want 0", got)
+	}
+	if got := pool.LeaseCount(); got != 0 {
+		t.Errorf("lease count after release on a closed pool = %d, want 0", got)
+	}
+	if got := pool.OrphanPaths(); len(got) != 0 {
+		t.Errorf("orphan paths after release on a closed pool = %v, want none", got)
+	}
+	if got := mustGit(t, repo.git, repo.work, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
+		t.Errorf("git worktree list = %q, want only the main worktree", got)
+	}
+}
+
 func TestPoolConcurrentAcquireRelease(t *testing.T) {
 	repo := newTestRepo(t)
 	pool := newTestPool(t, repo, func(cfg *PoolConfig) { cfg.StandbySize = 2 })

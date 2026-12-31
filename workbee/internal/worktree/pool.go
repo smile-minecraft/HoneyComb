@@ -379,7 +379,8 @@ func (p *Pool) createFresh(ctx context.Context, branch, baseCommit string, resum
 // pool bookkeeping: the pool never touches a caller-provided worktree. With
 // ReleaseOptions.Keep the worktree stays on disk as-is. Otherwise the worktree
 // is cleaned, reset to the base commit and returned to the standby set, or
-// removed when the standby set is already full. The lease stays tracked until
+// removed when the standby set is already full or the pool is already closed.
+// The lease stays tracked until
 // the worktree is cleaned, so a failure leaves the path on the orphan list
 // that prune and Close reclaim.
 //
@@ -434,6 +435,20 @@ func (p *Pool) Release(ctx context.Context, lease *Lease, opts ReleaseOptions) e
 		return cleanErr
 	}
 	p.forgetLease(path)
+	// A closed pool has no standby set left to recycle into and no later Close
+	// or prune to reclaim a parked worktree, so the last lease holder deletes
+	// it instead of leaving it on disk forever.
+	if p.closed {
+		p.dropStandby(path)
+		p.mu.Unlock()
+		if err := p.deletePooledWorktree(ctx, path); err != nil {
+			p.mu.Lock()
+			p.markOrphan(path)
+			p.mu.Unlock()
+			return err
+		}
+		return nil
+	}
 	overflow := len(p.standby) >= p.cfg.StandbySize
 	if !overflow && !p.inStandby(path) {
 		p.standby = append(p.standby, path)

@@ -189,9 +189,20 @@ func TestBuildSeatbeltProfileReadScope(t *testing.T) {
 		t.Fatalf("worktree root is not the first readable subpath, want prefix %q:\n%s", want, profile)
 	}
 
+	// The root directory stays readable: dyld reads it while loading a process,
+	// and denying it aborts every sandboxed command with SIGABRT.
+	rootLiteral := "(literal \"/\")"
+	if !strings.Contains(readLine, rootLiteral) {
+		t.Fatalf("file-read* rule is missing the root directory literal %q in %q", rootLiteral, readLine)
+	}
+
 	// Every sensitive home path is denied, and the deny rules come after the
 	// read allows, because seatbelt applies the last matching rule.
 	lastAllow := strings.LastIndex(profile, readRule)
+	rootLiteralIndex := strings.Index(profile, rootLiteral)
+	if rootLiteralIndex < lastAllow {
+		t.Fatalf("root directory literal %q is outside the read allow rule:\n%s", rootLiteral, profile)
+	}
 	for _, rel := range seatbeltSensitiveHomePaths {
 		resolved, resolveErr := profilePath(filepath.Join(home, rel))
 		if resolveErr != nil {
@@ -204,6 +215,9 @@ func TestBuildSeatbeltProfileReadScope(t *testing.T) {
 		}
 		if index < lastAllow {
 			t.Fatalf("sensitive deny %q is overridden by a later read allow:\n%s", deny, profile)
+		}
+		if rootLiteralIndex > index {
+			t.Fatalf("root directory literal %q comes after sensitive deny %q:\n%s", rootLiteral, deny, profile)
 		}
 	}
 }

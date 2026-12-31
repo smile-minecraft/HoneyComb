@@ -59,10 +59,12 @@ func probeSeatbelt() error {
 // root, the spill directory, the toolchain cache leaves, the host system tool
 // directories and the host toolchain cache directories named by
 // seatbeltHomeReadPaths, while path metadata stays readable so tools can
-// resolve paths. The sensitive home paths named by seatbeltSensitiveHomePaths
-// (SSH, cloud and registry credentials, agent configuration and keychains) are
-// denied after those allows, so credentials stay unreadable even when the
-// worktree or a cache root covers them.
+// resolve paths. The root directory itself stays readable as a literal: dyld
+// reads it while it loads a process, and a denied root aborts every sandboxed
+// command with SIGABRT. The sensitive home paths named by
+// seatbeltSensitiveHomePaths (SSH, cloud and registry credentials, agent
+// configuration and keychains) are denied after those allows, so credentials
+// stay unreadable even when the worktree or a cache root covers them.
 //
 // Process execution and mach-lookup stay allowed on purpose: an allowlisted
 // build command must start compilers, test binaries and the XPC services dyld
@@ -166,6 +168,11 @@ func BuildSeatbeltProfile(p Policy) (string, error) {
 			profile.WriteString(literal)
 			profile.WriteString("\")")
 		}
+		// dyld reads the root directory itself while it loads a process, and a
+		// denied root makes every sandboxed command abort with SIGABRT. The root
+		// literal stays readable; contents below it are still limited to the
+		// subpaths above.
+		profile.WriteString(" (literal \"/\")")
 		profile.WriteString(")\n")
 	}
 	// Seatbelt is last-match-wins, so the sensitive home deny rules follow the
