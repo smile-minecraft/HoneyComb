@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -396,6 +397,39 @@ func TestPRTrainEnqueueAddsPullRequestsInOrder(t *testing.T) {
 	}
 	if enqueued[0].PullRequests[0].PullRequestNumber != 21 || enqueued[0].PullRequests[1].PullRequestNumber != 22 {
 		t.Errorf("enqueue request = %+v, want 21 before 22", enqueued[0].PullRequests)
+	}
+}
+
+// TestPRTrainEnqueueCarriesTheScopeItWasGiven pins that the paths a person says
+// the pull requests may touch reach the daemon: the train refuses a file outside
+// them before it merges anything, so a scope that stops at the command line
+// would let an unasked change land.
+func TestPRTrainEnqueueCarriesTheScopeItWasGiven(t *testing.T) {
+	address, state := startPRTrainGateway(t)
+
+	code, _, stderr := runPRTrainModule(t, address, "pr", "train", "enqueue", "31",
+		"--base-branch", "main",
+		"--scope-path", "honeycomb/**, pkg/client/**",
+		"--scope-path", "docs/merge-train.md")
+	if code != exitOK {
+		t.Fatalf("pr train enqueue with a scope = %d, want 0: %s", code, stderr)
+	}
+	enqueued := state.state().enqueued
+	if len(enqueued) != 1 || len(enqueued[0].PullRequests) != 1 {
+		t.Fatalf("the daemon saw %+v, want one enqueue of one pull request", enqueued)
+	}
+	want := []string{"honeycomb/**", "pkg/client/**", "docs/merge-train.md"}
+	if got := enqueued[0].PullRequests[0].ScopePaths; !slices.Equal(got, want) {
+		t.Errorf("scope of the enqueued pull request = %v, want %v", got, want)
+	}
+
+	// A call that names no scope leaves the scope of the pull request empty.
+	if code, _, stderr := runPRTrainModule(t, address, "pr", "train", "enqueue", "32", "--base-branch", "main"); code != exitOK {
+		t.Fatalf("pr train enqueue = %d, want 0: %s", code, stderr)
+	}
+	enqueued = state.state().enqueued
+	if len(enqueued) != 2 || len(enqueued[1].PullRequests[0].ScopePaths) != 0 {
+		t.Errorf("the second enqueue = %+v, want no scope named", enqueued)
 	}
 }
 

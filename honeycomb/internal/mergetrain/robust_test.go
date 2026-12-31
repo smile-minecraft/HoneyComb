@@ -497,6 +497,239 @@ func TestNextBatchIDIsUniqueEvenWithAFixedClock(t *testing.T) {
 	}
 }
 
+// slowMergeGit is a GitDriver whose merge takes longer than any budget a test
+// gives the train, and which stops as soon as the round gives up on it.
+type slowMergeGit struct {
+	*stubGit
+	delay time.Duration
+}
+
+func (g *slowMergeGit) MergeIntoWorktree(ctx context.Context, worktree string, rev string) (MergeResult, error) {
+	select {
+	case <-time.After(g.delay):
+	case <-ctx.Done():
+		return MergeResult{}, ctx.Err()
+	}
+	return g.stubGit.MergeIntoWorktree(ctx, worktree, rev)
+}
+
+// TestABaseThatMovedUnderABatchIsNoFaultOfItsMembers is the race a push has to
+// survive: the base branch moves while the batch is being integrated, so the
+// push would be refused by the remote. The round is dropped before it pushes and
+// no pull request of it is blamed: neither a verdict nor an attempt is spent on
+// a base that moved, and the next round integrates the same batch on the base
+// that is there now.
+func TestABaseThatMovedUnderABatchIsNoFaultOfItsMembers(t *testing.T) {
+	forge := &stubForge{
+		pr:            ForgePR{HeadSHA: stubSHA1, HeadRef: "refs/heads/pr-920", Branch: "pr-920", Mergeable: false, State: PRStateOpen},
+		checks:        greenStubChecks(),
+		filesByNumber: map[int][]string{920: {"files/a.txt"}, 921: {"files/b.txt"}},
+	}
+	git := &stubGit{
+		fetchRefSHA: stubSHA1,
+		mergeResult: MergeResult{Merged: true, Commit: stubSHA2},
+		// The base the round starts on, then the base that is there now.
+		fetchBaseAnswers: []string{stubSHA1, stubSHA3, stubSHA3},
+	}
+	train := newUnitTrain(t, forge, git, func(cfg *Config) { cfg.MaxAttempts = 2 })
+	for _, number := range []int{920, 921} {
+		if _, _, err := train.Enqueue(EnqueueRequest{Number: number, ExpectedHeadSHA: stubSHA1, ScopePaths: []string{"files/**"}}); err != nil {
+			t.Fatalf("Enqueue(#%d): %v", number, err)
+		}
+	}
+
+	report, err := train.StepOnce(context.Background())
+	if err != nil {
+		t.Fatalf("StepOnce: %v", err)
+	}
+	if len(git.pushed) != 0 {
+		t.Errorf("pushed %v, want no push on a base that moved", git.pushed)
+	}
+	if report.PushError != "" {
+		t.Errorf("report.PushError = %q, want the dropped round reported as a note", report.PushError)
+	}
+	if len(report.Merged) != 0 || len(report.Rejected) != 0 {
+		t.Errorf("report = %+v, want neither a landing nor a verdict on a base that moved", report)
+	}
+	status := train.Status()
+	if status.Counts.Queued != 2 {
+		t.Fatalf("counts = %+v, want both entries still queued", status.Counts)
+	}
+	for _, entry := range status.Queued {
+		if entry.Attempts != 0 {
+			t.Errorf("#%d attempts = %d, want none spent on a base that moved", entry.Number, entry.Attempts)
+		}
+		if entry.LastError != "" {
+			t.Errorf("#%d lastError = %q, want no failure recorded for a base that moved", entry.Number, entry.LastError)
+		}
+	}
+
+	// The next round integrates the same batch on the base that is there now.
+	report, err = train.StepOnce(context.Background())
+	if err != nil {
+		t.Fatalf("StepOnce: %v", err)
+	}
+	if len(report.Merged) != 2 {
+		t.Fatalf("report.Merged = %+v, want both entries landed on the base that is there now", report.Merged)
+	}
+	if len(git.pushed) != 1 {
+		t.Errorf("pushed %v, want one push", git.pushed)
+	}
+}
+
+// TestAPushRefusedByAMovedBaseSpendsNoAttempt covers the narrower window: the
+// base was still the tip when the round checked it, and moved exactly while the
+// push ran. The push is refused, and the pull requests of it keep their place
+// and their attempts, because the refusal was no fault of theirs.
+func TestAPushRefusedByAMovedBaseSpendsNoAttempt(t *testing.T) {
+	forge := &stubForge{
+		pr:            ForgePR{HeadSHA: stubSHA1, HeadRef: "refs/heads/pr-922", Branch: "pr-922", Mergeable: false, State: PRStateOpen},
+		checks:        greenStubChecks(),
+		filesByNumber: map[int][]string{922: {"files/a.txt"}},
+	}
+	git := &stubGit{
+		fetchRefSHA: stubSHA1,
+		mergeResult: MergeResult{Merged: true, Commit: stubSHA2},
+		pushErr:     errors.New("! [rejected] HEAD -> main (fetch first)"),
+		// The base the round starts on, the base it checks before pushing, and
+		// the base that is there once the push was refused.
+		fetchBaseAnswers: []string{stubSHA1, stubSHA1, stubSHA3},
+	}
+	train := newUnitTrain(t, forge, git, func(cfg *Config) { cfg.MaxAttempts = 1 })
+	for _, number := range []int{922} {
+		if _, _, err := train.Enqueue(EnqueueRequest{Number: number, ExpectedHeadSHA: stubSHA1, ScopePaths: []string{"files/**"}}); err != nil {
+			t.Fatalf("Enqueue(#%d): %v", number, err)
+		}
+	}
+
+	report, err := train.StepOnce(context.Background())
+	if err != nil {
+		t.Fatalf("StepOnce: %v", err)
+	}
+	if report.PushError == "" {
+		t.Error("report.PushError is empty, want the refusal of the push reported")
+	}
+	if len(report.Rejected) != 0 {
+		t.Fatalf("report.Rejected = %+v, want no verdict for a push a moved base refused", report.Rejected)
+	}
+	status := train.Status()
+	if status.Counts.Queued != 1 {
+		t.Fatalf("counts = %+v, want the entry still queued", status.Counts)
+	}
+	if entry := status.Queued[0]; entry.Attempts != 0 {
+		t.Errorf("attempts = %d, want none spent on a push a moved base refused", entry.Attempts)
+	}
+}
+
+// TestAPushThatFailsOnAStillBaseSpendsAnAttempt is the other half of the pair: a
+// push the remote refuses while the base stands still is a real failure, so it
+// is recorded on the entries and a head the remote keeps refusing eventually
+// leaves the queue instead of spinning there forever.
+func TestAPushThatFailsOnAStillBaseSpendsAnAttempt(t *testing.T) {
+	forge := &stubForge{
+		pr:            ForgePR{HeadSHA: stubSHA1, HeadRef: "refs/heads/pr-923", Branch: "pr-923", Mergeable: false, State: PRStateOpen},
+		checks:        greenStubChecks(),
+		filesByNumber: map[int][]string{923: {"files/a.txt"}},
+	}
+	git := &stubGit{
+		fetchRefSHA:      stubSHA1,
+		mergeResult:      MergeResult{Merged: true, Commit: stubSHA2},
+		pushErr:          errors.New("remote: permission to write denied"),
+		fetchBaseAnswers: []string{stubSHA1},
+	}
+	train := newUnitTrain(t, forge, git, func(cfg *Config) { cfg.MaxAttempts = 1 })
+	if _, _, err := train.Enqueue(EnqueueRequest{Number: 923, ExpectedHeadSHA: stubSHA1, ScopePaths: []string{"files/**"}}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	report, err := train.StepOnce(context.Background())
+	if err != nil {
+		t.Fatalf("StepOnce: %v", err)
+	}
+	if report.PushError == "" {
+		t.Error("report.PushError is empty, want the refusal of the push reported")
+	}
+	if len(report.Rejected) != 1 || report.Rejected[0].Number != 923 {
+		t.Fatalf("report.Rejected = %+v, want #923 out of the queue after its one attempt", report.Rejected)
+	}
+	if report.Rejected[0].Detail == "" {
+		t.Error("detail is empty, want the refusal that used up the attempt")
+	}
+}
+
+// TestAMergeThatOutrunsTheRebaseBudgetKeepsItsPlace pins the budget of one
+// rebase: a merge that takes longer than the timeout the policy sets is given
+// up, the round is not pushed, and the entry keeps its place instead of being
+// evicted, because a slow machine is no fault of the pull request.
+func TestAMergeThatOutrunsTheRebaseBudgetKeepsItsPlace(t *testing.T) {
+	forge := &stubForge{
+		pr:     ForgePR{HeadSHA: stubSHA1, HeadRef: "refs/heads/pr-924", Branch: "pr-924", Mergeable: false, State: PRStateOpen},
+		checks: greenStubChecks(),
+		files:  []string{"files/a.txt"},
+	}
+	git := &slowMergeGit{
+		stubGit: &stubGit{fetchRefSHA: stubSHA1, mergeResult: MergeResult{Merged: true, Commit: stubSHA2}},
+		delay:   10 * time.Second,
+	}
+	train := newUnitTrain(t, forge, git, func(cfg *Config) { cfg.RebaseTimeout = 40 * time.Millisecond })
+	if _, _, err := train.Enqueue(EnqueueRequest{Number: 924, ExpectedHeadSHA: stubSHA1, ScopePaths: []string{"files/**"}}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	begun := time.Now()
+	report, err := train.StepOnce(context.Background())
+	if err != nil {
+		t.Fatalf("StepOnce: %v", err)
+	}
+	if took := time.Since(begun); took > 2*time.Second {
+		t.Errorf("the round took %v, want the merge given up at the rebase budget", took)
+	}
+	if len(report.Merged) != 0 || len(git.pushed) != 0 {
+		t.Errorf("report = %+v, pushed %v; want nothing landed and no push", report, git.pushed)
+	}
+	status := train.Status()
+	if status.Counts.Queued != 1 {
+		t.Fatalf("counts = %+v, want the entry still queued after a rebase that ran out of time", status.Counts)
+	}
+	entry := status.Queued[0]
+	if !strings.Contains(entry.LastError, "rebase") || !strings.Contains(entry.LastError, "40ms") {
+		t.Errorf("lastError = %q, want it to name the rebase and its budget", entry.LastError)
+	}
+}
+
+// TestACancelKeepsTheReasonItWasGiven pins what a caller's reason is for: it is
+// what the other people see when they ask why a pull request left the train.
+func TestACancelKeepsTheReasonItWasGiven(t *testing.T) {
+	train := newUnitTrain(t, &stubForge{}, &stubGit{}, nil)
+	if _, _, err := train.Enqueue(EnqueueRequest{Number: 925, ExpectedHeadSHA: stubSHA1}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if _, _, err := train.Enqueue(EnqueueRequest{Number: 926, ExpectedHeadSHA: stubSHA1}); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	cancelled, ok, err := train.CancelWithReason(925, "  the branch is being rewritten  ")
+	if err != nil || !ok {
+		t.Fatalf("CancelWithReason = %v, %v; want the entry cancelled", ok, err)
+	}
+	if cancelled.Detail != "the branch is being rewritten" {
+		t.Errorf("detail = %q, want the reason the caller gave", cancelled.Detail)
+	}
+	status := train.Status()
+	if len(status.Cancelled) != 1 || status.Cancelled[0].Detail != "the branch is being rewritten" {
+		t.Errorf("cancelled = %+v, want the reason kept for the status", status.Cancelled)
+	}
+
+	// A cancel without a reason keeps the wording the train gives itself.
+	entry := status.Queued[0]
+	byID, ok, err := train.CancelEntryWithReason(entry.EntryID, "")
+	if err != nil || !ok {
+		t.Fatalf("CancelEntryWithReason = %v, %v; want the entry cancelled", ok, err)
+	}
+	if byID.Detail == "" {
+		t.Error("detail is empty, want the wording the train gives a cancel without a reason")
+	}
+}
+
 func TestCheckVerdictAggregatesRunsOfTheSameName(t *testing.T) {
 	cases := []struct {
 		name     string

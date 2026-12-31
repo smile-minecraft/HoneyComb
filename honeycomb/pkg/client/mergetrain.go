@@ -210,15 +210,30 @@ type PRTrainEnqueueItem struct {
 	Author string `json:"author,omitempty"`
 	// WorkID links the pull request to the work item it implements, when known.
 	WorkID string `json:"workId,omitempty"`
+	// ScopePaths are the paths of the repository the pull request may touch,
+	// relative to its root. A pull request that touches a file outside them is
+	// refused by the train before it is merged, so a caller that knows the scope
+	// names it here; leaving it empty declares no scope and accepts any file.
+	ScopePaths []string `json:"scopePaths,omitempty"`
 }
 
-// Normalize returns a copy of it with its identifiers trimmed.
+// Normalize returns a copy of it with its identifiers trimmed and its scope
+// paths cleaned.
 func (it PRTrainEnqueueItem) Normalize() PRTrainEnqueueItem {
 	it.HeadSHA = strings.TrimSpace(it.HeadSHA)
 	it.BranchName = strings.TrimSpace(it.BranchName)
 	it.Title = strings.TrimSpace(it.Title)
 	it.Author = strings.TrimSpace(it.Author)
 	it.WorkID = strings.TrimSpace(it.WorkID)
+	if len(it.ScopePaths) > 0 {
+		paths := make([]string, 0, len(it.ScopePaths))
+		for _, path := range it.ScopePaths {
+			if trimmed := strings.TrimSpace(path); trimmed != "" {
+				paths = append(paths, trimmed)
+			}
+		}
+		it.ScopePaths = paths
+	}
 	return it
 }
 
