@@ -41,8 +41,8 @@ func readFreeMemory(g *resourceGovernor, free, total uint64) {
 // read over the local socket, written, enforced by the pieces of this computer,
 // announced to a shell that listens, and in settings.json for the next boot.
 func TestResourceBudgetIsStoredAppliedAndAnnounced(t *testing.T) {
-	ctx := testContext(t)
 	d := budgetDaemon(t)
+	ctx := testContext(t)
 
 	// A data directory nobody has written a budget into applies the default one,
 	// and the answer names the bounds every field is held to.
@@ -168,8 +168,8 @@ func TestResourceBudgetSetRefusesABudgetOutOfBounds(t *testing.T) {
 // TestResourceBudgetSetStaysOnTheTrustedLocalSocket proves a paired device reads
 // the budget and what this computer holds, and may change neither.
 func TestResourceBudgetSetStaysOnTheTrustedLocalSocket(t *testing.T) {
-	ctx := testContext(t)
 	started := startTestDaemon(t, func(cfg *Config) { cfg.Address = "127.0.0.1:0" })
+	ctx := testContext(t)
 	address := started.daemon.Address()
 	if address == "" {
 		t.Fatal("Address() is empty, want the loopback listener")
@@ -268,8 +268,8 @@ func TestResourceStatusReportsWhatThisDaemonHolds(t *testing.T) {
 // result at the bound the budget names and writes the rest into the spill folder
 // inside the data directory of this boot.
 func TestGovernorKeepsTheBudgetOnTheSpillFolder(t *testing.T) {
-	ctx := testContext(t)
 	d := budgetDaemon(t)
+	ctx := testContext(t)
 
 	budget := protocol.DefaultResourceBudgetPolicy()
 	budget.MaxToolResultBytes = 1024
@@ -599,8 +599,8 @@ func TestGovernorHandsOutATieredIdleTimeout(t *testing.T) {
 // missing executable - and a budget that turns the embedded WorkBee off asks for
 // an executable again, as every boot did before.
 func TestGovernorRunsWorkBeeInsideThisProcessWithoutAnExecutable(t *testing.T) {
-	ctx := testContext(t)
 	d := budgetDaemon(t)
+	ctx := testContext(t)
 	// This machine has no WorkBee executable.
 	d.daemon.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 
@@ -698,8 +698,8 @@ func writeSharedToolCache(t *testing.T, root, key string, used time.Time) string
 // long, and keeps the one that is still in use: a daemon that ran for weeks must
 // not hold every toolchain it ever prepared.
 func TestGovernorGivesBackTheSharedToolCachesItNoLongerNeeds(t *testing.T) {
-	ctx := testContext(t)
 	d := budgetDaemon(t)
+	ctx := testContext(t)
 	governor := d.daemon.governor
 	root := governor.toolCacheDir()
 	now := governor.clock()
@@ -729,8 +729,8 @@ type budgetWriteParams struct {
 // version the daemon no longer holds is refused, and the change is repeated on
 // the budget that is stored now.
 func TestResourceBudgetWriteRefusesAStaleVersion(t *testing.T) {
-	ctx := testContext(t)
 	d := budgetDaemon(t)
+	ctx := testContext(t)
 
 	var read client.ResourceBudgetView
 	d.call(client.MethodResourceBudgetGet, map[string]any{}, &read)

@@ -839,7 +839,7 @@ func startCredentialDaemon(t *testing.T, dir string, opts *secretstore.Options) 
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(testContext(t)); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 		_ = daemon.Close(ctx)
 		cancel()

@@ -46,7 +46,7 @@ func newRemoteHarness(t *testing.T, dir string) *remoteHarness {
 		t.Fatalf("New() error = %v", err)
 	}
 	declareTestAgent(t, daemon)
-	if err := daemon.Start(testContext(t)); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	if address := daemon.Address(); address == "" {

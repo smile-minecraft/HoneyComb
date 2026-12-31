@@ -184,7 +184,6 @@ func TestDecisionRecorderReportsAGatewayEvent(t *testing.T) {
 // TestStartBotGatewayStopsWithTheDaemon proves a daemon built with an injected
 // gateway stops it on Close, so no adapter outlives the process.
 func TestStartBotGatewayStopsWithTheDaemon(t *testing.T) {
-	ctx := testContext(t)
 	adapter := &fakeAdapter{name: bot.AdapterDiscord, domains: []bot.Domain{bot.DomainWork}}
 	gateway, err := bot.NewGateway(bot.GatewayConfig{Adapters: []bot.BotAdapter{adapter}})
 	if err != nil {
@@ -198,13 +197,13 @@ func TestStartBotGatewayStopsWithTheDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if err := daemon.Start(ctx); err != nil {
+	if err := daemon.Start(startContext(t)); err != nil {
 		t.Fatalf("Start() error = %v", err)
 	}
 	if !adapter.started {
 		t.Fatal("Start() left the adapter stopped, want it started")
 	}
-	if err := daemon.Close(ctx); err != nil {
+	if err := daemon.Close(testContext(t)); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
 	if !adapter.stopped {
