@@ -42,7 +42,9 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		ProjectFilters:       projectFilters.Values(),
 	})
 	if err != nil {
-		return fail(stderr, "migrate: %v", err)
+		// The migrator already prefixes its own errors, so repeating the
+		// command name here would read "migrate: migrate: ...".
+		return fail(stderr, "%v", err)
 	}
 	if *asJSON {
 		if err := printJSON(stdout, report); err != nil {

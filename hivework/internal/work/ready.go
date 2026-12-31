@@ -50,9 +50,9 @@ type ReadyInput struct {
 
 // ReadyResult is the answer to a dispatch poll.
 type ReadyResult struct {
-	// Ready lists the candidates whose dependencies are all done, ordered by
-	// priority then age. Conflicting candidates are removed when
-	// ExcludeConflicting is set.
+	// Ready lists the claimable tasks whose dependencies are all done, ordered
+	// by priority then age. Plans are never listed, and conflicting candidates
+	// are removed when ExcludeConflicting is set.
 	Ready []Work `json:"ready"`
 	// Batch is the greedy, mutually disjoint selection that may run in
 	// parallel. It is empty unless DisjointBatch was requested.
@@ -74,9 +74,10 @@ type graphNode struct {
 	leaseExpiresAt *time.Time
 }
 
-// ReadyWork returns the open work items whose dependencies are all done,
-// optionally excluding candidates that would collide with in-progress work and
-// selecting a greedy batch whose scopes are pairwise disjoint.
+// ReadyWork returns the open tasks whose dependencies are all done, optionally
+// excluding candidates that would collide with in-progress work and selecting a
+// greedy batch whose scopes are pairwise disjoint. A plan groups tasks and is
+// never offered for claiming, so only kind=task items are candidates.
 //
 // When DisjointBatch is set, conflicting candidates are excluded as well: a
 // batch is a set of work items a dispatcher intends to run in parallel, so it
@@ -144,6 +145,10 @@ func (s *Service) ReadyWork(ctx context.Context, in ReadyInput) (ReadyResult, er
 	candidates := make([]Work, 0, len(works))
 	for _, work := range works {
 		if work.Status != StatusOpen {
+			continue
+		}
+		// A plan groups tasks; it is never handed to a worker.
+		if work.Kind == KindPlan {
 			continue
 		}
 		if !dependenciesSatisfied(work, nodes) {

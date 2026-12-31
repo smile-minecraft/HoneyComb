@@ -288,9 +288,12 @@ func TestSuggestedVerifyContractsIsASaveableDocument(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, ".hivework", "verify-contracts.json"), encoded, 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	loaded, err := loadVerifyContracts(worktree)
+	loaded, declared, err := loadVerifyContracts(worktree)
 	if err != nil {
 		t.Fatalf("loadVerifyContracts(%s) error = %v", encoded, err)
+	}
+	if !declared {
+		t.Error("declared = false, want true for a suggestion saved as the declaration")
 	}
 	if len(loaded) != len(document.Contracts) {
 		t.Fatalf("loaded contracts = %d, want %d", len(loaded), len(document.Contracts))
