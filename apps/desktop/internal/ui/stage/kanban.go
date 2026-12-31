@@ -1423,6 +1423,25 @@ func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
 	return commands
 }
 
+// CardAt returns the card whose visible rectangle holds p, and whether one
+// does. A host that floats something for the card the person pressed reads it
+// here instead of walking the columns itself.
+func (v *KanbanView) CardAt(p Point) (KanbanCard, bool) {
+	for _, col := range v.columns {
+		if col.Collapsed || !col.ViewportRect.Contains(p) {
+			continue
+		}
+		for _, card := range col.Cards {
+			visible, ok := intersectRect(card.Rect, col.ViewportRect)
+			if !ok || !visible.Contains(p) {
+				continue
+			}
+			return card, true
+		}
+	}
+	return KanbanCard{}, false
+}
+
 // OwnerAt uses the same footer geometry and clipping as the rendered card.
 func (v *KanbanView) OwnerAt(p Point) (protocol.WorkItem, bool) {
 	for _, col := range v.columns {

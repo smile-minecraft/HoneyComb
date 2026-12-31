@@ -432,3 +432,40 @@ func TestPreviewKindForRecognizesImages(t *testing.T) {
 		}
 	}
 }
+
+// TestScanLeavesOutTheGitPointerAndUnreadableNames proves a tree scan lists the
+// files of the project and nothing that is none of them: a worktree keeps the
+// pointer to its git directory in a file named .git, and a name a script wrote
+// with a control character in it is no reason for the whole tree to go missing.
+func TestScanLeavesOutTheGitPointerAndUnreadableNames(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"README.md":   "# Studio\n",
+		"src/main.go": "package main\n",
+		".git":        "gitdir: /tmp/gitdir\n",
+		"bad\x01.txt": "control character in the name\n",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree, err := Scan(context.Background(), root, ScanOptions{})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for _, entry := range tree.Entries {
+		if entry.Path == ".git" {
+			t.Errorf("the scan lists the git directory pointer as a file of the project: %q", tree.Entries)
+		}
+		if strings.ContainsRune(entry.Path, 0x01) {
+			t.Errorf("the scan lists a name no file tree can carry: %q", entry.Path)
+		}
+	}
+	if !slices.ContainsFunc(tree.Entries, func(e deck.FileEntry) bool { return e.Path == "README.md" }) {
+		t.Errorf("the scan dropped the files of the project with the one it cannot list: %q", tree.Entries)
+	}
+}

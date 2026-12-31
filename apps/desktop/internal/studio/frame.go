@@ -280,11 +280,21 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 			continue
 		}
 		caption := m.t("Blocked") + "  " + strconv.Itoa(column.Count)
+		filtered := onlyBlocked(board.StatusFilter())
 		el := asButton(ui.Row()).Label("Show blocked tasks").Tooltip(caption).Style(
 			s.MinHeight(28), s.Padding(4, 10), s.Gap(5), s.Align(s.Center), s.Radius(cornerPill), s.NoShrink(true),
 			s.Background(func() s.Color { return m.pal.Get().Danger.Alpha(.14) }), s.Cursor(s.CursorPointer),
 			jellyButtonMotion(),
 		).OnClick(func() {
+			// The press answers with a change the person can see whether or not
+			// the column is already in sight: the board narrows to the blocked
+			// tasks, and a second press gives the whole board back.
+			if filtered {
+				board.ClearStatusFilter()
+			} else {
+				board.ClearStatusFilter()
+				board.ToggleStatusFilter(protocol.WorkStatusBlocked)
+			}
 			if board.ColumnCollapsed(protocol.WorkStatusBlocked) {
 				board.ToggleColumn(protocol.WorkStatusBlocked)
 			}
@@ -303,6 +313,12 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 		})
 		return
 	}
+}
+
+// onlyBlocked reports whether a board filter leaves nothing but the blocked
+// tasks, which is the state the Show blocked tasks control toggles.
+func onlyBlocked(filter []protocol.WorkStatus) bool {
+	return len(filter) == 1 && filter[0] == protocol.WorkStatusBlocked
 }
 
 // stageTitle is the icon and the name of what the stage shows.
