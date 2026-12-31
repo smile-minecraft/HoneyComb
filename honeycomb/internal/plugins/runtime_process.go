@@ -446,7 +446,7 @@ func (p *processRuntime) startLocked(ctx context.Context) error {
 		p.mu.Unlock()
 		proc.stop(p.limits.RestartBackoff)
 		p.mu.Lock()
-		return fmt.Errorf("%w: %s handshake failed: %v", ErrRuntimeUnavailable, p.pluginID, err)
+		return fmt.Errorf("%w: %s handshake failed: %w", ErrRuntimeUnavailable, p.pluginID, err)
 	}
 	if p.closed || p.proc != proc {
 		p.mu.Unlock()
