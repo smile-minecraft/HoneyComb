@@ -11,10 +11,11 @@
 # Release tagging policy:
 #   - Root monorepo release tag: v* (triggers GoReleaser for all 8 binaries
 #     across darwin/arm64, linux/amd64, and windows/amd64 with CGO_ENABLED=0).
-#   - Independent Go submodule tags:
-#       hivework/v*   (standalone hivework module, GOWORK=off)
-#       workbee/v*    (standalone workbee module, GOWORK=off)
-#       honeycomb/v*  (honeycomb daemon, CLI, and client SDK module)
+#   - Module-scoped tags for standalone Go consumption (none pushed yet):
+#       hivework/v*, workbee/v*, honeycomb/v*
+#     A module-scoped tag becomes consumable from outside this repository only
+#     after pkg/protocol carries a published version; until then the snapshot
+#     builds from the workspace. CONTRIBUTING.md owns that order.
 #
 # Usage: bash scripts/release-snapshot.sh
 #
@@ -299,6 +300,7 @@ smoke_cmds = {
     "honeycomb-desktop": (["--version"], f'"version": "{version}"'),
     "honeycomb-studio": (["-version"], f"HoneyComb Studio {version}"),
     "honeycomb-mobile": (["-status"], f"honeycomb-mobile {version} "),
+    "honeycomb-companion": (["-version"], f"honeycomb-companion {version}"),
 }
 
 for build_id, (args, expected_substr) in smoke_cmds.items():

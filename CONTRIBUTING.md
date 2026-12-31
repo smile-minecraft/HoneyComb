@@ -44,14 +44,15 @@ Additional rules:
 
 ### Standalone submodule release guarantee
 
-`hivework` and `workbee` are published as independent modules and are also embedded in `honeycomb`. They must therefore keep building and testing with the workspace disabled:
+`hivework` and `workbee` are published as independent modules and are also embedded in `honeycomb`. They, and every other module of the workspace, must therefore keep building, vetting, and testing with the workspace disabled:
 
 ```sh
-cd hivework && GOWORK=off go build ./... && GOWORK=off go test ./...
-cd workbee  && GOWORK=off go build ./... && GOWORK=off go test ./...
+bash scripts/verify.sh isolation
 ```
 
-- Do not add a permanent `replace` directive to a module's `go.mod` to make a local build work. `scripts/verify.sh isolation` (and the CI `standalone-isolation` job) link `pkg/protocol` through a temporary `-modfile`, so the standalone check stays honest.
+- A module names a sibling module by module path, and no sibling carries a published version yet. The `isolation` stage (and the CI `standalone-isolation` job) therefore copies each `go.mod` to a scratch `-modfile`, links the siblings that module needs by local path there, and runs `go build`, `go vet`, and `go test -timeout 30m` with `GOWORK=off`. A bare `GOWORK=off go build ./...` inside a module directory stops at `missing go.sum entry for module providing package .../pkg/protocol` until `pkg/protocol` carries a published version.
+- Do not add a permanent `replace` directive to a module's `go.mod` to make that command work: `scripts/check.sh` fails on one, and `go install` of a tagged module would break on it.
+- The order that makes a module-scoped tag consumable from outside this repository is `pkg/protocol/v*` first, then `hivework/v*` and `workbee/v*`, then the `require` versions and `go.sum` entries of `honeycomb` and of both apps.
 - A new dependency of `hivework` or `workbee` must still resolve when only `pkg/protocol` is available; anything else belongs in `honeycomb`.
 - Never let a module reach into a sibling module's source tree by relative path.
 
@@ -98,11 +99,12 @@ Run the same gates locally that CI runs:
 ```sh
 bash scripts/check.sh                       # gofmt, go vet, module dependency direction, hygiene, UI zero-emoji guard
 bash scripts/test.sh                        # CGO_ENABLED=0 unit tests across all six modules
-bash scripts/verify.sh                      # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
+bash scripts/verify.sh                      # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build + wasm + script tests + host smoke
 bash scripts/release-snapshot.sh            # goreleaser check + 3-platform snapshot build + checksum + host smoke check
 bash scripts/release-smoke.sh               # CGO_ENABLED=0 build and version/status smoke check for all eight release CLIs
 bash scripts/vulncheck.sh                   # govulncheck across all six modules and three shipped platforms
 bash scripts/package-companion-ios_test.sh  # companion iOS packaging script checks (no Xcode needed)
+bash scripts/release-config_test.sh         # release configuration, workflow and documentation contracts
 ```
 
 Two scripts sit outside the gates above because they need a macOS host with Xcode (or the Android SDK and NDK) and never run in CI:
@@ -117,9 +119,12 @@ bash scripts/build-companion-web.sh [--out <dir>]                               
 | Stage | What it verifies |
 | --- | --- |
 | `check` | `scripts/check.sh` |
-| `race` | `go test -race` across all six modules |
-| `isolation` | `pkg/protocol`, `hivework`, and `workbee` build and test with `GOWORK=off` |
+| `race` | `go test -race -timeout 30m` across all six modules |
+| `isolation` | every module builds, vets, and tests with `GOWORK=off`, its siblings linked through a scratch `-modfile` |
 | `cross-build` | `CGO_ENABLED=0` builds for `darwin/arm64`, `linux/amd64`, `windows/amd64` |
+| `wasm` | `GOOS=js GOARCH=wasm` build of the companion and the client SDK |
+| `script-tests` | `scripts/package-companion-ios_test.sh` and `scripts/release-config_test.sh` |
+| `host-smoke` | `scripts/release-smoke.sh`: build and version smoke of all eight release CLIs |
 
 `scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 24 archives (eight binaries across three platforms) and SHA-256 checksums, and runs host smoke checks on the eight host binaries when the host matches a release platform, without creating tags or publishing a release.
 
@@ -144,12 +149,12 @@ go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/de
 go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
 ```
 
-CI (`.github/workflows/ci.yml`) runs eleven jobs on every push to `main` and every pull request targeting `main`: `check`, `test` (`-race`, all modules), `test-windows` (`windows-latest`, `CGO_ENABLED=0`), `script-tests` (`scripts/package-companion-ios_test.sh` and `scripts/test.sh`), `standalone-isolation`, `cross-build` (matrix across `darwin/arm64`, `linux/amd64`, and `windows/amd64`), `wasm` (`js/wasm` build of the companion and the client SDK), `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`, ad-hoc signed Studio package), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`). `vulnerabilities` is the one job the weekly `schedule` run executes, because a known vulnerability can land in the database while the tree stands still. Merge only when every job is green. Branch protection on `main` requires a pull request review from someone other than the author plus every job of `.github/workflows/ci.yml` on the latest commit; that workflow file is the source of truth for the job list, so a job added there is expected to be green before merge.
+CI (`.github/workflows/ci.yml`) runs eleven jobs on every push to `main` and every pull request targeting `main`: `check`, `test` (`-race`, all modules), `test-windows` (`windows-latest`, `CGO_ENABLED=0`), `script-tests` (`scripts/package-companion-ios_test.sh` and `scripts/test.sh`), `standalone-isolation`, `cross-build` (matrix across `darwin/arm64`, `linux/amd64`, and `windows/amd64`), `wasm` (`js/wasm` build of the companion and the client SDK), `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`, ad-hoc signed Studio package), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`). `vulnerabilities` is the one job the weekly `schedule` run executes, because a known vulnerability can land in the database while the tree stands still. Four of those jobs have no stage of `scripts/verify.sh`: `test-windows` needs a Windows runner, `studio-package-smoke` needs a macOS runner with `scripts/package-studio.sh --adhoc`, `vulnerabilities` needs the vulnerability database over the network (`scripts/vulncheck.sh`), and `release-snapshot` needs GoReleaser installed (`scripts/release-snapshot.sh`). Every other job maps to a stage listed above. Merge only when every job is green. Branch protection on `main` requires a pull request review from someone other than the author plus every job of `.github/workflows/ci.yml` on the latest commit; that workflow file is the source of truth for the job list, so a job added there is expected to be green before merge.
 
 ## 6. Release Process
 
-- **Tag-triggered draft workflow (`.github/workflows/release.yml`)**: triggers **only** when a root `v*` tag is pushed. Independent Go submodule tags (`hivework/v*`, `workbee/v*`, `honeycomb/v*`) do not trigger this workflow.
-- **Least-privilege permissions**: the workflow defaults to `contents: read`, granting `contents: write` only to the release and Studio DMG jobs.
+- **Tag-triggered draft workflow (`.github/workflows/release.yml`)**: a root `v*` tag push runs every job. A maintainer can also start the workflow by hand with `workflow_dispatch`, whose inputs are `version` (required, the companion version to send to TestFlight) and `build_number` (optional, the `CFBundleVersion`, defaulting to the run number); a manual run uploads the companion only, because the release and Studio DMG jobs run on a tag push alone. Module-scoped tags (`hivework/v*`, `workbee/v*`, `honeycomb/v*`) do not trigger this workflow.
+- **Least-privilege permissions**: the workflow defaults to `contents: read`, granting `contents: write` only to the release and Studio DMG jobs. Each macOS job that creates a temporary keychain (`studio-dmg` and `companion-ios`) deletes it and restores the login keychain search list in a final `if: always()` step, so a finished job can no longer sign.
 - **Mandatory release gates**: `.github/workflows/release.yml` runs `bash scripts/verify.sh` and `bash scripts/release-snapshot.sh` before executing `goreleaser release --clean`.
 - **Draft-only creation & manual approval**: GoReleaser creates a **draft** GitHub Release containing the 24 `.tar.gz` archives (eight binaries across `darwin/arm64`, `linux/amd64`, and `windows/amd64`) and `honeycomb_<version>_checksums.txt`. On macOS `arm64`, the `studio-dmg` job runs `scripts/package-studio.sh --notarize --require-update` to attach the signed and notarized `.dmg`, signed update archive, and `update-darwin-arm64.json`, updating `honeycomb_<version>_checksums.txt`. Pushing release tags and publishing a draft release are external actions that require explicit authorization and manual review of the draft artifacts before publishing.
 
