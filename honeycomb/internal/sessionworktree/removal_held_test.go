@@ -4,32 +4,21 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
 
-// hold keeps a copy from being moved until the returned function is called. On
-// Windows a program stands in it, as a shell or the git of a scan does.
-// Elsewhere that stops nothing, so the folder loses its write bit.
+// hold keeps a copy from being moved until the returned function is called, the
+// way a shell or the git of a scan keeps it: on Windows the handle of the
+// folder is opened without FILE_SHARE_DELETE, elsewhere the folder loses its
+// write bit. Both stop a rename of the copy and nothing else, so the copy is
+// still readable while it is held.
 func hold(t *testing.T, folder string) (release func()) {
 	t.Helper()
-	if os.PathSeparator == '\\' {
-		held := exec.Command("ping", "-n", "60", "127.0.0.1")
-		held.Dir = folder
-		if err := held.Start(); err != nil {
-			t.Fatal(err)
-		}
-		release = func() {
-			_ = held.Process.Kill()
-			_ = held.Wait()
-		}
-	} else {
-		if err := os.Chmod(folder, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		release = func() { _ = os.Chmod(folder, 0o700) }
+	release, err := holdFolder(folder)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(release)
 	return release

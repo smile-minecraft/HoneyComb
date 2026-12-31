@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
+	daemonlog "github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
@@ -1317,13 +1319,47 @@ func (d *Daemon) handlePTYClose(ctx context.Context, params json.RawMessage) (an
 			return nil, notFound("terminal %q does not exist", p.ID)
 		}
 	}
+	live, ok := d.pty.Session(p.ID)
 	err := d.pty.Close(p.ID)
 	d.forgetRemoteTerminal(p.ID)
 	d.forgetTerminal(p.ID)
 	if err != nil {
 		return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
 	}
+	// The shell of the closed terminal is waited for, so the folder it stood in
+	// can be removed as soon as the caller hears that it is closed. Windows
+	// keeps a folder a process stands in until the process is gone.
+	if ok {
+		d.waitForTerminal(ctx, live)
+	}
 	return map[string]any{"ok": true, "id": p.ID}, nil
+}
+
+// terminalEndTimeout bounds the wait for the shell of a closed terminal to end.
+const terminalEndTimeout = 5 * time.Second
+
+// waitForTerminal waits until the shell of a terminal that was closed has
+// ended, and says so in the log when it outlives the bound: a process that
+// does not end on a kill is worth knowing about, and the answer of pty.close
+// still reaches its caller.
+func (d *Daemon) waitForTerminal(ctx context.Context, live *hpty.Session) {
+	if live == nil {
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), terminalEndTimeout)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = live.Wait()
+	}()
+	select {
+	case <-done:
+	case <-waitCtx.Done():
+		if d.logger != nil {
+			d.logger.Error("the shell of a closed terminal did not end", daemonlog.ErrorKey, waitCtx.Err())
+		}
+	}
 }
 
 // rememberRemoteTerminal records which paired device a terminal of pty.start

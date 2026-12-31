@@ -120,7 +120,11 @@ func (m *Model) reviveDaemon(ctx context.Context, pause time.Duration) {
 			return nil
 		case <-time.After(pause):
 		}
-		startCtx, cancel := context.WithTimeout(ctx, daemonStartTimeout)
+		// A start attempt gets the whole minute: the deadline the window runs
+		// under is no measure of how long honeycombd takes to lay out its
+		// database on a busy machine, and a start that is cut short reports a
+		// deadline instead of the service being up.
+		startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), daemonStartTimeout)
 		defer cancel()
 		link, err := start(startCtx)
 		if err != nil {

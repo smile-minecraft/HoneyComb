@@ -349,6 +349,31 @@ func prWaitTexts(t *testing.T, tt *ui.Tester, want ...string) {
 	}, fmt.Sprintf("the screen to show %q", want))
 }
 
+// typeIntoField types text into the form field labeled label and waits until
+// the words are in the field the way the model holds them.
+//
+// The create form reads the changed files and the branch while it is on
+// screen, and each answer rebuilds the fields of the page: a rebuild between
+// the focus and the typing leaves the words in no field at all, and nothing of
+// them in the model. The focus is taken again for words that did land nowhere,
+// and a field that keeps nothing is still a failure.
+func typeIntoField(t *testing.T, tt *ui.Tester, label, text string, holds func() string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if err := tt.Focus(label); err != nil {
+			t.Fatalf("Focus(%s): %v", label, err)
+		}
+		tt.Type(text)
+		if got := holds(); got == text {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the words %q never reached the field %q, which holds %q", text, label, holds())
+		}
+	}
+}
+
 func TestPullRequestPanelShowsTheListAndOpensTheForm(t *testing.T) {
 	env := newPRPanelEnv()
 	model, tt := prPanel(t, env)
@@ -422,14 +447,8 @@ func TestPullRequestPanelContinuesAtTheStepThatFailed(t *testing.T) {
 	env.onErr("git push origin ", "git push origin feat/add-the-panel: exit status 1: connection reset by peer")
 	model, tt := prPanel(t, env)
 	click(t, tt, "Create pull request")
-	if err := tt.Focus("Pull request title"); err != nil {
-		t.Fatalf("Focus(Pull request title): %v", err)
-	}
-	tt.Type("Add the panel")
-	if err := tt.Focus("Commit message"); err != nil {
-		t.Fatalf("Focus(Commit message): %v", err)
-	}
-	tt.Type("Add the panel")
+	typeIntoField(t, tt, "Pull request title", "Add the panel", func() string { return model.prState().title.Peek() })
+	typeIntoField(t, tt, "Commit message", "Add the panel", func() string { return model.prState().message.Peek() })
 	click(t, tt, "Create pull request")
 	prWaitTexts(t, tt, "The pull request could not be opened", "Stopped at: Pushing the branch")
 

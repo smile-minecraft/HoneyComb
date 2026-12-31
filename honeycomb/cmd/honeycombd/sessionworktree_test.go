@@ -708,9 +708,13 @@ func TestASessionTerminalKnowsItsCopy(t *testing.T) {
 func TestTheTerminalOfASessionOpensInItsCopy(t *testing.T) {
 	d := startGardenDaemon(t, nil)
 	session := createCopy(t, d, "Roses", nil)
-	command, args := "cmd.exe", []string{"/c", "cd > where.txt & ping -n 30 127.0.0.1 > nul"}
+	// The shell writes the folder it was opened in and then waits for a line of
+	// its own, so nothing but the shell itself stands in the copy: closing the
+	// terminal ends the one process that holds it, and the copy is free for the
+	// cleanup of the test to remove, which Windows needs.
+	command, args := "cmd.exe", []string{"/c", "cd > where.txt & pause"}
 	if goruntime.GOOS != "windows" {
-		command, args = "/bin/sh", []string{"-c", "pwd > where.txt; sleep 30"}
+		command, args = "/bin/sh", []string{"-c", "pwd > where.txt; read line"}
 	}
 	var term client.PTYSession
 	d.call(client.MethodPTYStart, client.PTYStart{SessionID: session.ID, Command: command, Args: args, Cols: 100, Rows: 30}, &term)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // PiMCPExtensionName is the name of the extension HoneyComb writes into its
@@ -364,16 +365,36 @@ func MaterializePiMCPExtension(cacheDir string) (string, error) {
 	if err := writeSyncedFile(staged, source, piMCPExtensionFileMode); err != nil {
 		return "", fmt.Errorf("accountcap: stage pi extension: %w", err)
 	}
-	if err := os.Rename(staged, target); err != nil {
-		// Another writer may have put the same file in place between the read
-		// above and this rename. The name then already holds what this call was
-		// about to write, which is the same result.
-		if current, readErr := os.ReadFile(target); readErr == nil && bytes.Equal(current, source) {
-			return target, nil
-		}
+	if err := moveIntoPlace(staged, target, source); err != nil {
 		return "", fmt.Errorf("accountcap: move pi extension into place: %w", err)
 	}
 	return target, nil
+}
+
+// moveIntoPlace gives the name target the bytes of the staged file.
+//
+// Another writer may put the same file in place between the read above and
+// this rename, and on Windows two writers replacing one name at the same
+// moment are refused with Access is denied even though both hold the same
+// bytes. A name that already holds those bytes is the result this call was
+// after, and a rename that was refused for that reason is tried again for a
+// moment: the writers are the isolated sessions that started together.
+func moveIntoPlace(staged, target string, source []byte) error {
+	const tries, pause = 25, 20 * time.Millisecond
+	var err error
+	for try := 1; try <= tries; try++ {
+		if err = os.Rename(staged, target); err == nil {
+			return nil
+		}
+		if current, readErr := os.ReadFile(target); readErr == nil && bytes.Equal(current, source) {
+			return nil
+		}
+		if try == tries {
+			break
+		}
+		time.Sleep(pause)
+	}
+	return err
 }
 
 // WithPiExtensionArgs returns args with the extension at extPath added, and

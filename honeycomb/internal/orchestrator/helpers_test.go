@@ -17,6 +17,17 @@ import (
 // instead of hanging it.
 const testTimeout = 5 * time.Second
 
+// engineTimeout bounds the tests that open the HiveWork engine on a database
+// file. The waits of a stub are over in milliseconds, but a fresh database is
+// migrated on disk before the engine answers, and a machine whose disk is
+// busy takes longer over that than testTimeout allows.
+const engineTimeout = 30 * time.Second
+
+// engineSettleTimeout bounds one wait for the lead to settle after the real
+// engine recorded a change: writing the row and the actor that reads it back
+// are not over in a moment on a busy machine.
+const engineSettleTimeout = 15 * time.Second
+
 // testClock is a clock a test moves forward by hand.
 type testClock struct {
 	mu  sync.Mutex
@@ -61,6 +72,16 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 func testContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// engineContext builds the bounded context of one test call that opens the
+// engine on a database file. It is longer than testContext and still bounded,
+// so a test that hangs fails instead of hanging the suite.
+func engineContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), engineTimeout)
 	t.Cleanup(cancel)
 	return ctx
 }

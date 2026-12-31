@@ -166,7 +166,7 @@ func TestACopyInUseStaysWithItsSessions(t *testing.T) {
 // a copy a session owns, for the session that borrows it.
 func TestAPairedDeviceNeverSeesTheFoldersOfASharedCopy(t *testing.T) {
 	h := newRemoteHarness(t, t.TempDir())
-	ctx := testContext(t)
+	ctx := remoteContext(t)
 	call := func(method string, params, out any) {
 		t.Helper()
 		raw, err := h.local.Call(ctx, method, params)

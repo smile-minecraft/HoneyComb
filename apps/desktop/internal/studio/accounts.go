@@ -51,6 +51,8 @@ type accountDraft struct {
 	// fold when the person presses the button beside that field, so a new one
 	// is scrolled to as it appears.
 	errShown string
+	// revealLeft counts the frames the refusal is scrolled into view for.
+	revealLeft int
 }
 
 // removeDraft is the removal of one added account, decided in two steps: the
@@ -386,12 +388,33 @@ func (m *Model) removeAccountFromList(id string) {
 // the button beside the field it is about, and a long page may hold that line
 // below the fold, where nothing would seem to have happened.
 func (m *Model) revealRefusal(draft *accountDraft, refused ui.Element) {
-	if draft.errShown == draft.err {
+	if draft.errShown != draft.err {
+		draft.errShown = draft.err
+		draft.revealLeft = refusalRevealFrames
+	}
+	if draft.revealLeft <= 0 {
 		return
 	}
-	draft.errShown = draft.err
+	draft.revealLeft--
 	refused.ScrollIntoView(ui.ScrollIntoViewOptions{})
+	// The line the refusal wraps into is measured as the page is laid out with
+	// it, and a machine whose letters are taller wraps it into more lines than
+	// the page had when the scroll was asked for: the last line of the refusal
+	// then sits under the fold. The page is laid out again and the refusal
+	// scrolled to once more, for a few frames.
+	spent := false
+	ui.AfterFrame(func() {
+		if spent || draft.revealLeft <= 0 {
+			return
+		}
+		spent = true
+		m.refresh()
+	})
 }
+
+// refusalRevealFrames is how many frames a new refusal is scrolled into view
+// for: the first ask and the asks that follow the page being laid out with it.
+const refusalRevealFrames = 3
 
 // accountNameProblem says what is wrong with a name for an added account of
 // an agent, or "" when the name can be sent. The daemon refuses an empty name

@@ -471,7 +471,7 @@ func (stubGitInspector) IsAncestor(context.Context, string, string, string) (boo
 }
 
 func TestLeadAdvancesRealEngineWorkItemAndPausesOnRefusedApproval(t *testing.T) {
-	ctx := testContext(t)
+	ctx := engineContext(t)
 	dbPath := filepath.Join(t.TempDir(), "hivework.db")
 	eng, err := hive.Open(ctx, dbPath, hive.WithGitInspector(stubGitInspector{}))
 	if err != nil {
@@ -531,7 +531,7 @@ func TestLeadAdvancesRealEngineWorkItemAndPausesOnRefusedApproval(t *testing.T) 
 	reviewer := launcher.awaitRun(t, 1)
 	reviewer.complete(SubagentResult{State: RunCompleted, Verdict: VerdictApprove, FinalMessage: "looks good"})
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(engineSettleTimeout)
 	for time.Now().Before(deadline) {
 		status, err := lead.Status(ctx)
 		if err != nil {
@@ -643,7 +643,7 @@ func TestSubagentCancelGraceTimeoutDoesNotReadRunningResult(t *testing.T) {
 }
 
 func TestLeadRealEngineReopensOnRejectAndFailure(t *testing.T) {
-	ctx := testContext(t)
+	ctx := engineContext(t)
 	dbPath := filepath.Join(t.TempDir(), "hivework.db")
 	eng, err := hive.Open(ctx, dbPath, hive.WithGitInspector(stubGitInspector{}))
 	if err != nil {
@@ -688,7 +688,7 @@ func TestLeadRealEngineReopensOnRejectAndFailure(t *testing.T) {
 		t.Fatalf("ProjectLead() = %v", err)
 	}
 	waitIdle := func(want func(LeadStatus) bool) LeadStatus {
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(engineSettleTimeout)
 		for time.Now().Before(deadline) {
 			st, err := lead.Status(ctx)
 			if err != nil {

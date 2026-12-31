@@ -28,6 +28,22 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
+// remoteTimeout bounds the calls a test makes over the paired-device listener.
+// A paired device reads the list of sessions through the authenticated
+// listener, which a busy machine answers slower than one call of the local
+// socket, and a test that pairs and reads has several of those in a row.
+const remoteTimeout = 30 * time.Second
+
+// remoteContext builds the bounded context of a test that reads through the
+// paired-device listener. It stays bounded, so a listener that never answers
+// fails the test instead of hanging it.
+func remoteContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // testTime is the fixed clock the suite runs on.
 var testTime = time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
 
