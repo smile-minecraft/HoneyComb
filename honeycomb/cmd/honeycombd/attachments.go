@@ -551,6 +551,17 @@ func (d *Daemon) handleSessionAttachment(_ context.Context, params json.RawMessa
 	}, nil
 }
 
+// forgetSessionUsage drops the usage a deleted session reported. The quota
+// reading of a session outlives no session: keeping it makes a deleted session
+// count as context pressure forever, and the rules that warn about a window
+// never free of it.
+func (d *Daemon) forgetSessionUsage(sessionID string) {
+	if d.readModels == nil {
+		return
+	}
+	d.readModels.ForgetUsageSnapshot(sessionID)
+}
+
 // dropSessionAttachments removes the folder of images of a session that was
 // just deleted. The folder belongs to that session alone, so an image another
 // session holds is never touched; only the entries inside are removed, and a

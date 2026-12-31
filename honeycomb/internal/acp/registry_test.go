@@ -144,6 +144,23 @@ func TestDefaultRegistryEntriesCatalog(t *testing.T) {
 	}
 }
 
+// TestEveryCatalogEntryTheMatrixKnowsRunsItsOwnCommand pins the agreement of the
+// two lists: a provider the capability matrix declares runs the command the
+// catalog names for the same agent, so a person reads one command everywhere.
+func TestEveryCatalogEntryTheMatrixKnowsRunsItsOwnCommand(t *testing.T) {
+	matrix := DefaultMatrix()
+	for _, entry := range DefaultRegistryEntries() {
+		caps, err := matrix.Lookup(entry.ID)
+		if err != nil {
+			continue
+		}
+		if caps.Command != entry.Command || !slices.Equal(caps.Args, entry.Args) {
+			t.Errorf("provider %q runs %q %v, want the command of the catalog %q %v",
+				entry.ID, caps.Command, caps.Args, entry.Command, entry.Args)
+		}
+	}
+}
+
 func TestRegistryLookupAndRegister(t *testing.T) {
 	registry := DefaultRegistry()
 	if registry.Len() < 15 {

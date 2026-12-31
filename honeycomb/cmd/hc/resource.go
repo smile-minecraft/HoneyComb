@@ -115,7 +115,7 @@ func (c *cli) cmdResourceStatus(args []string) int {
 	fs := flag.NewFlagSet("hc resource status", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the status as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -155,7 +155,7 @@ func (c *cli) cmdResourceBudgetGet(args []string) int {
 	fs := flag.NewFlagSet("hc resource budget get", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the budget as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -222,7 +222,7 @@ func (c *cli) cmdResourceBudgetSet(args []string) int {
 	inProcessWorkBee := fs.Bool("in-process-workbee", protocol.DefaultInProcessWorkBee,
 		"run WorkBee inside the host process instead of a child process per worker")
 	asJSON := fs.Bool("json", false, "print the stored budget as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -319,7 +319,7 @@ func (c *cli) cmdResourceBudgetReset(args []string) int {
 	fs := flag.NewFlagSet("hc resource budget reset", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the stored budget as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

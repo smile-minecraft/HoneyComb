@@ -157,6 +157,16 @@ func TestCommands(t *testing.T) {
 			},
 		},
 		{
+			name:      "plugin enable takes --json after the id",
+			args:      []string{"plugin", "enable", "notes", "--json"},
+			wantCode:  exitOK,
+			wantJSON:  true,
+			wantCalls: []string{client.MethodPluginEnable},
+			seed: func(t *testing.T, fake *fakeDaemon) {
+				fake.seed(t, client.MethodPluginEnable, pluginAnswer{OK: true, ID: "notes", Plugins: []pluginSummary{{ID: "notes", State: "enabled", Version: "1.0.0", Source: "user"}}})
+			},
+		},
+		{
 			name:       "plugin enable needs an id",
 			args:       []string{"plugin", "enable"},
 			wantCode:   exitUsage,

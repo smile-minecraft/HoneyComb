@@ -368,6 +368,82 @@ func TestIntellectObservationReportsContextPressureFromRecordedUsage(t *testing.
 	}
 }
 
+// TestIntellectGatesIncludeThePendingEscalationsOfABot pins the second source of
+// human gates: a request of a bot that a person still has to answer is a gate the
+// rules see, exactly like an approval card of the supervision tree, and answering
+// it takes the gate away.
+func TestIntellectGatesIncludeThePendingEscalationsOfABot(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	created := botCreate(t, started.daemon, client.BotCreateParams{Name: "Gardener"})
+	raised := botInvoke(t, started.daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, Title: "Plant the tomatoes", Question: "May I plant the tomatoes?",
+	}).(botEscalationAnswer)
+
+	stopIntellectLoop(t, started.daemon)
+	observation, err := started.daemon.intellectObservation(testContext(t), newIntellectEventTracker())
+	if err != nil {
+		t.Fatalf("intellectObservation() error = %v", err)
+	}
+	gate := gateByID(observation.Gates, raised.ID)
+	if gate == nil {
+		t.Fatalf("gates = %+v, want the escalation %q among them", observation.Gates, raised.ID)
+	}
+	if gate.Kind != intellect.GateBotEscalation || gate.Title != "Plant the tomatoes" {
+		t.Fatalf("the gate of the escalation = %+v, want a %q gate naming the request", gate, intellect.GateBotEscalation)
+	}
+	if gate.ProjectID != raised.ProjectID || gate.Priority != string(protocol.PriorityHigh) {
+		t.Fatalf("the gate of the escalation = %+v, want the project and priority of the request", gate)
+	}
+
+	botInvoke(t, started.daemon.handleBotEscalationDecide, client.BotEscalationDecideParams{
+		EscalationID: raised.ID, Decision: client.BotEscalationReject, Note: "not this season",
+	})
+	after, err := started.daemon.intellectObservation(testContext(t), newIntellectEventTracker())
+	if err != nil {
+		t.Fatalf("intellectObservation() after an answer error = %v", err)
+	}
+	if gate := gateByID(after.Gates, raised.ID); gate != nil {
+		t.Fatalf("gates after the escalation was answered = %+v, want %q gone", after.Gates, raised.ID)
+	}
+}
+
+// gateByID finds one gate of an observation.
+func gateByID(gates []intellect.GateObservation, gateID string) *intellect.GateObservation {
+	for i := range gates {
+		if gates[i].GateID == gateID {
+			return &gates[i]
+		}
+	}
+	return nil
+}
+
+// TestIntellectForgetsTheUsageOfADeletedSession pins the bound of the context
+// read: a session that left the daemon and keeps no usage reading is dropped from
+// the tracker, so a session of yesterday does not count as context pressure for
+// the rest of the daemon's life.
+func TestIntellectForgetsTheUsageOfADeletedSession(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	stopIntellectLoop(t, started.daemon)
+	tracker := newIntellectEventTracker()
+	call(t, started, client.MethodUsageReport, protocol.UsageAndContextSnapshot{
+		SessionID: "sess_gone", ProjectID: "prj_gone",
+		Context: protocol.ContextThreshold{UsedTokens: 90000, MaxTokens: 100000, Percent: 90},
+	}, nil)
+	if contexts := started.daemon.intellectContexts(tracker); len(contexts) != 1 {
+		t.Fatalf("contexts = %+v, want the reported session", contexts)
+	}
+	started.daemon.forgetSessionUsage("sess_gone")
+	if contexts := started.daemon.intellectContexts(tracker); len(contexts) != 0 {
+		t.Fatalf("contexts after the reading was forgotten = %+v, want none", contexts)
+	}
+	tracker.mu.Lock()
+	tracked := len(tracker.sessions)
+	tracker.mu.Unlock()
+	if tracked != 0 {
+		t.Fatalf("the tracker holds %d sessions, want a session that is gone forgotten", tracked)
+	}
+}
+
 // TestIntellectObservationStaysQuietBelowTheThreshold pins the quiet half of the
 // context rule: a session at 40 percent of its window publishes nothing.
 func TestIntellectObservationStaysQuietBelowTheThreshold(t *testing.T) {

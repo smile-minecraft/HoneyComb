@@ -44,7 +44,7 @@ func (c *cli) cmdSkillList(args []string) int {
 	role := fs.String("role", "", "only report the skills of one role")
 	all := fs.Bool("all", false, "report the skills a scope turned off as well")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -235,7 +235,7 @@ func (c *cli) cmdSkillSync(args []string) int {
 	fs.Var(&accounts, "account", "isolated account to project onto; repeat or comma separate")
 	force := fs.Bool("force", false, "project again even where the digest already matches")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

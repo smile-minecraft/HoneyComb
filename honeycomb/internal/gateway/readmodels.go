@@ -106,6 +106,18 @@ func (s *ReadModelStore) UsageSnapshot(sessionID string) (protocol.UsageAndConte
 	return cloneUsage(snap), true
 }
 
+// ForgetUsageSnapshot drops what one session reported about its usage. A deleted
+// session keeps no quota reading behind it: the projection answers "how much of
+// the window does this session use", and a session that is gone uses nothing.
+func (s *ReadModelStore) ForgetUsageSnapshot(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.usage, sessionID)
+	s.mu.Unlock()
+}
+
 // --- PlanHexMapSnapshot ---
 
 // SetPlanHexMap validates and stores the hex map projection for its plan and

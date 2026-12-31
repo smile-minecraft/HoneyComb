@@ -43,7 +43,7 @@ func (c *cli) cmdMCPList(args []string) int {
 	fs := flag.NewFlagSet("hc mcp list", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

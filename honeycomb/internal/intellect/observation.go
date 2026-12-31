@@ -79,6 +79,10 @@ const (
 	// GateLoopBreaker is a work item the loop breaker blocked, so its next step
 	// needs a human decision.
 	GateLoopBreaker GateKind = "loop_breaker"
+	// GateBotEscalation is an escalation of a bot that waits for a person to
+	// answer it. A bot that asked a question is a bot that stops working until
+	// someone answers, so the gate rule counts it like an approval card.
+	GateBotEscalation GateKind = "bot_escalation"
 )
 
 // GateObservation is one decision a human still owes the pipeline. The human

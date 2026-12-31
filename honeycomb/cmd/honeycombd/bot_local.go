@@ -11,6 +11,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -77,7 +78,7 @@ func (d *Daemon) handleBotCreate(ctx context.Context, params json.RawMessage) (a
 		"system prompt": p.SystemPrompt,
 		"agent":         p.Agent,
 		"account":       p.Account,
-	}); err != nil {
+	}, p.Options); err != nil {
 		return nil, err
 	}
 	if err := d.checkBotAgent(p.Agent); err != nil {
@@ -126,7 +127,7 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, params json.RawMessage) (a
 			texts[field] = *value
 		}
 	}
-	if err := checkBotSettings(name, texts); err != nil {
+	if err := checkBotSettings(name, texts, p.Options); err != nil {
 		return nil, err
 	}
 	if p.Agent != nil {
@@ -139,6 +140,23 @@ func (d *Daemon) handleBotUpdate(ctx context.Context, params json.RawMessage) (a
 		return nil, botStoreError(err)
 	}
 	if err := d.retuneBotSession(ctx, before, bot); err != nil {
+		// The session of the bot could not carry the change, so the settings are
+		// taken back: a bot whose stored settings say one thing while the session
+		// it runs says another is a bot that lies to the person reading it. When
+		// the rollback fails too, the state that stayed stored is what is
+		// announced, so a shell never shows a bot that is not there.
+		restored, rollbackErr := d.botStore.Update(botRestoringParams(before))
+		if rollbackErr != nil {
+			d.publishBotUpdated(bot)
+			return nil, internalError(errors.Join(err, rollbackErr))
+		}
+		// The session follows the settings that are stored again, so the bot and
+		// the session it runs never disagree. A session that still refuses is
+		// reported: the stored settings are the ones a person reads.
+		if retuneErr := d.retuneBotSession(ctx, bot, restored); retuneErr != nil {
+			d.warnBot("the session of a bot could not be brought back to its stored settings", bot.ID, retuneErr)
+		}
+		d.publishBotUpdated(restored)
 		return nil, internalError(err)
 	}
 	d.publishBotUpdated(bot)
@@ -190,15 +208,65 @@ func (d *Daemon) handleBotDelete(ctx context.Context, params json.RawMessage) (a
 		return nil, internalError(err)
 	}
 	if _, err := d.botStore.Delete(bot.ID); err != nil {
-		return nil, botStoreError(err)
-	}
-	if closed, err := d.botEscalations.rejectPendingForBot(bot.ID, "bot deleted"); err == nil {
-		for _, escalation := range closed {
-			d.publish(client.EventBotEscalationDecided, escalation.answer())
+		// A delete that could not clean the folder still took the bot out of
+		// bots.json. The bot is gone from every read by then, so the removal is
+		// announced and its escalations are closed before the failure is
+		// reported: a shell that never hears of it keeps a bot that answers
+		// nothing, and its requests stay waiting for a bot that will never
+		// answer them.
+		if _, gone := d.botStore.Get(bot.ID); gone == nil {
+			return nil, botStoreError(err)
 		}
+		d.announceBotDeleted(bot.ID)
+		d.warnBot("the folder of a deleted bot was left behind", bot.ID, err)
+		return nil, internalError(err)
 	}
-	d.publish(client.EventBotDeleted, map[string]string{"id": bot.ID})
+	d.announceBotDeleted(bot.ID)
 	return map[string]any{"ok": true, "id": bot.ID}, nil
+}
+
+// announceBotDeleted closes every pending escalation of a bot that left the
+// bot list and tells the connected shells that the bot is gone. The escalations
+// go first: a shell that rebuilds its view from the deletion reads them in the
+// same breath. A store that can not be written is reported rather than hidden,
+// and the deletion is announced either way.
+func (d *Daemon) announceBotDeleted(botID string) {
+	closed, err := d.botEscalations.rejectPendingForBot(botID, "bot deleted")
+	if err != nil {
+		d.warnBot("the escalations of a deleted bot are still waiting", botID, err)
+	}
+	for _, escalation := range closed {
+		d.publish(client.EventBotEscalationDecided, escalation.answer())
+	}
+	d.publish(client.EventBotDeleted, map[string]string{"id": botID})
+}
+
+// warnBot writes one line about a bot. A daemon built without a logger, as a
+// test builds one, stays quiet.
+func (d *Daemon) warnBot(message, botID string, err error) {
+	if err == nil || d.logger == nil {
+		return
+	}
+	d.logger.Warn(message, "bot", botID, daemonlog.ErrorKey, err)
+}
+
+// botRestoringParams turns a bot as it was stored back into the update that
+// restores it, so a change whose follow-up failed is taken back in one write.
+func botRestoringParams(bot client.BotInfo) client.BotUpdateParams {
+	name, description, avatar := bot.Name, bot.Description, bot.Avatar
+	domain, systemPrompt, agent := bot.Domain, bot.SystemPrompt, bot.Agent
+	account, enabled := bot.Account, bot.Enabled
+	// An empty map clears the picks, which is how a bot that had none before
+	// the change gets them back.
+	options := cloneBotOptions(bot.Options)
+	if options == nil {
+		options = map[string]string{}
+	}
+	return client.BotUpdateParams{
+		ID: bot.ID, Name: &name, Description: &description, Avatar: &avatar,
+		Domain: &domain, SystemPrompt: &systemPrompt, Agent: &agent,
+		Account: &account, Options: options, Enabled: &enabled,
+	}
 }
 
 // botByID reads one native bot and turns a missing one into the not-found answer
@@ -298,6 +366,7 @@ func (d *Daemon) dropBotSession(ctx context.Context, sessionID string) error {
 		return err
 	}
 	d.dropSessionAttachments(removed.ID)
+	d.forgetSessionUsage(removed.ID)
 	d.dispatch.forget(removed.ID)
 	d.publish(eventSessionDeleted, map[string]string{"sessionId": removed.ID, "projectId": removed.ProjectID})
 	return nil
@@ -382,10 +451,10 @@ func (d *Daemon) checkBotAgent(id string) error {
 	return nil
 }
 
-// checkBotSettings refuses a bot whose name or stored text the bot store would
-// not keep, so the caller reads an invalid-params answer instead of an internal
-// error.
-func checkBotSettings(name string, texts map[string]string) error {
+// checkBotSettings refuses a bot whose name, stored text or picked options the
+// bot store would not keep, so the caller reads an invalid-params answer instead
+// of an internal error.
+func checkBotSettings(name string, texts map[string]string, options map[string]string) error {
 	if _, err := botName(name); err != nil {
 		return invalidParams("%v", err)
 	}
@@ -393,6 +462,9 @@ func checkBotSettings(name string, texts map[string]string) error {
 		if err := checkBotText(field, value); err != nil {
 			return invalidParams("%v", err)
 		}
+	}
+	if err := checkBotOptions(options); err != nil {
+		return invalidParams("%v", err)
 	}
 	return nil
 }
@@ -404,7 +476,7 @@ func botStoreError(err error) error {
 	switch {
 	case errors.Is(err, errBotNotFound):
 		return notFound("%v", err)
-	case errors.Is(err, errInvalidBotID), errors.Is(err, errBotExists):
+	case errors.Is(err, errInvalidBotID), errors.Is(err, errBotExists), errors.Is(err, errBotInvalid):
 		return invalidParams("%v", err)
 	}
 	return internalError(err)

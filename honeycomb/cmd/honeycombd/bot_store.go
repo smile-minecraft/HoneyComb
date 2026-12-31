@@ -40,6 +40,10 @@ const (
 	// prompt turns bots.json into a file a read never finishes.
 	maxBotNameBytes = 200
 	maxBotTextBytes = 64 << 10
+	// maxBotOptionCount bounds the agent options one bot picks. An option is a
+	// small setting of an agent and the store keeps every pick in bots.json, so
+	// a caller can not turn the picks of a bot into an unbounded map.
+	maxBotOptionCount = 64
 )
 
 var (
@@ -50,6 +54,10 @@ var (
 	errInvalidBotID = errors.New("honeycombd: invalid bot id")
 	// errBotExists reports an identifier another bot already carries.
 	errBotExists = errors.New("honeycombd: bot already exists")
+	// errBotInvalid reports settings the store refuses: an option of a bot that
+	// is named too long or picked too often, so the caller reads an
+	// invalid-params answer instead of an internal error.
+	errBotInvalid = errors.New("honeycombd: invalid bot settings")
 )
 
 // botFile is the on-disk shape of bots.json. A data directory without the file
@@ -262,6 +270,9 @@ func (s *botStore) Create(params client.BotCreateParams) (client.BotInfo, error)
 			return client.BotInfo{}, err
 		}
 	}
+	if err := checkBotOptions(bot.Options); err != nil {
+		return client.BotInfo{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" {
@@ -336,6 +347,9 @@ func (s *botStore) Update(params client.BotUpdateParams) (client.BotInfo, error)
 	// A nil map leaves the picked options alone and an empty one clears them,
 	// which is how bot.update reads the field it sends.
 	if params.Options != nil {
+		if err := checkBotOptions(params.Options); err != nil {
+			return client.BotInfo{}, err
+		}
 		next.Options = cloneBotOptions(params.Options)
 	}
 	if params.Enabled != nil {
@@ -592,6 +606,26 @@ func checkBotText(field, value string) error {
 	}
 	if len(value) > maxBotTextBytes {
 		return fmt.Errorf("honeycombd: the %s of a bot is longer than %d bytes", field, maxBotTextBytes)
+	}
+	return nil
+}
+
+// checkBotOptions keeps the picked options of a bot inside what the store
+// accepts: every key and value is one stored text, and a bot picks at most
+// maxBotOptionCount of them. Without it a single call could write a map the
+// size of a prompt into bots.json beside a system prompt the store refuses at
+// the same length.
+func checkBotOptions(options map[string]string) error {
+	if len(options) > maxBotOptionCount {
+		return fmt.Errorf("%w: the options of a bot have more than %d items", errBotInvalid, maxBotOptionCount)
+	}
+	for key, value := range options {
+		if err := checkBotText("option key", key); err != nil {
+			return fmt.Errorf("%w: %v", errBotInvalid, err)
+		}
+		if err := checkBotText("option value", value); err != nil {
+			return fmt.Errorf("%w: %v", errBotInvalid, err)
+		}
 	}
 	return nil
 }

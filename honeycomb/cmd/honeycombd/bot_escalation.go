@@ -47,6 +47,11 @@ const (
 	maxEscalationTextBytes = 64 << 10
 	// maxEscalationListItems bounds options and plan steps on one escalation.
 	maxEscalationListItems = 64
+	// maxPendingEscalationsPerBot bounds what one bot may have waiting for a
+	// person at the same time. An open request is never trimmed from the list, so
+	// this is the bound that keeps a bot from filling the list with requests
+	// nobody answered.
+	maxPendingEscalationsPerBot = 16
 )
 
 var (
@@ -56,6 +61,9 @@ var (
 	errEscalationDecided = errors.New("honeycombd: escalation already answered")
 	// errEscalationInvalid reports malformed or oversized escalation text.
 	errEscalationInvalid = errors.New("honeycombd: invalid escalation input")
+	// errEscalationBacklog reports a bot that already waits for an answer to as
+	// many escalations as this daemon keeps.
+	errEscalationBacklog = errors.New("honeycombd: the bot is waiting for a person already")
 )
 
 // botEscalation is one request a bot raised, as this daemon stores it. The
@@ -232,6 +240,14 @@ func (s *botEscalationStore) Raise(in botEscalation) (botEscalation, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A request a person still has to see is never trimmed from the list, so the
+	// open requests of one bot are bounded here: a second request of a bot that
+	// already waits for an answer to maxPendingEscalationsPerBot of them is
+	// refused instead of piling up behind them.
+	if pending := s.pendingCountLocked(in.BotID); pending >= maxPendingEscalationsPerBot {
+		return botEscalation{}, fmt.Errorf("%w: %q waits for an answer to %d escalations already",
+			errEscalationBacklog, in.BotID, pending)
+	}
 	id, err := newEscalationID()
 	if err != nil {
 		return botEscalation{}, err
@@ -343,6 +359,35 @@ func (s *botEscalationStore) trimLocked() {
 		kept = append(kept, escalation)
 	}
 	s.state.Escalations = kept
+}
+
+// pending lists every escalation a person still has to answer, oldest first as
+// they are stored. A daemon without an escalation store has none.
+func (s *botEscalationStore) pending() []botEscalation {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]botEscalation, 0, len(s.state.Escalations))
+	for _, escalation := range s.state.Escalations {
+		if escalation.Pending() {
+			out = append(out, escalation.copy())
+		}
+	}
+	return out
+}
+
+// pendingCountLocked counts the escalations of one bot a person still has to
+// answer; the caller holds the lock.
+func (s *botEscalationStore) pendingCountLocked(botID string) int {
+	pending := 0
+	for _, escalation := range s.state.Escalations {
+		if escalation.BotID == botID && escalation.Pending() {
+			pending++
+		}
+	}
+	return pending
 }
 
 // indexLocked finds one escalation; the caller holds the lock.
@@ -470,13 +515,7 @@ func (d *Daemon) raiseBotEscalation(bot client.BotInfo, in botEscalationInput) (
 // work item and no session is created here, because a bot proposes and a person
 // decides.
 func (d *Daemon) handleBotEscalate(_ context.Context, params json.RawMessage) (any, error) {
-	var p struct {
-		client.BotEscalateParams
-		// ProjectID is the project the plan of an approval goes to. It is not
-		// part of the payload a client of this wave sends: a bot that raises its
-		// escalation through its own plan tool names the project there.
-		ProjectID string `json:"projectId,omitempty"`
-	}
+	var p client.BotEscalateParams
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
@@ -505,7 +544,10 @@ func (d *Daemon) handleBotEscalate(_ context.Context, params json.RawMessage) (a
 		ProjectID: p.ProjectID,
 	})
 	if err != nil {
-		return nil, invalidParams("%v", err)
+		// A refusal of the request stays an invalid-params answer, while a store
+		// that could not be written or an identifier that could not be minted is
+		// an internal failure: the caller did nothing wrong there.
+		return nil, escalationStoreError(err)
 	}
 	return escalation.answer(), nil
 }
@@ -553,6 +595,9 @@ func (d *Daemon) handleBotEscalationDecide(ctx context.Context, params json.RawM
 	if err != nil {
 		return nil, err
 	}
+	if !escalation.Pending() {
+		return d.answerDecidedEscalation(ctx, bot, escalation, decision)
+	}
 	decided, previous, err := d.botEscalations.decide(id, decision, strings.TrimSpace(p.Note))
 	if err != nil {
 		return nil, escalationStoreError(err)
@@ -565,9 +610,43 @@ func (d *Daemon) handleBotEscalationDecide(ctx context.Context, params json.RawM
 			}
 			return nil, err
 		}
-		if decided, err = d.botEscalations.recordOutcome(id, planID, leadSessionID); err != nil {
-			return nil, internalError(err)
+		updated, recordErr := d.botEscalations.recordOutcome(id, planID, leadSessionID)
+		if recordErr != nil {
+			// The decision and the plan it made both stand; only their link could
+			// not be written. The decision is announced with the plan and the
+			// session it became, so a shell shows what happened, and answering
+			// again finishes the link instead of meeting a decided request with a
+			// refusal and no way to recover it.
+			answer := decided.answer()
+			answer.PlanID, answer.LeadSessionID = planID, leadSessionID
+			d.publish(client.EventBotEscalationDecided, answer)
+			d.publishBotUpdated(bot)
+			return nil, internalError(recordErr)
 		}
+		decided = updated
+	}
+	d.publish(client.EventBotEscalationDecided, decided.answer())
+	d.publishBotUpdated(bot)
+	return decided.answer(), nil
+}
+
+// answerDecidedEscalation answers a decision on an escalation a person already
+// answered. An approval whose plan and lead session were never written back -
+// the outcome of a daemon that could not persist them - is finished here, so the
+// link between the request a person approved and the plan it became is never
+// lost for good. Every other decided request is refused exactly as before.
+func (d *Daemon) answerDecidedEscalation(ctx context.Context, bot client.BotInfo, escalation botEscalation, decision string) (any, error) {
+	missingOutcome := strings.TrimSpace(escalation.PlanID) == "" && strings.TrimSpace(escalation.LeadSessionID) == ""
+	if decision != client.BotEscalationApprove || escalation.Decision != client.BotEscalationApprove || !missingOutcome {
+		return nil, escalationStoreError(fmt.Errorf("%w: %s", errEscalationDecided, escalation.ID))
+	}
+	planID, leadSessionID, err := d.closeEscalationLoop(ctx, bot, escalation)
+	if err != nil {
+		return nil, err
+	}
+	decided, err := d.botEscalations.recordOutcome(escalation.ID, planID, leadSessionID)
+	if err != nil {
+		return nil, internalError(err)
 	}
 	d.publish(client.EventBotEscalationDecided, decided.answer())
 	d.publishBotUpdated(bot)
@@ -625,7 +704,7 @@ func (d *Daemon) escalationPlan(ctx context.Context, projectID string, bot clien
 		if existing, getErr := hive.GetWork(ctx, workID); getErr == nil {
 			return existing.Work, nil
 		}
-		return engine.Work{}, invalidParams("%v", err)
+		return engine.Work{}, engineRefusalError(err)
 	}
 	d.publish(eventWorkChanged, map[string]string{"workId": work.WorkID, "projectId": work.ProjectID, "status": work.Status})
 	d.askHexMap(work.ProjectID)
@@ -820,10 +899,25 @@ func escalationStoreError(err error) error {
 	switch {
 	case errors.Is(err, errEscalationNotFound):
 		return notFound("%v", err)
-	case errors.Is(err, errEscalationDecided):
+	case errors.Is(err, errEscalationDecided), errors.Is(err, errEscalationBacklog):
 		return refused(err)
 	case errors.Is(err, errEscalationInvalid):
 		return invalidParams("%v", err)
+	}
+	return internalError(err)
+}
+
+// engineRefusalError turns an error of the HiveWork engine into the answer of the
+// control plane: a request the engine refused stays an invalid-params answer,
+// while a failure inside the engine is an internal error and never a mistake the
+// caller made. The engine reports its refusals as a structured error whose
+// stable code leads the message; that code is what is read here, because the
+// engine package does not export it.
+func engineRefusalError(err error) error {
+	for _, code := range []string{"INVALID_ARGUMENT", "NOT_FOUND", "VERSION_CONFLICT"} {
+		if strings.HasPrefix(err.Error(), code+":") {
+			return invalidParams("%v", err)
+		}
 	}
 	return internalError(err)
 }
