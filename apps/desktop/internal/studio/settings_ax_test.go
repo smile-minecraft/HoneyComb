@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
@@ -13,18 +14,21 @@ import (
 func TestDataDirectoryShowsOneSeparator(t *testing.T) {
 	model, tt := sizedWindow(t, 1280, 800)
 	tt.Frame()
-	model.daemon.DataDir = "/Users/smile/Library//Application Support/honeycomb//data"
+	raw := "/Users/smile/Library//Application Support/honeycomb//data"
+	model.daemon.DataDir = raw
 	model.openSettingsPage(settingsTabGeneral)
 	tt.Frame()
 
-	want := "/Users/smile/Library/Application Support/honeycomb/data"
+	// The cleaned path is the one the platform reads: on Windows Clean turns
+	// the forward slashes into the backslashes the file system uses there.
+	want := filepath.Clean(raw)
 	if got := model.DataDir(); got != want {
 		t.Fatalf("DataDir() = %q, want %q", got, want)
 	}
 	if !tt.HasText(want) {
 		t.Errorf("the General page does not show the cleaned data directory %q: %q", want, tt.Texts())
 	}
-	if tt.HasText("/Users/smile/Library//Application Support/honeycomb//data") {
+	if tt.HasText(raw) {
 		t.Errorf("the General page shows the data directory with a doubled slash: %q", tt.Texts())
 	}
 }
