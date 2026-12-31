@@ -239,9 +239,17 @@ func (g *resourceGovernor) stop() {
 	g.walking.Wait()
 }
 
+// What bounds the shared toolchain caches the daemon prepared. A cache of a
+// project nobody touched for a fortnight is given back, and the whole cache root
+// never grows past its budget.
+const (
+	toolCacheMaxAge   = 14 * 24 * time.Hour
+	toolCacheMaxBytes = 8 << 30
+)
+
 // walk is one pass over what this daemon holds: the upstream MCP connections
-// nobody used, the agent processes that rest, and the working copies of
-// subagents that are done.
+// nobody used, the agent processes that rest, the working copies of subagents
+// that are done and the shared toolchain caches nobody uses any more.
 func (g *resourceGovernor) walk(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -257,6 +265,20 @@ func (g *resourceGovernor) walk(ctx context.Context) {
 		}
 	}
 	g.reapWorktrees(ctx)
+	g.pruneToolCaches()
+}
+
+// pruneToolCaches gives back the shared toolchain caches of project directories
+// that went unused and the oldest ones while the cache root is over its budget,
+// so a daemon that ran for weeks does not keep every toolchain it ever prepared.
+func (g *resourceGovernor) pruneToolCaches() {
+	root := g.toolCacheDir()
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	if err := toolcacheenv.Prune(root, g.clock(), toolCacheMaxAge, toolCacheMaxBytes); err != nil {
+		g.logger().Warn("shared toolchain caches were only partly reclaimed", "error", err)
+	}
 }
 
 // reapWorktrees gives back the working copies of subagent sessions that are done
@@ -437,9 +459,21 @@ func (g *resourceGovernor) status() client.ResourceStatus {
 // enforces and the bounds every field of it is held to.
 func (d *Daemon) handleResourceBudgetGet(_ context.Context, _ json.RawMessage) (any, error) {
 	return client.ResourceBudgetView{
-		Policy: d.resourceBudget(),
-		Limits: client.DefaultResourceBudgetLimits(),
+		Policy:  d.resourceBudget(),
+		Limits:  client.DefaultResourceBudgetLimits(),
+		Version: d.resourceBudgetVersion(),
 	}.Normalized(), nil
+}
+
+// resourceBudgetVersion is the version of the stored budget, which counts the
+// writes this data directory accepted. A caller reads it with the budget and
+// sends it back with its change, so a concurrent change is refused instead of
+// silently overwritten.
+func (d *Daemon) resourceBudgetVersion() int64 {
+	if d.settings == nil {
+		return 0
+	}
+	return d.settings.resourceBudgetVersion()
 }
 
 // handleResourceBudgetSet answers resource.budget.set: it refuses a budget the
@@ -449,17 +483,26 @@ func (d *Daemon) handleResourceBudgetGet(_ context.Context, _ json.RawMessage) (
 // The answer is the budget as the daemon stores it, so a caller reads back what
 // a reboot would apply.
 func (d *Daemon) handleResourceBudgetSet(_ context.Context, params json.RawMessage) (any, error) {
-	var budget protocol.ResourceBudgetPolicy
-	if err := decodeParams(params, &budget); err != nil {
+	var request resourceBudgetSetRequest
+	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
+	budget := request.ResourceBudgetPolicy
 	if err := budget.Validate(); err != nil {
 		return nil, invalidParams("%v", err)
 	}
 	if d.settings == nil {
 		return nil, refused(errors.New("this daemon has no settings to store the resource budget in"))
 	}
-	if err := d.settings.setResourceBudget(budget); err != nil {
+	expected := int64(-1)
+	if request.ExpectedVersion != nil {
+		expected = *request.ExpectedVersion
+	}
+	version, err := d.settings.setResourceBudgetAt(budget, expected)
+	if err != nil {
+		if errors.Is(err, errResourceBudgetConflict) {
+			return nil, refused(errors.New("the resource budget changed since it was read; read it again and repeat the change"))
+		}
 		return nil, invalidParams("%v", err)
 	}
 	applied := d.settings.resourceBudget()
@@ -467,11 +510,21 @@ func (d *Daemon) handleResourceBudgetSet(_ context.Context, params json.RawMessa
 		d.governor.setPolicy(applied)
 	}
 	view := client.ResourceBudgetView{
-		Policy: applied,
-		Limits: client.DefaultResourceBudgetLimits(),
+		Policy:  applied,
+		Limits:  client.DefaultResourceBudgetLimits(),
+		Version: version,
 	}.Normalized()
 	d.publish(client.EventResourceBudgetChanged, view)
 	return view, nil
+}
+
+// resourceBudgetSetRequest is the parameter of resource.budget.set: the budget
+// itself, plus the version a caller read when it wants its write to fail instead
+// of overwriting a change it never saw. A caller that leaves the version out
+// replaces the budget as it stands, which is what an older client does.
+type resourceBudgetSetRequest struct {
+	protocol.ResourceBudgetPolicy
+	ExpectedVersion *int64 `json:"expectedVersion,omitempty"`
 }
 
 // handleResourceStatus answers resource.status with what this daemon observes of

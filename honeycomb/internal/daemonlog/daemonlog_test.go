@@ -3,6 +3,7 @@ package daemonlog
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,6 +48,64 @@ func TestTheLogStartsOverWhenItIsFull(t *testing.T) {
 	older, _ := os.ReadFile(path + ".1")
 	if !strings.Contains(string(newest), "number=199") || strings.Contains(string(older), "number=199") {
 		t.Errorf("the newest record is not in the current file")
+	}
+}
+
+// TestARotationThatCanNotMoveAnOldFileSaysSo proves a rotation that could not
+// move the old log aside is reported instead of passing silently: the history
+// the rotation should have kept is gone, and the log says so while it keeps
+// taking records.
+func TestARotationThatCanNotMoveAnOldFileSaysSo(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	path := filepath.Join(dir, "daemon.log")
+	var fallback strings.Builder
+	log, closer, err := Open(path, Options{MaxBytes: 200, Files: 2, Fallback: &fallback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closer.Close() }()
+
+	// A directory under the name of the older log can neither be removed nor be
+	// replaced by the current file, so the rotation cannot complete.
+	blocked := path + ".1"
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "kept"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 100; i++ {
+		log.Info("tick", "number", i)
+	}
+
+	if fallback.Len() != 0 {
+		t.Errorf("records went to the fallback writer: %s", fallback.String())
+	}
+	file, ok := closer.(*rotatingFile)
+	if !ok {
+		t.Fatalf("Open returned a %T, want the log file", closer)
+	}
+	if file.Healthy() {
+		t.Error("the log reports a healthy file after a rotation it could not complete")
+	}
+	problem := file.Problem()
+	if problem == nil {
+		t.Fatal("the log reports no problem after a rotation it could not complete")
+	}
+	if !errors.Is(problem, fs.ErrExist) && !strings.Contains(problem.Error(), "directory") &&
+		!strings.Contains(problem.Error(), "not a directory") && !strings.Contains(problem.Error(), "not empty") {
+		t.Errorf("problem = %v, want the refused rename", problem)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	newest, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(newest), "number=99") {
+		t.Errorf("the current log lost the newest record: %s", newest)
 	}
 }
 

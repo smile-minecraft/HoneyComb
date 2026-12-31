@@ -66,26 +66,17 @@ func PackageDigest(root string) (Digest, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		depth := strings.Count(rel, "/") + 1
-		if entry.Type()&os.ModeSymlink != 0 {
-			if escapesRoot(rootAbs, path) {
-				skipped = append(skipped, rel+": link escapes the package root")
-			} else {
-				skipped = append(skipped, rel+": links are not part of a package digest")
+		if skip, skipSubtree, reason := packageEntrySkip(rootAbs, path, entry); skip {
+			skipped = append(skipped, rel+": "+reason)
+			if skipSubtree {
+				return filepath.SkipDir
 			}
 			return nil
 		}
 		if entry.IsDir() {
-			if skipDirectoryName(entry.Name()) {
-				skipped = append(skipped, rel+": skipped directory")
-				return filepath.SkipDir
-			}
 			if depth >= MaxScanDepth {
 				return fmt.Errorf("%w: %s nests deeper than %d levels", ErrScanDepth, rel, MaxScanDepth)
 			}
-			return nil
-		}
-		if !entry.Type().IsRegular() {
-			skipped = append(skipped, rel+": not a regular file")
 			return nil
 		}
 		if depth > MaxScanDepth {
@@ -131,6 +122,30 @@ func PackageDigest(root string) (Digest, error) {
 	}
 	digest.Sum = "sha256:" + hex.EncodeToString(hash.Sum(nil))
 	return digest, nil
+}
+
+// packageEntrySkip reports whether a directory entry is left out of a skill
+// package. It is the one rule a digest and a copy both follow, so a copy always
+// reproduces exactly what the digest measured: a link is never part of a package
+// and neither is a dependency tree or a dot directory. skipSubtree reports that
+// everything below the entry is left out as well.
+func packageEntrySkip(root, path string, entry fs.DirEntry) (skip, skipSubtree bool, reason string) {
+	if entry.Type()&os.ModeSymlink != 0 {
+		if escapesRoot(root, path) {
+			return true, false, "link escapes the package root"
+		}
+		return true, false, "links are not part of a package"
+	}
+	if entry.IsDir() {
+		if skipDirectoryName(entry.Name()) {
+			return true, true, "skipped directory"
+		}
+		return false, false, ""
+	}
+	if !entry.Type().IsRegular() {
+		return true, false, "not a regular file"
+	}
+	return false, false, ""
 }
 
 // escapesRoot reports whether a link leaves the tree it lives in. A link that

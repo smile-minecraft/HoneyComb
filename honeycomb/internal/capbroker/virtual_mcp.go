@@ -208,7 +208,7 @@ func (v *VirtualMCP) dispatch(ctx context.Context, sess SessionContext, req rpcR
 	case "tools/call":
 		return v.callTool(ctx, sess, req.Params)
 	case SkillToolName:
-		return v.skillLoadMethod(req.Params)
+		return v.skillLoadMethod(ctx, sess, req.Params)
 	default:
 		return nil, &rpcError{
 			Code:    codeMethodNotFound,
@@ -263,8 +263,12 @@ func errorToRPCError(err error) *rpcError {
 	}
 }
 
-// skillLoadMethod implements the honeycomb_skill_load JSON-RPC method.
-func (v *VirtualMCP) skillLoadMethod(raw json.RawMessage) (any, *rpcError) {
+// skillLoadMethod implements the honeycomb_skill_load JSON-RPC method. It is not
+// a way around the firewall: the call goes through the same gate as tools/call,
+// so the session is validated, the role and exposure rules of the firewall
+// decide whether the skill may be loaded and a refusal is audited. It answers
+// with the structured skill record the method has always answered with.
+func (v *VirtualMCP) skillLoadMethod(ctx context.Context, sess SessionContext, raw json.RawMessage) (any, *rpcError) {
 	var params struct {
 		Name  string `json:"name"`
 		Layer string `json:"layer"`
@@ -275,11 +279,32 @@ func (v *VirtualMCP) skillLoadMethod(raw json.RawMessage) (any, *rpcError) {
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "capbroker: invalid skill params: " + err.Error()}
 	}
+	gated, err := v.fw.CallTool(ctx, sess, SkillToolName, map[string]any{"name": params.Name, "layer": params.Layer})
+	if err != nil {
+		return nil, errorToRPCError(err)
+	}
+	if gated.IsError {
+		return nil, &rpcError{Code: codeInvalidParams, Message: toolResultText(gated)}
+	}
+	// The gate answered with the body the tool hands a model. The method answers
+	// with the structured record of the same skill, so the lookup is repeated
+	// after the firewall allowed it.
 	result, err := v.loadSkill(params.Name, params.Layer)
 	if err != nil {
 		return nil, &rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 	return result, nil
+}
+
+// toolResultText is the text of a tool result, one content block per line.
+func toolResultText(result ToolResult) string {
+	parts := make([]string, 0, len(result.Content))
+	for _, block := range result.Content {
+		if block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // skillLoadTool implements honeycomb_skill_load when it is invoked through

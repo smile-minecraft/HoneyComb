@@ -833,3 +833,45 @@ func TestTokenFromPath(t *testing.T) {
 		})
 	}
 }
+
+// TestVirtualMCPSkillMethodGoesThroughTheFirewall proves the honeycomb_skill_load
+// method is not a way around the gate: when the firewall does not expose the
+// skill tool the method refuses instead of loading the skill itself.
+func TestVirtualMCPSkillMethodGoesThroughTheFirewall(t *testing.T) {
+	rig := newVMCRig(t)
+	dropBuiltin(t, rig.fw, SkillToolName)
+
+	resp, envelope, raw := rig.post(rig.bot.Token, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  SkillToolName,
+		"params":  map[string]any{"name": "go-testing"},
+	})
+	_ = resp.Body.Close()
+	if envelope.Error == nil {
+		t.Fatalf("envelope = %s, want the firewall refusal", raw)
+	}
+	if envelope.Error.Code != codeInvalidParams {
+		t.Fatalf("error code = %d, want %d", envelope.Error.Code, codeInvalidParams)
+	}
+	if strings.Contains(string(raw), "table driven") {
+		t.Fatalf("the method answered with the skill body: %s", raw)
+	}
+}
+
+// dropBuiltin removes one builtin from a firewall, which is how a firewall that
+// does not expose a tool looks from the inside.
+func dropBuiltin(t *testing.T, fw *Firewall, name string) {
+	t.Helper()
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	kept := make([]BuiltinTool, 0, len(fw.builtins))
+	for _, tool := range fw.builtins {
+		if tool.Name == name {
+			continue
+		}
+		kept = append(kept, tool)
+	}
+	fw.builtins = kept
+	delete(fw.handlers, name)
+}

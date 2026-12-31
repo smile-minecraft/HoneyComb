@@ -238,6 +238,12 @@ func (e *Engine) syncLocked(desired []string) (Result, error) {
 	if !found {
 		receipt = Receipt{Version: receiptVersion}
 	}
+	if receipt.TargetDir != "" && !samePath(receipt.TargetDir, e.target) {
+		// A receipt that names another folder is not a record of this skills
+		// directory, so nothing it names may be removed here.
+		result.Warnings = append(result.Warnings, "the placement receipt names another skills directory; its entries were ignored")
+		receipt.Entries = nil
+	}
 	prior := make(map[string]ReceiptEntry, len(receipt.Entries))
 	for _, entry := range receipt.Entries {
 		prior[entry.Name] = entry
@@ -438,7 +444,9 @@ func (e *Engine) placeOne(name string, prior ReceiptEntry, hasPrior bool) (Item,
 	mechanism := MechanismCopy
 	switch e.mode {
 	case ModeCopyOnly:
-		if err := e.placeCopy(pkg, target, state.exists); err != nil {
+		copyWarnings, err := e.placeCopy(pkg, target, state.exists)
+		warnings = append(warnings, copyWarnings...)
+		if err != nil {
 			return Item{Name: name, Status: StatusFailed, Reason: err.Error()}, nil, warnings
 		}
 	default:
@@ -448,7 +456,9 @@ func (e *Engine) placeOne(name string, prior ReceiptEntry, hasPrior bool) (Item,
 			break
 		}
 		warnings = append(warnings, fmt.Sprintf("%s: link unavailable, falling back to a verified copy: %v", name, aliasErr))
-		if err := e.placeCopy(pkg, target, state.exists); err != nil {
+		copyWarnings, err := e.placeCopy(pkg, target, state.exists)
+		warnings = append(warnings, copyWarnings...)
+		if err != nil {
 			return Item{Name: name, Status: StatusFailed, Reason: err.Error()}, nil, warnings
 		}
 	}
@@ -479,55 +489,71 @@ func (e *Engine) placeAlias(pkg Package, target string, exists bool) error {
 }
 
 // placeCopy publishes a copy of the canonical package, but only after the copy
-// digest proves it is byte for byte the same package.
-func (e *Engine) placeCopy(pkg Package, target string, exists bool) error {
+// digest proves it is byte for byte the same package. It reports the entries the
+// copy left out, which are the ones the package digest leaves out as well.
+func (e *Engine) placeCopy(pkg Package, target string, exists bool) ([]string, error) {
 	stage := target + stageMarker + randomSuffix()
 	if err := removeAllForce(stage); err != nil {
-		return fmt.Errorf("skillplacement: clear staging directory: %w", err)
+		return nil, fmt.Errorf("skillplacement: clear staging directory: %w", err)
 	}
-	if err := copyTree(pkg.Dir, stage); err != nil {
+	warnings, err := copyTree(pkg.Dir, stage)
+	if err != nil {
 		_ = removeAllForce(stage)
-		return fmt.Errorf("skillplacement: copy %s: %w", pkg.Name, err)
+		return nil, fmt.Errorf("skillplacement: copy %s: %w", pkg.Name, err)
 	}
 	copied, err := PackageDigest(stage)
 	if err != nil {
 		_ = removeAllForce(stage)
-		return fmt.Errorf("skillplacement: digest %s copy: %w", pkg.Name, err)
+		return nil, fmt.Errorf("skillplacement: digest %s copy: %w", pkg.Name, err)
 	}
 	if copied.Sum != pkg.Digest {
 		_ = removeAllForce(stage)
-		return fmt.Errorf("%w: %s copied %s, canonical %s", ErrDigestMismatch, pkg.Name, copied.Sum, pkg.Digest)
+		return nil, fmt.Errorf("%w: %s copied %s, canonical %s", ErrDigestMismatch, pkg.Name, copied.Sum, pkg.Digest)
 	}
 	if !exists {
 		if err := os.Rename(stage, target); err != nil {
 			_ = removeAllForce(stage)
-			return fmt.Errorf("skillplacement: publish %s: %w", target, err)
+			return nil, fmt.Errorf("skillplacement: publish %s: %w", target, err)
 		}
-		return nil
+		return warnings, nil
 	}
 	trash := target + trashMarker + randomSuffix()
 	if err := os.Rename(target, trash); err != nil {
 		_ = removeAllForce(stage)
-		return fmt.Errorf("skillplacement: move aside %s: %w", target, err)
+		return nil, fmt.Errorf("skillplacement: move aside %s: %w", target, err)
 	}
 	if err := os.Rename(stage, target); err != nil {
 		// Put the previous content back so the account is never left empty.
 		_ = os.Rename(trash, target)
 		_ = removeAllForce(stage)
-		return fmt.Errorf("skillplacement: publish %s: %w", target, err)
+		return nil, fmt.Errorf("skillplacement: publish %s: %w", target, err)
 	}
 	_ = removeAllForce(trash)
-	return nil
+	return warnings, nil
 }
 
 // removeOrphan cleans up a skill this engine placed earlier that is no longer
 // wanted. It only removes something it can still prove it owns.
 func (e *Engine) removeOrphan(entry ReceiptEntry) (Item, bool) {
+	item := Item{Name: entry.Name, Mechanism: entry.Mechanism, Digest: entry.Digest}
+	// The receipt is a state file in the data directory, so what it names is
+	// checked before anything is removed: an entry this engine did not place is
+	// refused instead of trusted.
+	expected := filepath.Join(e.target, entry.Name)
+	if err := ValidateSkillName(entry.Name); err != nil {
+		item.Status = StatusConflict
+		item.Reason = "the receipt names a skill this engine does not own"
+		return item, false
+	}
 	target := entry.Target
 	if target == "" {
-		target = filepath.Join(e.target, entry.Name)
+		target = expected
 	}
-	item := Item{Name: entry.Name, Mechanism: entry.Mechanism, Digest: entry.Digest}
+	if !samePath(target, expected) {
+		item.Status = StatusConflict
+		item.Reason = "the receipt names a folder outside the skills directory of this account"
+		return item, false
+	}
 	info, err := os.Lstat(target)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

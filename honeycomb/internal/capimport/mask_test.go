@@ -206,3 +206,141 @@ func TestCandidateSecretsNeverSerialize(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskArgsMasksCredentialArguments(t *testing.T) {
+	t.Parallel()
+	token := "sk-" + strings.Repeat("a", 16)
+	args := []string{
+		"-y", "@scope/server",
+		"--api-key", "plain-flag-value",
+		"--token=" + strings.Repeat("b", 12),
+		"-e", "GITHUB_TOKEN=" + strings.Repeat("c", 12),
+		token,
+		"--port", "3000",
+	}
+
+	masked := MaskArgs(args)
+
+	want := []string{
+		"-y", "@scope/server",
+		"--api-key", MaskedValue,
+		"--token=" + MaskedValue,
+		"-e", "GITHUB_TOKEN=" + MaskedValue,
+		MaskedValue,
+		"--port", "3000",
+	}
+	if strings.Join(masked.Preview, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("preview = %q, want %q", masked.Preview, want)
+	}
+	wantIndexes := []int{3, 4, 6, 7}
+	if len(masked.SecretIndexes) != len(wantIndexes) {
+		t.Fatalf("SecretIndexes = %v, want %v", masked.SecretIndexes, wantIndexes)
+	}
+	for i, index := range wantIndexes {
+		if masked.SecretIndexes[i] != index {
+			t.Fatalf("SecretIndexes = %v, want %v", masked.SecretIndexes, wantIndexes)
+		}
+	}
+	if got := masked.Secrets["3"]; got != "plain-flag-value" {
+		t.Errorf("secrets[3] = %q, want the value of the credential flag", got)
+	}
+	if got := masked.Secrets["7"]; got != token {
+		t.Errorf("secrets[7] = %q, want the raw token", got)
+	}
+	if _, leaked := masked.Secrets["8"]; leaked {
+		t.Error("secrets captured the port argument")
+	}
+}
+
+func TestMaskArgsOfAnEmptyListIsEmpty(t *testing.T) {
+	t.Parallel()
+	masked := MaskArgs(nil)
+	if masked.Preview != nil || masked.Secrets != nil || masked.SecretIndexes != nil {
+		t.Errorf("MaskArgs(nil) = %+v, want the zero value", masked)
+	}
+}
+
+func TestMaskURLMasksQueryCredentialsAndPassword(t *testing.T) {
+	t.Parallel()
+	raw := "https://ada:" + strings.Repeat("p", 10) + "@mcp.example.test/sse?api_key=" + strings.Repeat("k", 16) + "&sse=true"
+
+	masked := MaskURL(raw)
+
+	if !masked.Masked || masked.Secret != raw {
+		t.Fatalf("MaskURL(%q) = %+v, want the raw URL kept as the secret", raw, masked)
+	}
+	for _, leaked := range []string{strings.Repeat("p", 10), strings.Repeat("k", 16)} {
+		if strings.Contains(masked.Preview, leaked) {
+			t.Errorf("preview = %q, leaked %q", masked.Preview, leaked)
+		}
+	}
+	if !strings.Contains(masked.Preview, "sse=true") {
+		t.Errorf("preview = %q, want the plain query parameter kept", masked.Preview)
+	}
+	if !strings.Contains(masked.Preview, "mcp.example.test/sse") {
+		t.Errorf("preview = %q, want the endpoint kept", masked.Preview)
+	}
+}
+
+func TestMaskURLLeavesAnEndpointWithoutCredentials(t *testing.T) {
+	t.Parallel()
+	const raw = "http://127.0.0.1:8123/mcp?sse=true"
+	masked := MaskURL(raw)
+	if masked.Masked || masked.Secret != "" || masked.Preview != raw {
+		t.Fatalf("MaskURL(%q) = %+v, want the URL unchanged", raw, masked)
+	}
+}
+
+func TestIsSecretValueKnowsJWTAndAWSAccessKeys(t *testing.T) {
+	t.Parallel()
+	jwt := "eyJ" + strings.Repeat("a", 10) + "." + strings.Repeat("b", 10) + "." + strings.Repeat("c", 10)
+	aws := "AKIA" + strings.Repeat("Q", 16)
+	for _, value := range []string{jwt, aws} {
+		if !IsSecretValue(value) {
+			t.Errorf("IsSecretValue(%q) = false, want true", value)
+		}
+	}
+	if IsSecretValue("eyJshort") {
+		t.Error("IsSecretValue accepted a value that is not a token")
+	}
+}
+
+func TestFinishMCPMasksArgumentsAndURL(t *testing.T) {
+	t.Parallel()
+	token := "sk-" + strings.Repeat("z", 16)
+	rawURL := "https://mcp.example.test/mcp?api_key=" + strings.Repeat("q", 16)
+	candidate := finishMCP(MCPServerPreview{
+		Name:    "search",
+		Command: "npx",
+		Args:    []string{"-y", "search-mcp", "--api-key", token},
+		URL:     rawURL,
+		Source:  SourceRef{Format: FormatClaudeJSON, Path: "/tmp/claude.json"},
+	}, nil, nil, false)
+
+	if candidate.Preview.Status != StatusReady {
+		t.Fatalf("status = %q, problem = %q, want ready", candidate.Preview.Status, candidate.Preview.Problem)
+	}
+	if got := candidate.Preview.Args[3]; got != MaskedValue {
+		t.Errorf("preview.Args[3] = %q, want %q", got, MaskedValue)
+	}
+	if strings.Contains(candidate.Preview.URL, strings.Repeat("q", 16)) {
+		t.Errorf("preview.URL = %q, leaked the query key", candidate.Preview.URL)
+	}
+	if !candidate.Preview.SecretURL || len(candidate.Preview.SecretArgIndexes) != 1 || candidate.Preview.SecretArgIndexes[0] != 3 {
+		t.Errorf("preview secret markers = %v / %v, want the argument and the url marked",
+			candidate.Preview.SecretArgIndexes, candidate.Preview.SecretURL)
+	}
+	if candidate.Secrets.URL != rawURL || candidate.Secrets.Args["3"] != token {
+		t.Errorf("secrets = %+v, want the raw argument and url", candidate.Secrets)
+	}
+	blob, err := json.Marshal(Report{MCP: MCPScanResult{Servers: []ImportedMCPServer{candidate}}})
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	if strings.Contains(string(blob), token) || strings.Contains(string(blob), strings.Repeat("q", 16)) {
+		t.Errorf("report JSON leaked a raw credential: %s", blob)
+	}
+	if !strings.Contains(string(blob), MaskedValue) {
+		t.Errorf("report JSON holds no masked value: %s", blob)
+	}
+}

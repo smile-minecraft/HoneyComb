@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capimport"
@@ -116,7 +117,7 @@ func (d *Daemon) applyImportMCPServers(result *client.CapabilityImportApplyResul
 			result.Failed = append(result.Failed, client.CapabilityImportFailure{Selection: selection, Error: fmt.Sprintf("no MCP server named %q in the scanned sources", name)})
 			continue
 		}
-		if candidate.Preview.Status != capimport.StatusReady {
+		if !importableMCPStatus(candidate.Preview.Status) {
 			result.Failed = append(result.Failed, client.CapabilityImportFailure{Selection: selection, Error: importCandidateProblem(candidate.Preview.Status, candidate.Preview.Problem)})
 			continue
 		}
@@ -274,10 +275,19 @@ func readImportSkillDocument(path string) (string, error) {
 	return string(raw), nil
 }
 
+// importableMCPStatus reports whether a candidate may be stored. A source that
+// declared a server disabled is imported as a disabled server: the state the
+// source named is the state the store holds.
+func importableMCPStatus(status capimport.Status) bool {
+	return status == capimport.StatusReady || status == capimport.StatusDisabled
+}
+
 // importManagedServer turns one candidate into the server the store holds. The
 // raw credentials the scan captured go into the environment and the headers, and
 // the capability store moves them into the encrypted store when it writes, so no
-// value ever reaches the document.
+// value ever reaches the document. An argument the preview masked and the URL of
+// a masked endpoint are restored from the captured raw values, because a masked
+// argument is not a value any server can run with.
 func importManagedServer(candidate capimport.ImportedMCPServer, id string) ManagedMCPServer {
 	preview := candidate.Preview
 	env := cloneStringMap(preview.Env)
@@ -308,15 +318,38 @@ func importManagedServer(candidate capimport.ImportedMCPServer, id string) Manag
 	}
 	return ManagedMCPServer{
 		ID:       id,
-		Enabled:  true,
+		Enabled:  preview.Status != capimport.StatusDisabled,
 		Command:  preview.Command,
-		Args:     slices.Clone(preview.Args),
-		URL:      preview.URL,
+		Args:     importArgs(preview.Args, candidate.Secrets.Args),
+		URL:      importURL(preview.URL, candidate.Secrets.URL),
 		Env:      env,
 		Headers:  headers,
 		Scopes:   slices.Clone(preview.Scopes),
 		ReadOnly: preview.ReadOnly,
 	}
+}
+
+// importArgs restores the raw arguments a scan masked. An argument no scan key
+// names stays exactly as the preview holds it.
+func importArgs(preview []string, secrets map[string]string) []string {
+	out := slices.Clone(preview)
+	for key, raw := range secrets {
+		index, err := strconv.Atoi(key)
+		if err != nil || index < 0 || index >= len(out) {
+			continue
+		}
+		out[index] = raw
+	}
+	return out
+}
+
+// importURL restores the raw URL of a masked endpoint, so the store holds the
+// endpoint the source named and not a placeholder.
+func importURL(preview, raw string) string {
+	if strings.TrimSpace(raw) != "" {
+		return raw
+	}
+	return preview
 }
 
 // importReadySelections is what an apply without selections stores: every
@@ -327,7 +360,7 @@ func importReadySelections(report capimport.Report) []client.CapabilityImportSel
 	seenMCP := map[string]bool{}
 	for _, server := range report.MCP.Servers {
 		name := server.Preview.Name
-		if server.Preview.Status != capimport.StatusReady || blocked[name] || seenMCP[name] {
+		if !importableMCPStatus(server.Preview.Status) || blocked[name] || seenMCP[name] {
 			continue
 		}
 		seenMCP[name] = true
@@ -507,6 +540,8 @@ func importMCPServerPreview(preview capimport.MCPServerPreview) client.Capabilit
 		ReadOnly:          preview.ReadOnly,
 		SecretEnvKeys:     slices.Clone(preview.SecretEnvKeys),
 		SecretHeaderKeys:  slices.Clone(preview.SecretHeaderKeys),
+		SecretArgIndexes:  slices.Clone(preview.SecretArgIndexes),
+		SecretURL:         preview.SecretURL,
 		BearerTokenEnvVar: preview.BearerTokenEnvVar,
 		Source:            importSourceRef(preview.Source),
 		Status:            string(preview.Status),

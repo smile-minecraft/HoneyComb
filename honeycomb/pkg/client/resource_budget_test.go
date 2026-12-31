@@ -369,3 +369,48 @@ func TestClientResourceBudgetReportsDaemonErrors(t *testing.T) {
 		requireRPCError(t, err, CodeMethodNotFound)
 	}
 }
+
+// TestClientResourceBudgetSetAtSendsTheVersionItRead proves a versioned write
+// carries the version the caller read, so the daemon can refuse a change another
+// writer made in between, and that the answer names the version it now holds.
+func TestClientResourceBudgetSetAtSendsTheVersionItRead(t *testing.T) {
+	api, seen := newResourceBudgetClient(t, map[string]string{
+		MethodResourceBudgetSet: `{"policy":{"upstreamMcpIdleSeconds":900},"version":8}`,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	updated, err := api.ResourceBudgetSetAt(ctx, protocol.ResourceBudgetPolicy{UpstreamMCPIdleSeconds: 900}, 7)
+	if err != nil {
+		t.Fatalf("ResourceBudgetSetAt() error = %v", err)
+	}
+	if updated.Version != 8 {
+		t.Errorf("version = %d, want 8", updated.Version)
+	}
+	var params struct {
+		UpstreamMCPIdleSeconds int    `json:"upstreamMcpIdleSeconds"`
+		ExpectedVersion        *int64 `json:"expectedVersion"`
+	}
+	if err := json.Unmarshal(seen[MethodResourceBudgetSet], &params); err != nil {
+		t.Fatalf("Unmarshal(resource.budget.set params) error = %v", err)
+	}
+	if params.UpstreamMCPIdleSeconds != 900 {
+		t.Errorf("upstreamMcpIdleSeconds = %d, want the budget itself on the wire", params.UpstreamMCPIdleSeconds)
+	}
+	if params.ExpectedVersion == nil || *params.ExpectedVersion != 7 {
+		t.Errorf("expectedVersion = %v, want the version the caller read", params.ExpectedVersion)
+	}
+
+	// An unversioned write carries no version at all, which is what a client that
+	// predates the version sends.
+	if _, err := api.ResourceBudgetSet(ctx, protocol.ResourceBudgetPolicy{UpstreamMCPIdleSeconds: 900}); err != nil {
+		t.Fatalf("ResourceBudgetSet() error = %v", err)
+	}
+	var plain map[string]any
+	if err := json.Unmarshal(seen[MethodResourceBudgetSet], &plain); err != nil {
+		t.Fatalf("Unmarshal(resource.budget.set params) error = %v", err)
+	}
+	if _, present := plain["expectedVersion"]; present {
+		t.Errorf("params = %v, want no expectedVersion on an unversioned write", plain)
+	}
+}

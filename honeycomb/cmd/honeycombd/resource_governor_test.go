@@ -383,8 +383,7 @@ func TestGovernorTakesBackACleanExpiredSubagentWorktree(t *testing.T) {
 	if evicted := d.daemon.agents.EvictIdleLRU(1); evicted != 1 {
 		t.Fatalf("EvictIdleLRU(1) = %d, want the idle subagent process released", evicted)
 	}
-	ageSession(t, d, child.ID, time.Duration(governor.policy().CleanWorktreeTTLSeconds+600)*time.Second)
-	if reaped := governor.reapWorktrees(ctx); reaped != 1 {
+	if reaped := reapAgedWorktrees(t, ctx, d, governor, child.ID); reaped != 1 {
 		t.Fatalf("reapWorktrees() = %d, want the one clean copy", reaped)
 	}
 	if _, err := os.Lstat(folder); !os.IsNotExist(err) {
@@ -528,6 +527,27 @@ func ageSession(t *testing.T, d *agentDaemon, sessionID string, age time.Duratio
 	}
 }
 
+// reapAgedWorktrees ages one conversation past the clean worktree TTL and lets
+// the governor take its copy back.
+//
+// A message the agent of the task delivers in the same moment stamps the
+// conversation again, and a conversation stamped now is not expired: which of
+// the two wins is not what this test is about, so the aging is repeated while the
+// governor still reads the conversation as fresh.
+func reapAgedWorktrees(t *testing.T, ctx context.Context, d *agentDaemon, governor *resourceGovernor, sessionID string) int {
+	t.Helper()
+	age := time.Duration(governor.policy().CleanWorktreeTTLSeconds+600) * time.Second
+	reaped := 0
+	for attempt := 0; attempt < 5; attempt++ {
+		ageSession(t, d, sessionID, age)
+		reaped = governor.reapWorktrees(ctx)
+		if reaped > 0 {
+			return reaped
+		}
+	}
+	return reaped
+}
+
 // writeIn writes a file into a folder of this test.
 func writeIn(t *testing.T, folder, name, text string) {
 	t.Helper()
@@ -650,5 +670,114 @@ func TestGovernorRunsWorkBeeInsideThisProcessWithoutAnExecutable(t *testing.T) {
 	}
 	if sessions := d.daemon.embeddedWorkBeeSessions(); sessions != 1 {
 		t.Fatalf("embedded WorkBee sessions = %d, want the one conversation of this test", sessions)
+	}
+}
+
+// writeSharedToolCache lays down one shared toolchain cache the governor may
+// reclaim, the way toolcacheenv.Prepare writes it.
+func writeSharedToolCache(t *testing.T, root, key string, used time.Time) string {
+	t.Helper()
+	dir := filepath.Join(root, key)
+	if err := os.MkdirAll(filepath.Join(dir, "gocache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".honeycomb-toolcache"), []byte("honeycomb toolcacheenv v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gocache", "entry.bin"), []byte("built"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".last-used"), []byte(used.UTC().Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestGovernorGivesBackTheSharedToolCachesItNoLongerNeeds proves one walk of the
+// governor reclaims the shared toolchain cache of a project nobody touched for
+// long, and keeps the one that is still in use: a daemon that ran for weeks must
+// not hold every toolchain it ever prepared.
+func TestGovernorGivesBackTheSharedToolCachesItNoLongerNeeds(t *testing.T) {
+	ctx := testContext(t)
+	d := budgetDaemon(t)
+	governor := d.daemon.governor
+	root := governor.toolCacheDir()
+	now := governor.clock()
+
+	stale := writeSharedToolCache(t, root, "old-project-aaaaaaaaaaaa", now.Add(-30*24*time.Hour))
+	fresh := writeSharedToolCache(t, root, "fresh-project-bbbbbbbbbbbb", now.Add(-time.Hour))
+
+	governor.walk(ctx)
+
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("the stale shared tool cache survived a walk: %v", err)
+	}
+	if _, err := os.Lstat(fresh); err != nil {
+		t.Fatalf("the shared tool cache still in use was removed: %v", err)
+	}
+}
+
+// budgetWriteParams is one resource.budget.set of a caller that read a version:
+// the budget itself plus the version it expects the daemon to hold.
+type budgetWriteParams struct {
+	protocol.ResourceBudgetPolicy
+	ExpectedVersion *int64 `json:"expectedVersion,omitempty"`
+}
+
+// TestResourceBudgetWriteRefusesAStaleVersion proves two writers that each change
+// one field of one budget do not lose each other's change: a write that expects a
+// version the daemon no longer holds is refused, and the change is repeated on
+// the budget that is stored now.
+func TestResourceBudgetWriteRefusesAStaleVersion(t *testing.T) {
+	ctx := testContext(t)
+	d := budgetDaemon(t)
+
+	var read client.ResourceBudgetView
+	d.call(client.MethodResourceBudgetGet, map[string]any{}, &read)
+	version := read.Version
+
+	// Two writers read the same budget and each changes one field of it.
+	writerA := read.Policy
+	writerA.UpstreamMCPIdleSeconds = 111
+	writerB := read.Policy
+	writerB.LeadIdleSeconds = 777
+
+	var first client.ResourceBudgetView
+	d.call(client.MethodResourceBudgetSet, budgetWriteParams{ResourceBudgetPolicy: writerA, ExpectedVersion: &version}, &first)
+	if first.Version != version+1 {
+		t.Fatalf("version after a write = %d, want %d", first.Version, version+1)
+	}
+
+	// The second writer still expects the version it read, so its write is
+	// refused instead of overwriting the field the first writer changed.
+	stale := version
+	_, err := d.client.Call(ctx, client.MethodResourceBudgetSet, budgetWriteParams{ResourceBudgetPolicy: writerB, ExpectedVersion: &stale})
+	if err == nil {
+		t.Fatal("a write that expected an old version was accepted")
+	}
+	if code := rpcCode(err); code != client.CodeRefused {
+		t.Fatalf("error code = %d, want %d: %v", code, client.CodeRefused, err)
+	}
+
+	var afterRefusal client.ResourceBudgetView
+	d.call(client.MethodResourceBudgetGet, map[string]any{}, &afterRefusal)
+	if afterRefusal.Policy.UpstreamMCPIdleSeconds != 111 {
+		t.Fatalf("the budget after the refused write = %+v, want the accepted change kept", afterRefusal.Policy)
+	}
+	if afterRefusal.Policy.LeadIdleSeconds != read.Policy.LeadIdleSeconds {
+		t.Fatalf("lead idle seconds = %d, want the refused change not applied", afterRefusal.Policy.LeadIdleSeconds)
+	}
+
+	// Reading the budget again and repeating the change lands both changes.
+	repeated := afterRefusal.Policy
+	repeated.LeadIdleSeconds = 777
+	currentVersion := afterRefusal.Version
+	var second client.ResourceBudgetView
+	d.call(client.MethodResourceBudgetSet, budgetWriteParams{ResourceBudgetPolicy: repeated, ExpectedVersion: &currentVersion}, &second)
+	if second.Policy.LeadIdleSeconds != 777 || second.Policy.UpstreamMCPIdleSeconds != 111 {
+		t.Fatalf("budget after the repeated change = %+v, want both fields", second.Policy)
+	}
+	if second.Version != currentVersion+1 {
+		t.Fatalf("version = %d, want %d", second.Version, currentVersion+1)
 	}
 }

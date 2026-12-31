@@ -141,6 +141,11 @@ type settingsState struct {
 	// workers and peer agents, each per session and overall. A settings.json of
 	// an earlier version has none, which reads as the default quota.
 	SwarmQuota *protocol.SwarmConcurrencyPolicy `json:"swarmQuota,omitempty"`
+	// ResourceBudgetVersion counts the resource budget writes this data directory
+	// accepted, so a caller that read a budget can tell whether another one wrote
+	// in between.
+	ResourceBudgetVersion int64 `json:"resourceBudgetVersion,omitempty"`
+
 	// ResourceBudget is the machine-wide resource budget: how long idle agents
 	// and upstream MCP connections may live, how much of a tool result the broker
 	// forwards, how many heavy commands run at once and which shared caches are
@@ -720,17 +725,54 @@ func (s *settingsStore) resourceBudget() protocol.ResourceBudgetPolicy {
 	return resolveResourceBudget(s.state.ResourceBudget)
 }
 
+// errResourceBudgetConflict reports a budget write that expected a version the
+// store no longer holds, which means another writer changed the budget since it
+// was read.
+var errResourceBudgetConflict = errors.New("honeycombd: the resource budget changed since it was read")
+
 // setResourceBudget validates budget and persists it in one atomic write. A
 // budget the protocol refuses is refused here too, so settings.json never holds
 // one this daemon would not apply.
 func (s *settingsStore) setResourceBudget(budget protocol.ResourceBudgetPolicy) error {
+	_, err := s.setResourceBudgetAt(budget, resourceBudgetAnyVersion)
+	return err
+}
+
+// resourceBudgetAnyVersion is the expected version of a write that replaces the
+// budget as it stands.
+const resourceBudgetAnyVersion = int64(-1)
+
+// setResourceBudgetAt validates budget and persists it in one atomic write,
+// which bumps the version of the budget. When expectedVersion names a version
+// the store no longer holds the write is refused with errResourceBudgetConflict
+// and the stored budget is left as it is, so two writers changing two fields of
+// one budget do not lose each other's change.
+func (s *settingsStore) setResourceBudgetAt(budget protocol.ResourceBudgetPolicy, expectedVersion int64) (int64, error) {
 	if err := budget.Validate(); err != nil {
-		return err
+		return 0, err
 	}
 	normalized := budget.Normalize()
-	return s.applySettings(func(state *settingsState) {
+	var version int64
+	err := s.Update(func(state *settingsState) error {
+		if expectedVersion != resourceBudgetAnyVersion && state.ResourceBudgetVersion != expectedVersion {
+			return errResourceBudgetConflict
+		}
 		state.ResourceBudget = cloneResourceBudget(&normalized)
+		state.ResourceBudgetVersion++
+		version = state.ResourceBudgetVersion
+		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return version, nil
+}
+
+// resourceBudgetVersion is the version of the stored budget.
+func (s *settingsStore) resourceBudgetVersion() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.ResourceBudgetVersion
 }
 
 // resolveResourceBudget fills the defaults of a stored budget: an absent one

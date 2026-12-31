@@ -721,6 +721,103 @@ func TestCapabilityImportPreviewAndApply(t *testing.T) {
 	}
 }
 
+// TestCapabilityImportKeepsADisabledServerAndRestoresMaskedArguments proves a
+// server a source declares disabled is imported as a disabled server, and that
+// the argument and the URL the preview masked are stored as the source wrote
+// them: the preview is what a person sees, the store holds what runs.
+func TestCapabilityImportKeepsADisabledServerAndRestoresMaskedArguments(t *testing.T) {
+	apiKey := "sk-" + strings.Repeat("a", 16)
+	started := startTestDaemon(t, nil)
+	cleanupCanonicalSkills(t, started.dir)
+
+	root := t.TempDir()
+	configPath := filepath.Join(root, ".claude.json")
+	config := `{
+  "mcpServers": {
+    "paused": {
+      "command": "mcp-paused",
+      "args": ["--stdio", "--api-key", "` + apiKey + `"],
+      "disabled": true
+    },
+    "remote": {
+      "url": "https://mcp.example.test/sse?api_key=` + apiKey + `",
+      "disabled": true
+    }
+  }
+}`
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	sources := []client.CapabilityImportSource{{Path: configPath, Format: "claude-json", Label: "claude"}}
+
+	previewRaw := capabilityInto(t, started.client, client.MethodCapabilityImportPreview,
+		client.CapabilityImportPreviewParams{Sources: sources}, nil)
+	if strings.Contains(string(previewRaw), apiKey) {
+		t.Fatalf("the preview carries a plaintext credential: %s", previewRaw)
+	}
+	var preview client.CapabilityImportPreviewResult
+	if err := json.Unmarshal(previewRaw, &preview); err != nil {
+		t.Fatalf("decode the preview: %v", err)
+	}
+	if len(preview.MCP.Servers) != 2 {
+		t.Fatalf("the MCP preview = %+v, want both servers", preview.MCP.Servers)
+	}
+	for _, server := range preview.MCP.Servers {
+		if server.Preview.Status != client.CapabilityImportStatusDisabled {
+			t.Fatalf("candidate %s = %q, want disabled", server.Preview.Name, server.Preview.Status)
+		}
+		if server.Preview.Name == "paused" {
+			if got := server.Preview.Args[2]; got != "***" {
+				t.Errorf("the masked argument = %q, want a placeholder", got)
+			}
+			if len(server.Preview.SecretArgIndexes) != 1 || server.Preview.SecretArgIndexes[0] != 2 {
+				t.Errorf("secret argument positions = %v, want the one masked argument", server.Preview.SecretArgIndexes)
+			}
+		}
+		if server.Preview.Name == "remote" && !server.Preview.SecretURL {
+			t.Errorf("the masked url = %q, want it marked", server.Preview.URL)
+		}
+	}
+
+	var applied client.CapabilityImportApplyResult
+	capabilityInto(t, started.client, client.MethodCapabilityImportApply, client.CapabilityImportApplyParams{Sources: sources}, &applied)
+	if len(applied.Imported) != 2 || len(applied.Failed) != 0 {
+		t.Fatalf("the apply imported %+v (failed %+v), want both candidates", applied.Imported, applied.Failed)
+	}
+	stored := map[string]struct {
+		enabled bool
+		args    []string
+		url     string
+	}{}
+	for _, server := range started.daemon.capabilities.Servers() {
+		stored[server.ID] = struct {
+			enabled bool
+			args    []string
+			url     string
+		}{enabled: server.Enabled, args: server.Args, url: server.URL}
+	}
+	paused, ok := stored["paused"]
+	if !ok {
+		t.Fatalf("the disabled server was not stored: %+v", stored)
+	}
+	if paused.enabled {
+		t.Error("the server the source declared disabled was stored enabled")
+	}
+	if len(paused.args) != 3 || paused.args[2] != apiKey {
+		t.Errorf("stored args = %v, want the raw argument the preview masked", paused.args)
+	}
+	remote, ok := stored["remote"]
+	if !ok {
+		t.Fatalf("the disabled remote server was not stored: %+v", stored)
+	}
+	if remote.enabled {
+		t.Error("the remote server the source declared disabled was stored enabled")
+	}
+	if !strings.Contains(remote.url, apiKey) {
+		t.Errorf("stored url = %q, want the raw url the preview masked", remote.url)
+	}
+}
+
 // TestCapabilityMCPTestProbesThroughThePool drives mcp.test against a server that
 // answers in process, so no external program is started.
 func TestCapabilityMCPTestProbesThroughThePool(t *testing.T) {

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/skillplacement"
 )
 
 // Skill scan limits. Both are hard caps: a scan never descends deeper than
@@ -265,8 +267,17 @@ func readSkill(path, root string, source SourceRef) SkillCandidate {
 	if strings.TrimSpace(name) == "" {
 		name = filepath.Base(filepath.Dir(path))
 	}
+	name = strings.TrimSpace(name)
 	candidate.Name = name
 	candidate.Description = description
+	// The name becomes a folder in the canonical store and in every account, so
+	// a name the placement engine would refuse is reported here instead of
+	// being offered as ready and failing at apply time.
+	if err := skillplacement.ValidateSkillName(name); err != nil {
+		candidate.Status = StatusInvalid
+		candidate.Problem = fmt.Sprintf("skill name %v", err)
+		return candidate
+	}
 	candidate.Status = StatusReady
 	return candidate
 }
@@ -284,13 +295,17 @@ func parseSkillFrontMatter(content string) (name, description string, err error)
 	if strings.HasPrefix(rest, "---\n") || rest == "---" {
 		return "", "", nil
 	}
-	end := strings.Index(rest, "\n---")
-	if end < 0 {
-		return "", "", errors.New("unterminated frontmatter block")
+	lines, err := frontMatterLines(rest)
+	if err != nil {
+		return "", "", err
 	}
-	lines := strings.Split(rest[:end], "\n")
 	for i := 0; i < len(lines); i++ {
 		raw := lines[i]
+		if indentWidth(raw) > 0 {
+			// A nested block belongs to the key above it, so a name below
+			// metadata is not the name of the skill.
+			continue
+		}
 		line := strings.TrimSpace(stripYAMLComment(raw))
 		if line == "" || strings.HasPrefix(line, "-") {
 			continue
@@ -314,6 +329,21 @@ func parseSkillFrontMatter(content string) (name, description string, err error)
 		}
 	}
 	return name, description, nil
+}
+
+// frontMatterLines returns the lines of the frontmatter block of a document
+// whose opening fence has already been consumed. The block ends at the first
+// line that is a closing fence of its own: a line holding nothing but three
+// dashes. A description that contains a dash line therefore stays inside the
+// block instead of ending it early.
+func frontMatterLines(rest string) ([]string, error) {
+	lines := strings.Split(rest, "\n")
+	for i, line := range lines {
+		if strings.TrimRight(line, " \t") == "---" {
+			return lines[:i], nil
+		}
+	}
+	return nil, errors.New("unterminated frontmatter block")
 }
 
 // blockScalar reports whether value opens a YAML block scalar and whether the

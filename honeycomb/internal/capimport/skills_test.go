@@ -316,3 +316,67 @@ func TestInspectSkillsNameFallsBackToDirectory(t *testing.T) {
 		t.Errorf("status = %q, want ready (%s)", result.Skills[0].Status, result.Skills[0].Problem)
 	}
 }
+
+// TestInspectSkillsFrontMatterKeepsADashLineInADescription proves the frontmatter
+// block ends at a closing fence of its own: a description that quotes a dash line
+// stays inside the block instead of ending it early and losing the name.
+func TestInspectSkillsFrontMatterKeepsADashLineInADescription(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "skills")
+	writeFixture(t, root, "quoted/SKILL.md", "---\nname: quoted\ndescription: |\n  Run the tool, then print:\n  ---\n  done\n---\n# Quoted\n")
+
+	result := InspectSkills([]SourceRoot{{Path: root, Format: FormatSkillDir}})
+	quoted := findSkill(t, result, "quoted")
+	if quoted.Status != StatusReady {
+		t.Fatalf("status = %q, want ready (%s)", quoted.Status, quoted.Problem)
+	}
+	if !strings.Contains(quoted.Description, "---") || !strings.Contains(quoted.Description, "done") {
+		t.Errorf("description = %q, want the whole quoted block", quoted.Description)
+	}
+}
+
+// TestInspectSkillsNestedNameDoesNotOverrideTheSkillName proves a name nested
+// under another key belongs to that key and not to the skill.
+func TestInspectSkillsNestedNameDoesNotOverrideTheSkillName(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "skills")
+	writeFixture(t, root, "real-name/SKILL.md", "---\nname: real-name\ndescription: a skill\nmetadata:\n  name: nested-name\n  owner: someone\n---\n# Real\n")
+
+	result := InspectSkills([]SourceRoot{{Path: root, Format: FormatSkillDir}})
+	if len(result.Skills) != 1 {
+		t.Fatalf("skills = %d, want 1", len(result.Skills))
+	}
+	if result.Skills[0].Name != "real-name" {
+		t.Errorf("name = %q, want real-name", result.Skills[0].Name)
+	}
+}
+
+// TestInspectSkillsRejectsANameTheStoreWouldRefuse proves a skill whose name could
+// not become a folder is reported invalid by the scan instead of being offered as
+// ready and failing at apply time.
+func TestInspectSkillsRejectsANameTheStoreWouldRefuse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "skills")
+	writeFixture(t, root, "spaced/SKILL.md", "---\nname: not a folder name\ndescription: a skill\n---\n")
+	writeFixture(t, root, "../escape/SKILL.md", "---\nname: ../escape\n---\n")
+
+	result := InspectSkills([]SourceRoot{{Path: root, Format: FormatSkillDir}})
+	spaced := findSkill(t, result, "not a folder name")
+	if spaced.Status != StatusInvalid {
+		t.Errorf("status = %q, want invalid for a name with a space", spaced.Status)
+	}
+	if !strings.Contains(spaced.Problem, "skill name") {
+		t.Errorf("problem = %q, want the name complaint", spaced.Problem)
+	}
+	for _, candidate := range result.Skills {
+		if candidate.Status != StatusInvalid {
+			continue
+		}
+		if !strings.Contains(candidate.Problem, "skill name") && candidate.Name == "../escape" {
+			t.Errorf("candidate %+v, want the escaping name refused", candidate)
+		}
+	}
+}
