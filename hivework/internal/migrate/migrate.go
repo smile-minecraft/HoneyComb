@@ -221,9 +221,20 @@ type session struct {
 	// importedEntries records the memory entries this run wrote, so a missing
 	// version snapshot can be filled in.
 	importedEntries []importedEntry
-	// plannedRevisions tracks entries that already have a planned revision in
-	// a dry run (keyed by "row:<sourceRowID>" or "kn:<knowledgeID>").
-	plannedRevisions map[string]bool
+	// plannedRevisions tracks the versions a dry run would write, keyed by
+	// "row:<sourceRowID>" or "kn:<knowledgeID>" and then by version, so a second
+	// legacy row that resolves to the same entry version is counted as skipped
+	// and ensureRevisionCoverage does not double-count a synthetic baseline.
+	plannedRevisions map[string]map[int64]bool
+	// legacySnapshots holds the snapshot file of every legacy version row, keyed
+	// by legacy entry row id and version.
+	legacySnapshots map[string]map[int64]legacySnapshot
+	// legacyEntryMeta holds the entry level content of every legacy memory
+	// entry, so a version row inherits what the version table did not keep.
+	legacyEntryMeta map[string]legacyEntryMeta
+	// entryRowKnowledgeIDs maps a legacy entry row id to its knowledge id, so a
+	// dry run knows which target entry the versions of that row belong to.
+	entryRowKnowledgeIDs map[string]string
 	// projects records the destination projects this run created, aligned or
 	// already mapped, so a dry run resolves them without rows and a later row
 	// aligns with a project this run planned.

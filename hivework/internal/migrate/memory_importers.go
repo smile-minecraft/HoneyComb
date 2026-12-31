@@ -24,6 +24,12 @@ func (s *session) importKnowledge(ctx context.Context) error {
 	}
 	report := s.builder.table(table, knowledgeTableName)
 
+	// The snapshot index is loaded first: when a legacy export keeps the body of
+	// a version in an external file, both the entry body and every version
+	// snapshot are restored from that file.
+	if err := s.loadLegacySnapshots(ctx); err != nil {
+		return err
+	}
 	if err := s.importKnowledgeEntries(ctx, report, rows); err != nil {
 		return err
 	}
@@ -47,6 +53,8 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 			s.builder.warn("%s: row %d has no knowledge id", table, index+1)
 			continue
 		}
+		s.rememberEntryRowKnowledgeID(record.text("id"), knowledgeID)
+		s.rememberLegacyEntryMeta(record, knowledgeID)
 		if target, mapped, err := s.lookupMapping(ctx, table, knowledgeID); err != nil {
 			return err
 		} else if mapped {
@@ -116,15 +124,41 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 		createdAt := s.sourceTime(record.text("created_at", "createdAt"))
 		updatedAt := s.sourceTime(record.text("updated_at", "updatedAt", "created_at"))
 
+		// The legacy export keeps no body on the entry: its content lives in the
+		// snapshot file of the version the entry currently points at.
+		body := record.text("body", "content")
+		if strings.TrimSpace(body) == "" && len(s.legacySnapshots) > 0 {
+			restored, err := s.entrySnapshotBody(record, version)
+			if err != nil {
+				s.builder.warn("%s: entry %q: cannot restore its body from the legacy snapshot: %v",
+					table, knowledgeID, err)
+			} else {
+				body = restored
+			}
+		}
+
+		// The JSON list columns are read before the insert: a malformed legacy
+		// value skips the row with a warning instead of importing an empty list.
+		scopePaths, ok := s.importJSONList(record, table, "entry", knowledgeID, "scope_paths", "scopePaths")
+		if !ok {
+			report.Failed++
+			continue
+		}
+		tags, ok := s.importJSONList(record, table, "entry", knowledgeID, "tags")
+		if !ok {
+			report.Failed++
+			continue
+		}
+
 		result, err := s.exec(ctx, `
 			INSERT INTO knowledge_entries (knowledge_id, layer, domain_id, project_id, kind, type,
 				title, description, body, scope_paths, tags, pinned, status, current_version,
 				created_at, updated_at, created_by, updated_by)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			knowledgeID, layer, nullable(domainID), nullable(projectID), kind, knowledgeType,
-			title, record.text("description", "summary"), record.text("body", "content"),
-			record.jsonList("scope_paths", "scopePaths"),
-			record.jsonList("tags"),
+			title, record.text("description", "summary"), body,
+			scopePaths,
+			tags,
 			boolToInt(record.boolean("pinned")),
 			status, version,
 			createdAt, updatedAt,
@@ -155,9 +189,9 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 			currentVersion: version,
 			title:          title,
 			description:    record.text("description", "summary"),
-			body:           record.text("body", "content"),
-			scopePaths:     record.jsonList("scope_paths", "scopePaths"),
-			tags:           record.jsonList("tags"),
+			body:           body,
+			scopePaths:     scopePaths,
+			tags:           tags,
 			updatedBy:      record.text("updated_by", "updatedBy", "actor"),
 			updatedAt:      updatedAt,
 		})
@@ -189,6 +223,12 @@ func (s *session) rememberExistingEntryRowID(ctx context.Context, record row, ta
 	err := s.queryRow(ctx, `SELECT id FROM knowledge_entries WHERE knowledge_id = ?`, targetKnowledgeID).Scan(&rowID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			if s.dryRun {
+				// A dry run writes no row, so the entry is remembered without an
+				// id: a version row that names the entry by its legacy row id
+				// still resolves instead of being reported as broken.
+				s.sourceEntryIDs[sourceRowID] = 0
+			}
 			return nil
 		}
 		return fmt.Errorf("migrate: lookup knowledge entry %q: %w", targetKnowledgeID, err)
@@ -276,19 +316,26 @@ func (s *session) importKnowledgeRevisions(ctx context.Context) error {
 			report.Failed++
 			continue
 		}
+		// The content is resolved before anything is written, so a version whose
+		// content cannot be restored is reported the same way in a dry run and in
+		// a real run, and an empty snapshot is never written.
+		snapshot, err := s.revisionContent(record, version)
+		if err != nil {
+			report.Failed++
+			s.builder.warn("%s: row %d: %v", table, index+1, err)
+			continue
+		}
 		if entryRowID == 0 {
 			// A dry run cannot allocate row ids, so the snapshot is counted but
-			// not written; record coverage so ensureRevisionCoverage does not
-			// double-count a synthetic baseline snapshot.
-			if s.plannedRevisions == nil {
-				s.plannedRevisions = map[string]bool{}
+			// not written. A version another legacy row already planned for the
+			// same entry counts as skipped, the way a real run skips the version
+			// it already wrote.
+			keys := s.plannedRevisionKeys(record)
+			if s.plannedRevision(keys, version) {
+				report.Skipped++
+				continue
 			}
-			if sourceEntryRowID := strings.TrimSpace(record.text("entry_id", "entryId")); sourceEntryRowID != "" {
-				s.plannedRevisions["row:"+sourceEntryRowID] = true
-			}
-			if knowledgeID := strings.TrimSpace(record.text("knowledge_id", "knowledgeId")); knowledgeID != "" {
-				s.plannedRevisions["kn:"+knowledgeID] = true
-			}
+			s.planRevision(keys, version)
 			report.Migrated++
 			continue
 		}
@@ -306,19 +353,117 @@ func (s *session) importKnowledgeRevisions(ctx context.Context) error {
 				scope_paths, tags, updated_by, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			entryRowID, version,
-			record.text("title"),
-			record.text("description"),
-			record.text("body", "content"),
-			record.jsonList("scope_paths", "scopePaths"),
-			record.jsonList("tags"),
-			record.text("updated_by", "updatedBy", "actor"),
-			s.sourceTime(record.text("created_at", "createdAt")),
+			snapshot.title, snapshot.description, snapshot.body,
+			snapshot.scopePaths, snapshot.tags, snapshot.updatedBy, snapshot.createdAt,
 		); err != nil {
 			return fmt.Errorf("migrate: insert knowledge revision: %w", err)
 		}
 		report.Migrated++
 	}
 	return nil
+}
+
+// revisionContent resolves the content of one legacy version row: the text
+// columns the legacy version table kept, and the snapshot file the row names
+// when it kept none of them.
+func (s *session) revisionContent(record row, version int64) (legacyRevision, error) {
+	meta, hasMeta := s.legacyEntryMetaOf(record)
+	scopePaths, err := record.jsonList("scope_paths", "scopePaths")
+	if err != nil {
+		return legacyRevision{}, err
+	}
+	tags, err := record.jsonList("tags")
+	if err != nil {
+		return legacyRevision{}, err
+	}
+	content := legacyRevision{
+		title:       strings.TrimSpace(record.text("title", "name")),
+		description: record.text("description"),
+		body:        record.text("body", "content"),
+		scopePaths:  scopePaths,
+		tags:        tags,
+		updatedBy:   record.text("updated_by", "updatedBy", "actor"),
+		createdAt:   s.sourceTime(record.text("created_at", "createdAt")),
+	}
+	if hasMeta {
+		// The version table of a newer legacy export keeps neither the title nor
+		// the lists of a version: they come from the entry the version belongs to.
+		if content.title == "" {
+			content.title = meta.title
+		}
+		if content.description == "" {
+			content.description = meta.description
+		}
+		if content.updatedBy == "" {
+			content.updatedBy = meta.updatedBy
+		}
+		if content.scopePaths == "[]" {
+			content.scopePaths = meta.scopePaths
+		}
+		if content.tags == "[]" {
+			content.tags = meta.tags
+		}
+	}
+	if strings.TrimSpace(content.body) == "" {
+		snapshot, ok := s.revisionSnapshotOf(record, version)
+		switch {
+		case ok:
+			restored, err := readSnapshot(snapshot)
+			if err != nil {
+				return legacyRevision{}, fmt.Errorf("version %d: %w", version, err)
+			}
+			content.body = restored
+		case len(s.legacySnapshots) > 0:
+			return legacyRevision{}, fmt.Errorf("version %d names no snapshot file to restore its content from", version)
+		}
+	}
+	if content.title == "" {
+		return legacyRevision{}, fmt.Errorf("version %d kept no title and its entry names none", version)
+	}
+	return content, nil
+}
+
+// plannedRevisionKeys names the entry a legacy version row belongs to: the
+// legacy row id of its entry and the knowledge id that entry carries, so two
+// legacy rows of the same entry share a key.
+func (s *session) plannedRevisionKeys(record row) []string {
+	keys := make([]string, 0, 2)
+	entryRowID := strings.TrimSpace(record.text("entry_id", "entryId"))
+	if entryRowID != "" {
+		keys = append(keys, "row:"+entryRowID)
+	}
+	knowledgeID := strings.TrimSpace(record.text("knowledge_id", "knowledgeId"))
+	if knowledgeID == "" {
+		knowledgeID = s.entryRowKnowledgeIDs[entryRowID]
+	}
+	if knowledgeID != "" {
+		keys = append(keys, "kn:"+knowledgeID)
+	}
+	return keys
+}
+
+// planRevision records that a dry run would write one version of an entry.
+func (s *session) planRevision(keys []string, version int64) {
+	if s.plannedRevisions == nil {
+		s.plannedRevisions = map[string]map[int64]bool{}
+	}
+	for _, key := range keys {
+		if s.plannedRevisions[key] == nil {
+			s.plannedRevisions[key] = map[int64]bool{}
+		}
+		s.plannedRevisions[key][version] = true
+	}
+}
+
+// plannedRevision reports whether a dry run already planned one version of an
+// entry under any of its keys.
+func (s *session) plannedRevision(keys []string, version int64) bool {
+	for _, key := range keys {
+		if s.plannedRevisions[key][version] {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveRevisionTarget resolves the destination entry row id and version of one
@@ -438,8 +583,8 @@ func (s *session) ensureRevisionCoverage(ctx context.Context) error {
 	report := s.builder.table(s.knowledgeTable, revisionsTableName)
 	for _, entry := range s.importedEntries {
 		if entry.rowID == 0 {
-			if s.plannedRevisions["kn:"+entry.knowledgeID] ||
-				(entry.sourceRowID != "" && s.plannedRevisions["row:"+entry.sourceRowID]) {
+			if len(s.plannedRevisions["kn:"+entry.knowledgeID]) > 0 ||
+				(entry.sourceRowID != "" && len(s.plannedRevisions["row:"+entry.sourceRowID]) > 0) {
 				continue
 			}
 			report.Migrated++
@@ -577,6 +722,20 @@ func (s *session) importSignals(ctx context.Context) error {
 // signalContentLimit is the longest signal content the schema accepts.
 const signalContentLimit = 2000
 
+// telemetryCounterColumns lists the run telemetry columns that hold a counter, so
+// a legacy database that stored one as text still imports as a number into the
+// STRICT destination table.
+var telemetryCounterColumns = map[string]bool{
+	"duration_ms": true, "steps": true, "max_steps": true,
+	"input_tokens": true, "cache_read_tokens": true, "cache_write_tokens": true,
+	"output_tokens": true, "prefix_drift_count": true, "broker_cache_hits": true,
+	"broker_cache_misses": true, "broker_cache_rejections": true,
+	"codemode_search_calls": true, "codemode_exec_calls": true, "codemode_host_calls": true,
+	"preflight_rejects": true, "sandbox_oom_kills": true, "sandbox_timeouts": true,
+	"output_spill_count": true, "policy_denies": true, "loop_breaker_trips": true,
+	"compaction_count": true, "exec_queue_wait_ms": true, "ram_throttle_ms": true,
+}
+
 // telemetryColumns lists the destination run telemetry columns a legacy row can
 // fill. ingested_at and raw_json are added separately.
 var telemetryColumns = []string{
@@ -590,6 +749,51 @@ var telemetryColumns = []string{
 	"preflight_rejects", "sandbox_oom_kills", "sandbox_timeouts", "output_spill_count",
 	"policy_denies", "loop_breaker_trips", "compaction_count", "exec_queue_wait_ms",
 	"ram_throttle_ms",
+}
+
+// telemetryValue renders one legacy telemetry column for the STRICT destination
+// table: a timestamp is normalized to the store layout, a counter or a cost is
+// bound as a number, and a scope identifier goes through the id mappings. A
+// value that cannot be rendered keeps the destination default and is reported,
+// so one unreadable column never aborts the whole migration.
+func (s *session) telemetryValue(ctx context.Context, table, runID string, record row, column string) (any, bool) {
+	value, has := record.raw(column)
+	if !has {
+		return nil, false
+	}
+	switch column {
+	case "project_id":
+		return nullable(s.mappedID(ctx, s.projectTable, stringify(value))), true
+	case "work_id":
+		return nullable(s.mappedID(ctx, s.workTable, stringify(value))), true
+	case "started_at", "ended_at":
+		text := strings.TrimSpace(stringify(value))
+		if text == "" {
+			return nil, false
+		}
+		parsed, ok := parseSourceTime(text)
+		if !ok {
+			s.builder.warn("%s: run %q: %s %q is not a timestamp; imported as NULL", table, runID, column, text)
+			return nil, false
+		}
+		return s.stamp(parsed), true
+	case "estimated_cost_usd":
+		cost, ok := record.number(column)
+		if !ok {
+			s.builder.warn("%s: run %q: %s is not a number; imported as 0", table, runID, column)
+			return nil, false
+		}
+		return cost, true
+	}
+	if telemetryCounterColumns[column] {
+		counter, ok := record.integer(column)
+		if !ok {
+			s.builder.warn("%s: run %q: %s is not a number; imported as 0", table, runID, column)
+			return nil, false
+		}
+		return counter, true
+	}
+	return value, true
 }
 
 // importTelemetry imports the legacy run telemetry table column by column, so a
@@ -638,6 +842,15 @@ func (s *session) importTelemetry(ctx context.Context) error {
 			continue
 		}
 
+		// A duration is a count of milliseconds the destination table checks: a
+		// negative one would fail the insert and roll back the whole migration,
+		// so the row is reported as failed and skipped instead.
+		if duration, hasDuration := record.integer("duration_ms", "durationMs"); hasDuration && duration < 0 {
+			report.Failed++
+			s.builder.warn("%s: run %q skipped because duration_ms is negative (%d)", table, runID, duration)
+			continue
+		}
+
 		columns := make([]string, 0, len(telemetryColumns)+2)
 		placeholders := make([]string, 0, len(telemetryColumns)+2)
 		args := make([]any, 0, len(telemetryColumns)+2)
@@ -652,15 +865,9 @@ func (s *session) importTelemetry(ctx context.Context) error {
 			if column == "run_id" {
 				continue
 			}
-			value, has := record.raw(column)
+			value, has := s.telemetryValue(ctx, table, runID, record, column)
 			if !has {
 				continue
-			}
-			switch column {
-			case "project_id":
-				value = nullable(s.mappedID(ctx, s.projectTable, stringify(value)))
-			case "work_id":
-				value = nullable(s.mappedID(ctx, s.workTable, stringify(value)))
 			}
 			add(column, value)
 		}

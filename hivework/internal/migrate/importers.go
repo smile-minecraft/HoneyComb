@@ -61,6 +61,18 @@ func firstNonEmpty(candidates ...string) string {
 	return ""
 }
 
+// importJSONList reads one JSON list column of a legacy row. A value that opens
+// a JSON array but does not parse is reported as a warning and turns ok false,
+// so the caller skips the row instead of importing an empty list.
+func (s *session) importJSONList(record row, table, noun, id string, aliases ...string) (string, bool) {
+	value, err := record.jsonList(aliases...)
+	if err != nil {
+		s.builder.warn("%s: %s %q skipped because %v", table, noun, id, err)
+		return "[]", false
+	}
+	return value, true
+}
+
 // nullable returns nil for a blank string so a nullable column stores NULL.
 func nullable(value string) any {
 	if strings.TrimSpace(value) == "" {
@@ -547,6 +559,34 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 	verifyAttempts := record.integerOr(0, "verify_attempts", "verifyAttempts")
 	streak := record.integerOr(0, "same_error_streak", "sameErrorStreak")
 
+	// The JSON list columns are read before the insert: a malformed legacy value
+	// skips the row with a warning instead of importing an empty list.
+	nonGoals, ok := s.importJSONList(record, s.workTable, "work", workID, "non_goals", "nonGoals")
+	if !ok {
+		report.Failed++
+		return nil
+	}
+	contextRefs, ok := s.importJSONList(record, s.workTable, "work", workID, "context_refs", "contextRefs")
+	if !ok {
+		report.Failed++
+		return nil
+	}
+	scopePaths, ok := s.importJSONList(record, s.workTable, "work", workID, "scope_paths", "scopePaths")
+	if !ok {
+		report.Failed++
+		return nil
+	}
+	acceptance, ok := s.importJSONList(record, s.workTable, "work", workID, "acceptance", "acceptance_criteria")
+	if !ok {
+		report.Failed++
+		return nil
+	}
+	acceptanceResults, ok := s.importJSONList(record, s.workTable, "work", workID, "acceptance_results", "acceptanceResults")
+	if !ok {
+		report.Failed++
+		return nil
+	}
+
 	if _, err := s.exec(ctx, `
 		INSERT INTO work_items (`+workItemColumns+`)
 		VALUES (`+workItemPlaceholders+`)`,
@@ -556,10 +596,10 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 		priority,
 		nullable(planID),
 		record.text("objective", "description"),
-		record.jsonList("non_goals", "nonGoals"),
-		record.jsonList("context_refs", "contextRefs"),
-		record.jsonList("scope_paths", "scopePaths"),
-		record.jsonList("acceptance", "acceptance_criteria"),
+		nonGoals,
+		contextRefs,
+		scopePaths,
+		acceptance,
 		boolToInt(record.boolean("acceptance_frozen", "acceptanceFrozen")),
 		risk,
 		boolToInt(record.boolean("require_repro", "requireRepro")),
@@ -576,7 +616,7 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 		nullable(verdict),
 		nullable(record.text("reviewed_by", "reviewedBy")),
 		reviewedVersion,
-		record.jsonList("acceptance_results", "acceptanceResults"),
+		acceptanceResults,
 		version,
 		createdAt, updatedAt,
 		record.text("created_by", "createdBy", "actor"),

@@ -399,15 +399,21 @@ func getTelemetryTx(ctx context.Context, tx *sql.Tx, runID string) (protocol.Run
 // telemetryColumns select, back into a protocol record.
 func scanTelemetry(row rowScanner) (protocol.RunTelemetry, error) {
 	var (
-		rec              protocol.RunTelemetry
+		rec protocol.RunTelemetry
+		// Every optional text column is nullable in the schema: a legacy row
+		// imported with an empty source column stores NULL there, so it is
+		// scanned through sql.NullString and read as an empty value.
+		sessionID        sql.NullString
+		projectID        sql.NullString
 		workID           sql.NullString
 		worktreePath     sql.NullString
 		branchName       sql.NullString
 		harness          sql.NullString
 		harnessVersion   sql.NullString
 		model            sql.NullString
+		role             sql.NullString
 		promptPrefixHash sql.NullString
-		startedAt        string
+		startedAt        sql.NullString
 		endedAt          sql.NullString
 		stopReason       sql.NullString
 		baseCommit       sql.NullString
@@ -417,15 +423,15 @@ func scanTelemetry(row rowScanner) (protocol.RunTelemetry, error) {
 	)
 	if err := row.Scan(
 		&rec.RunID,
-		&rec.SessionID,
-		&rec.ProjectID,
+		&sessionID,
+		&projectID,
 		&workID,
 		&worktreePath,
 		&branchName,
 		&harness,
 		&harnessVersion,
 		&model,
-		&rec.Role,
+		&role,
 		&promptPrefixHash,
 		&startedAt,
 		&endedAt,
@@ -462,6 +468,9 @@ func scanTelemetry(row rowScanner) (protocol.RunTelemetry, error) {
 		return protocol.RunTelemetry{}, err
 	}
 
+	rec.SessionID = sessionID.String
+	rec.ProjectID = projectID.String
+	rec.Role = role.String
 	rec.WorkID = workID.String
 	rec.WorktreePath = worktreePath.String
 	rec.BranchName = branchName.String
@@ -474,11 +483,15 @@ func scanTelemetry(row rowScanner) (protocol.RunTelemetry, error) {
 	rec.CompletedCommit = completedCommit.String
 	rec.RawJSON = json.RawMessage(rawJSON)
 
-	started, err := parseTime(startedAt)
-	if err != nil {
-		return protocol.RunTelemetry{}, err
+	// A NULL started_at imports as the zero time: the run is recorded, its
+	// start was simply never captured.
+	if startedAt.Valid && startedAt.String != "" {
+		started, err := parseTime(startedAt.String)
+		if err != nil {
+			return protocol.RunTelemetry{}, err
+		}
+		rec.StartedAt = started
 	}
-	rec.StartedAt = started
 
 	ingested, err := parseTime(ingestedAt)
 	if err != nil {

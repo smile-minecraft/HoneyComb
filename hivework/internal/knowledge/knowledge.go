@@ -273,6 +273,9 @@ func (s *Service) Create(ctx context.Context, in protocol.KnowledgeEntry) (proto
 			CreatedBy:      actor,
 			UpdatedBy:      actor,
 		}
+		if err := validateCandidateEntry(stored); err != nil {
+			return err
+		}
 		return s.appendEntryEvent(ctx, tx, EventKnowledgeCreated, stored, map[string]any{
 			"knowledge_id": knowledgeID,
 			"layer":        string(stored.Layer),
@@ -280,9 +283,6 @@ func (s *Service) Create(ctx context.Context, in protocol.KnowledgeEntry) (proto
 		})
 	})
 	if err != nil {
-		return protocol.KnowledgeEntry{}, err
-	}
-	if err := checkStoredEntry(stored); err != nil {
 		return protocol.KnowledgeEntry{}, err
 	}
 	return stored, nil
@@ -385,6 +385,9 @@ func (s *Service) Update(ctx context.Context, in protocol.KnowledgeEntry) (proto
 		stored.CurrentVersion = nextVersion
 		stored.UpdatedAt = now
 		stored.UpdatedBy = actor
+		if err := validateCandidateEntry(stored); err != nil {
+			return err
+		}
 		return s.appendEntryEvent(ctx, tx, EventKnowledgeUpdated, stored, map[string]any{
 			"knowledge_id": stored.KnowledgeID,
 			"layer":        string(stored.Layer),
@@ -392,9 +395,6 @@ func (s *Service) Update(ctx context.Context, in protocol.KnowledgeEntry) (proto
 		})
 	})
 	if err != nil {
-		return protocol.KnowledgeEntry{}, err
-	}
-	if err := checkStoredEntry(stored); err != nil {
 		return protocol.KnowledgeEntry{}, err
 	}
 	return stored, nil
@@ -449,6 +449,10 @@ func (s *Service) SetStatus(ctx context.Context, knowledgeID string, status prot
 		stored.UpdatedAt = now
 		stored.UpdatedBy = actor
 
+		if err := validateCandidateEntry(stored); err != nil {
+			return err
+		}
+
 		kind := EventKnowledgeActivated
 		if status == protocol.KnowledgeStatusRetired {
 			kind = EventKnowledgeRetired
@@ -463,9 +467,6 @@ func (s *Service) SetStatus(ctx context.Context, knowledgeID string, status prot
 		})
 	})
 	if err != nil {
-		return protocol.KnowledgeEntry{}, err
-	}
-	if err := checkStoredEntry(stored); err != nil {
 		return protocol.KnowledgeEntry{}, err
 	}
 	return stored, nil
@@ -509,6 +510,10 @@ func (s *Service) Pin(ctx context.Context, knowledgeID string, pinned bool, acto
 		stored.UpdatedAt = now
 		stored.UpdatedBy = actor
 
+		if err := validateCandidateEntry(stored); err != nil {
+			return err
+		}
+
 		kind := EventKnowledgeUnpinned
 		if pinned {
 			kind = EventKnowledgePinned
@@ -520,9 +525,6 @@ func (s *Service) Pin(ctx context.Context, knowledgeID string, pinned bool, acto
 		})
 	})
 	if err != nil {
-		return protocol.KnowledgeEntry{}, err
-	}
-	if err := checkStoredEntry(stored); err != nil {
 		return protocol.KnowledgeEntry{}, err
 	}
 	return stored, nil
@@ -729,11 +731,13 @@ func checkEditableScope(in, current protocol.KnowledgeEntry) error {
 	return nil
 }
 
-// checkStoredEntry re-validates a freshly written entry so a broken write is
-// reported here instead of on a later read.
-func checkStoredEntry(entry protocol.KnowledgeEntry) error {
+// validateCandidateEntry rejects an entry that is not valid before it is
+// written. Every write path calls it inside its transaction, so a rejected write
+// rolls back instead of committing an invalid row and reporting the failure
+// afterwards.
+func validateCandidateEntry(entry protocol.KnowledgeEntry) error {
 	if err := entry.Validate(); err != nil {
-		return fmt.Errorf("knowledge: stored entry %q is invalid: %w", entry.KnowledgeID, err)
+		return fmt.Errorf("knowledge: entry %q is invalid: %w", entry.KnowledgeID, err)
 	}
 	return nil
 }
