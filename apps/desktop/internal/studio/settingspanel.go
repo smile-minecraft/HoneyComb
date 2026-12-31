@@ -152,6 +152,7 @@ func (m *Model) settingsView() {
 					m.settingsNavColumn()
 					m.settingsContentColumn(closeSettings)
 				})
+				m.catalogDrawer()
 			})
 			m.botsDeleteConfirmView()
 		})

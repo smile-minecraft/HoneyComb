@@ -160,7 +160,6 @@ func (m *Model) mcpServersSection() {
 	case len(snapshot.Servers) == 0:
 		m.settingsHint("No MCP server yet. Add one here, or import the configuration of another tool.")
 	}
-	m.mcpServerFormView()
 	if len(snapshot.Servers) > 0 {
 		m.catalogList(m.capabilities.mcpFilter, func(query string) int {
 			count := 0
@@ -309,15 +308,16 @@ func (m *Model) mcpServerRow(server daemonlink.ManagedMCPServerView) {
 	})
 }
 
-// mcpServerFormView draws the add or edit form of one MCP server. A secret is
-// write only: the form shows the key names the daemon holds and a mark to
-// forget one, and never a stored value.
+// mcpServerFormView draws the add or edit form of one MCP server inside the
+// right-hand drawer of the settings window, so the server list stays on screen
+// behind it. A secret is write only: the form shows the key names the daemon
+// holds and a mark to forget one, and never a stored value.
 func (m *Model) mcpServerFormView() {
 	form := m.capabilities.mcp
 	if !form.open {
 		return
 	}
-	ui.Column().Label("MCP server form").Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+	ui.Column().Label("MCP server form").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Text(func() string {
 			if form.editing {
 				return m.t("Edit the MCP server")
@@ -426,7 +426,6 @@ func (m *Model) skillsSection() {
 	case len(snapshot.Skills) == 0:
 		m.settingsHint("No skill in the catalog yet. Write one here, or add a folder that holds SKILL.md files.")
 	}
-	m.skillFormView()
 	if len(snapshot.Skills) > 0 {
 		m.catalogList(m.capabilities.skillFilter, func(query string) int {
 			count := 0
@@ -502,13 +501,15 @@ func (m *Model) skillRow(skill daemonlink.SkillSummary) {
 	})
 }
 
-// skillFormView draws the add or edit form of one canonical skill.
+// skillFormView draws the add or edit form of one canonical skill inside the
+// right-hand drawer of the settings window, so the catalog stays on screen
+// behind it.
 func (m *Model) skillFormView() {
 	form := m.capabilities.skill
 	if !form.open {
 		return
 	}
-	ui.Column().Label("Skill form").Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+	ui.Column().Label("Skill form").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Text(func() string {
 			if form.editing {
 				return m.t("Edit the skill")
