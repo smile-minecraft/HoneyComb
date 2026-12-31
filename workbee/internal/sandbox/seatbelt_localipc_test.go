@@ -120,6 +120,18 @@ func TestBuildSeatbeltProfileRejectsTamperedToolCache(t *testing.T) {
 	}
 }
 
+// mustRuleLine returns the first profile line that starts with linePrefix.
+func mustRuleLine(t *testing.T, profile, linePrefix string) string {
+	t.Helper()
+	for _, line := range strings.Split(profile, "\n") {
+		if strings.HasPrefix(line, linePrefix) {
+			return line
+		}
+	}
+	t.Fatalf("profile has no %q rule:\n%s", linePrefix, profile)
+	return ""
+}
+
 func TestBuildSeatbeltProfileToolCacheAndLocalIPC(t *testing.T) {
 	root := t.TempDir()
 	cacheRoot := t.TempDir()
@@ -140,8 +152,8 @@ func TestBuildSeatbeltProfileToolCacheAndLocalIPC(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildSeatbeltProfile: %v", err)
 		}
-		if got, want := strings.Count(profile, `(subpath "`), len(writeDirs); got != want {
-			t.Fatalf("profile subpath count = %d, want %d:\n%s", got, want, profile)
+		if got, want := strings.Count(mustRuleLine(t, profile, "(allow file-write* "), `(subpath "`), len(writeDirs); got != want {
+			t.Fatalf("file-write* subpath count = %d, want %d:\n%s", got, want, profile)
 		}
 		for _, dir := range leaves {
 			if !strings.Contains(profile, `(subpath "`+dir+`")`) {
@@ -194,8 +206,13 @@ func TestBuildSeatbeltProfileToolCacheAndLocalIPC(t *testing.T) {
 				}
 			}
 		}
-		if got, want := strings.Count(profile, `(subpath "`), len(writeDirs)*3; got != want {
-			t.Errorf("profile subpath count = %d, want %d (writes + unix bind + unix outbound):\n%s", got, want, profile)
+		if got, want := strings.Count(mustRuleLine(t, profile, "(allow file-write* "), `(subpath "`), len(writeDirs); got != want {
+			t.Errorf("file-write* subpath count = %d, want %d:\n%s", got, want, profile)
+		}
+		for _, rule := range []string{"(allow network-bind (subpath ", "(allow network-outbound (subpath "} {
+			if got := strings.Count(profile, rule); got != len(writeDirs) {
+				t.Errorf("%q rule count = %d, want %d:\n%s", rule, got, len(writeDirs), profile)
+			}
 		}
 	})
 }
@@ -230,7 +247,7 @@ func TestBuildSeatbeltProfileReviewerToolCacheWritable(t *testing.T) {
 	if !strings.Contains(profile, "(deny file-write*)") {
 		t.Errorf("reviewer profile must deny file writes first:\n%s", profile)
 	}
-	if strings.Contains(profile, policy.WorktreeRoot) {
+	if strings.Contains(profile, fmt.Sprintf("(allow file-write* (subpath %q))", policy.WorktreeRoot)) {
 		t.Errorf("reviewer profile must not allow writes below the worktree root %q:\n%s", policy.WorktreeRoot, profile)
 	}
 	for _, dir := range append([]string{policy.SpillDir}, leaves...) {
@@ -275,8 +292,12 @@ func TestBuildSeatbeltProfileOverlapDoesNotGrantCacheWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("worker BuildSeatbeltProfile with overlapping cache root: %v", err)
 	}
-	if got := strings.Count(profile, `(subpath "`); got != 2 {
-		t.Errorf("worker profile subpath count = %d, want 2 (worktree + spill only):\n%s", got, profile)
+	if got := strings.Count(profile, "(allow file-write*"); got != 1 {
+		t.Errorf("worker profile has %d file-write* allow rules, want 1:\n%s", got, profile)
+	}
+	wantWorkerWrite := "(allow file-write* (subpath \"" + mustCanonical(t, root) + "\") (subpath \"" + mustCanonical(t, spill) + "\"))"
+	if !strings.Contains(profile, wantWorkerWrite) {
+		t.Errorf("worker profile is missing %q, so the overlapping cache root is not the only write target:\n%s", wantWorkerWrite, profile)
 	}
 	reviewerPolicy := workerPolicy
 	reviewerPolicy.Role = RoleReviewer
@@ -285,8 +306,12 @@ func TestBuildSeatbeltProfileOverlapDoesNotGrantCacheWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reviewer BuildSeatbeltProfile with overlapping cache root: %v", err)
 	}
-	if got := strings.Count(profile, `(subpath "`); got != 1 {
-		t.Errorf("reviewer profile subpath count = %d, want 1 (spill only):\n%s", got, profile)
+	if got := strings.Count(profile, "(allow file-write*"); got != 1 {
+		t.Errorf("reviewer profile has %d file-write* allow rules, want 1:\n%s", got, profile)
+	}
+	wantReviewerWrite := "(allow file-write* (subpath \"" + mustCanonical(t, spill) + "\"))"
+	if !strings.Contains(profile, wantReviewerWrite) {
+		t.Errorf("reviewer profile is missing %q:\n%s", wantReviewerWrite, profile)
 	}
 }
 

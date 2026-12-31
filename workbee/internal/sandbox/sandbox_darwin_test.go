@@ -55,14 +55,18 @@ func TestBuildSeatbeltProfileReadOnly(t *testing.T) {
 				`(allow file-write-data (literal "/dev/null"))`,
 				"(allow file-write* (subpath \"" + canonicalSpill + "\"))",
 				"(allow process-exec)",
-				"(allow file-read*)",
+				"(allow file-read-metadata)",
+				"(allow file-read* (subpath \"" + canonicalRoot + "\")",
 				"(allow sysctl-read)",
 			} {
 				if !strings.Contains(profile, want) {
 					t.Fatalf("profile missing %q:\n%s", want, profile)
 				}
 			}
-			if strings.Contains(profile, canonicalRoot) {
+			if strings.Contains(profile, "(allow file-read*)\n") {
+				t.Fatalf("profile must not allow reading every host file:\n%s", profile)
+			}
+			if strings.Contains(profile, "(allow file-write* (subpath \""+canonicalRoot+"\")") {
 				t.Fatalf("read-only profile must not allow writes to worktree root:\n%s", profile)
 			}
 		})
@@ -97,8 +101,8 @@ func TestBuildSeatbeltProfileWritable(t *testing.T) {
 		if !strings.Contains(profile, "(deny network*)") {
 			t.Fatalf("writable profile must deny network:\n%s", profile)
 		}
-		if strings.Count(profile, `(subpath "`) != 2 {
-			t.Fatalf("profile subpath count = %d, want 2:\n%s", strings.Count(profile, `(subpath "`), profile)
+		if got := strings.Count(profile, "(allow file-write*"); got != 1 {
+			t.Fatalf("profile has %d file-write* allow rules, want 1:\n%s", got, profile)
 		}
 	})
 
@@ -110,8 +114,12 @@ func TestBuildSeatbeltProfileWritable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildSeatbeltProfile error: %v", err)
 		}
-		if strings.Count(profile, `(subpath "`) != 1 {
-			t.Fatalf("profile subpath count = %d, want 1:\n%s", strings.Count(profile, `(subpath "`), profile)
+		want := "(allow file-write* (subpath \"" + canonicalRoot + "\"))"
+		if !strings.Contains(profile, want) {
+			t.Fatalf("profile missing %q:\n%s", want, profile)
+		}
+		if got := strings.Count(profile, "(allow file-write*"); got != 1 {
+			t.Fatalf("profile has %d file-write* allow rules, want 1:\n%s", got, profile)
 		}
 	})
 
@@ -124,10 +132,92 @@ func TestBuildSeatbeltProfileWritable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildSeatbeltProfile error: %v", err)
 		}
-		if strings.Count(profile, `(subpath "`) != 1 {
-			t.Fatalf("profile subpath count = %d, want 1:\n%s", strings.Count(profile, `(subpath "`), profile)
+		want := "(allow file-write* (subpath \"" + canonicalRoot + "\"))"
+		if !strings.Contains(profile, want) {
+			t.Fatalf("profile missing %q:\n%s", want, profile)
+		}
+		if got := strings.Count(profile, "(allow file-write*"); got != 1 {
+			t.Fatalf("profile has %d file-write* allow rules, want 1:\n%s", got, profile)
 		}
 	})
+}
+
+func TestBuildSeatbeltProfileReadScope(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		t.Skipf("home directory unavailable: %v", err)
+	}
+	cacheRoot := t.TempDir()
+	h := newTestHarness(t, func(p *Policy) { p.ToolCacheRoot = cacheRoot })
+	t.Cleanup(func() { _ = h.runner.Close() })
+
+	profile, err := BuildSeatbeltProfile(h.runner.policy)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile error: %v", err)
+	}
+	canonicalRoot := mustCanonical(t, h.root)
+	readRule := "(allow file-read*"
+	if strings.Contains(profile, readRule+")") {
+		t.Fatalf("profile still allows every host read:\n%s", profile)
+	}
+	if !strings.Contains(profile, "(allow file-read-metadata)") {
+		t.Fatalf("profile must keep path metadata readable:\n%s", profile)
+	}
+	readLine := mustReadRule(t, profile)
+	wants := []string{
+		"(subpath \"" + canonicalRoot + "\")",
+		"(subpath \"" + mustCanonical(t, h.spill) + "\")",
+	}
+	for _, leaf := range []string{"gocache", "gotmp"} {
+		dir, leafErr := profilePath(h.runner.cache.leaves[leaf])
+		if leafErr != nil {
+			t.Fatalf("resolve %s leaf: %v", leaf, leafErr)
+		}
+		wants = append(wants, "(subpath \""+dir+"\")")
+	}
+	usr, err := profilePath("/usr")
+	if err != nil {
+		t.Fatalf("resolve /usr: %v", err)
+	}
+	wants = append(wants, "(subpath \""+usr+"\")")
+	for _, want := range wants {
+		if !strings.Contains(readLine, want) {
+			t.Fatalf("file-read* rule is missing %q in %q", want, readLine)
+		}
+	}
+	if want := readRule + " (subpath \"" + canonicalRoot + "\")"; !strings.HasPrefix(mustReadRule(t, profile), want) {
+		t.Fatalf("worktree root is not the first readable subpath, want prefix %q:\n%s", want, profile)
+	}
+
+	// Every sensitive home path is denied, and the deny rules come after the
+	// read allows, because seatbelt applies the last matching rule.
+	lastAllow := strings.LastIndex(profile, readRule)
+	for _, rel := range seatbeltSensitiveHomePaths {
+		resolved, resolveErr := profilePath(filepath.Join(home, rel))
+		if resolveErr != nil {
+			t.Fatalf("resolve %s: %v", rel, resolveErr)
+		}
+		deny := "(deny file-read* (subpath \"" + resolved + "\"))"
+		index := strings.Index(profile, deny)
+		if index < 0 {
+			t.Fatalf("profile missing sensitive deny %q:\n%s", deny, profile)
+		}
+		if index < lastAllow {
+			t.Fatalf("sensitive deny %q is overridden by a later read allow:\n%s", deny, profile)
+		}
+	}
+}
+
+// mustReadRule returns the single file-read* allow rule of the profile.
+func mustReadRule(t *testing.T, profile string) string {
+	t.Helper()
+	for _, candidate := range strings.Split(profile, "\n") {
+		if strings.HasPrefix(candidate, "(allow file-read* ") {
+			return candidate
+		}
+	}
+	t.Fatalf("profile has no file-read* allow rule:\n%s", profile)
+	return ""
 }
 
 func TestBuildSeatbeltProfileRejectsUnsafeInput(t *testing.T) {

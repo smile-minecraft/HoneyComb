@@ -23,6 +23,52 @@ const defaultTmpAliasBaseDir = "/tmp"
 // a variable so tests never have to touch /tmp itself.
 var tmpAliasBaseDir = defaultTmpAliasBaseDir
 
+// tmpAliasFallbackBaseDir is the second candidate base for the alias
+// directories. Production leaves it empty so the host TMPDIR is used; tests
+// point it at a throwaway directory.
+var tmpAliasFallbackBaseDir = ""
+
+// tmpAliasBaseDirs returns the candidate parents of the short TMPDIR alias
+// directories in priority order: the configured base (/tmp in production), an
+// explicitly configured fallback, and the host TMPDIR. /tmp gives the shortest
+// path for unix sockets, but a sandbox can deny writes below it, so a runner
+// that cannot use it falls through to the next writable base instead of
+// failing every command.
+func tmpAliasBaseDirs() []string {
+	candidates := []string{tmpAliasBaseDir, tmpAliasFallbackBaseDir, os.TempDir()}
+	bases := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		cleaned := filepath.Clean(trimmed)
+		duplicate := false
+		for _, base := range bases {
+			if base == cleaned {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		bases = append(bases, cleaned)
+	}
+	return bases
+}
+
+// isTmpAliasBase reports whether dir is one of the candidate alias bases.
+func isTmpAliasBase(dir string) bool {
+	cleaned := filepath.Clean(dir)
+	for _, base := range tmpAliasBaseDirs() {
+		if base == cleaned {
+			return true
+		}
+	}
+	return false
+}
+
 func randomAliasSuffix(n int) (string, error) {
 	buf := make([]byte, n)
 	if _, err := rand.Read(buf); err != nil {
@@ -51,7 +97,7 @@ func validTmpAliasParent(path string, uid int) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false
 	}
-	if filepath.Dir(path) != filepath.Clean(tmpAliasBaseDir) {
+	if !isTmpAliasBase(filepath.Dir(path)) {
 		return false
 	}
 	prefix := tmpAliasParentPrefix(uid)
@@ -85,12 +131,12 @@ func validTmpAliasPath(alias, target string, uid int) bool {
 	return err == nil && link == target
 }
 
-// ensureTmpAliasParent returns /tmp/wb<uid> when it is a private directory
+// ensureTmpAliasParentIn returns <base>/wb<uid> when it is a private directory
 // owned by this user. A directory occupied by someone else, a symlink, or a
 // directory with looser permissions is never reused: a fresh random name is
 // created instead.
-func ensureTmpAliasParent(uid int) (string, error) {
-	base := filepath.Join(tmpAliasBaseDir, tmpAliasParentPrefix(uid))
+func ensureTmpAliasParentIn(baseDir string, uid int) (string, error) {
+	base := filepath.Join(baseDir, tmpAliasParentPrefix(uid))
 	if _, err := os.Lstat(base); err == nil {
 		if validTmpAliasParent(base, uid) {
 			return base, nil
@@ -116,7 +162,7 @@ func ensureTmpAliasParent(uid int) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		alt := filepath.Join(tmpAliasBaseDir, tmpAliasParentPrefix(uid)+"-"+suffix)
+		alt := filepath.Join(baseDir, tmpAliasParentPrefix(uid)+"-"+suffix)
 		if err := os.Mkdir(alt, 0o700); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				continue
@@ -128,12 +174,13 @@ func ensureTmpAliasParent(uid int) (string, error) {
 		}
 		return "", fmt.Errorf("%w: tmp alias root %q is not usable", ErrToolCacheUnsafe, alt)
 	}
-	return "", fmt.Errorf("%w: cannot allocate tmp alias root below %q", ErrToolCacheUnsafe, tmpAliasBaseDir)
+	return "", fmt.Errorf("%w: cannot allocate tmp alias root below %q", ErrToolCacheUnsafe, baseDir)
 }
 
-// prepareToolCacheTmpAlias creates a short symlink below /tmp that points at
-// the project's tmp cache leaf. The symlink's directory must be a real 0700
-// directory owned by this user; occupied names get a fresh random alias.
+// prepareToolCacheTmpAlias creates a short symlink below the first writable
+// alias base that points at the project's tmp cache leaf. The symlink's
+// directory must be a real 0700 directory owned by this user; occupied names
+// get a fresh random alias.
 func prepareToolCacheTmpAlias(projectDir, tmpDir string) (string, error) {
 	uid := os.Getuid()
 	aliasFile := filepath.Join(projectDir, toolCacheTmpAliasName)
@@ -147,41 +194,69 @@ func prepareToolCacheTmpAlias(projectDir, tmpDir string) (string, error) {
 		return "", fmt.Errorf("%w: read tmp alias record: %v", ErrToolCacheUnsafe, err)
 	}
 
-	parent, err := ensureTmpAliasParent(uid)
+	alias, err := createTmpAlias(uid, tmpDir)
 	if err != nil {
 		return "", err
 	}
+	if err := writeToolCacheAliasFile(aliasFile, alias+"\n"); err != nil {
+		return "", err
+	}
+	return alias, nil
+}
+
+// createTmpAlias links tmpDir into the first alias base that accepts it end to
+// end. A base can refuse the alias directory or the symlink itself, and a
+// sandbox that denies writes below /tmp refuses both, so each candidate is
+// tried as a whole before the next one.
+func createTmpAlias(uid int, tmpDir string) (string, error) {
+	var firstErr error
+	for _, base := range tmpAliasBaseDirs() {
+		parent, err := ensureTmpAliasParentIn(base, uid)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		alias, err := createTmpAliasIn(parent, uid, tmpDir)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		return alias, nil
+	}
+	if firstErr == nil {
+		firstErr = fmt.Errorf("%w: no usable tmp alias base directory", ErrToolCacheUnsafe)
+	}
+	return "", firstErr
+}
+
+// createTmpAliasIn links tmpDir into parent. An occupied name is never reused
+// or replaced; a fresh random suffix is tried instead.
+func createTmpAliasIn(parent string, uid int, tmpDir string) (string, error) {
 	prefix := tmpAliasEntryName(tmpDir)
 	name := prefix
-	var alias string
 	for i := 0; i < 32; i++ {
 		candidate := filepath.Join(parent, name)
 		symlinkErr := os.Symlink(tmpDir, candidate)
 		if symlinkErr == nil {
-			alias = candidate
-			break
+			return candidate, nil
 		}
 		if !errors.Is(symlinkErr, os.ErrExist) {
 			return "", fmt.Errorf("%w: create tmp alias %q: %v", ErrToolCacheUnsafe, candidate, symlinkErr)
 		}
 		if validTmpAliasPath(candidate, tmpDir, uid) {
-			alias = candidate
-			break
+			return candidate, nil
 		}
-		// The name is occupied by something else; never reuse or replace it.
 		suffix, suffixErr := randomAliasSuffix(4)
 		if suffixErr != nil {
 			return "", suffixErr
 		}
 		name = prefix + "-" + suffix
 	}
-	if alias == "" {
-		return "", fmt.Errorf("%w: cannot allocate tmp alias below %q", ErrToolCacheUnsafe, parent)
-	}
-	if err := writeToolCacheAliasFile(aliasFile, alias+"\n"); err != nil {
-		return "", err
-	}
-	return alias, nil
+	return "", fmt.Errorf("%w: cannot allocate tmp alias below %q", ErrToolCacheUnsafe, parent)
 }
 
 func validToolCacheTmpAlias(projectDir, alias string) bool {

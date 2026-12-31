@@ -502,6 +502,63 @@ func TestDarwinTmpAliasRecordIsNotFollowedLink(t *testing.T) {
 	}
 }
 
+// TestDarwinTmpAliasFallsBackToWritableBase pins the portable fallback: when the
+// primary alias base (/tmp in production) cannot be written, the runner must
+// create the short TMPDIR symlink below the next writable base instead of
+// failing every command.
+func TestDarwinTmpAliasFallsBackToWritableBase(t *testing.T) {
+	primary := t.TempDir()
+	if err := os.Chmod(primary, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(primary, 0o700) })
+	fallback := t.TempDir()
+	previousBase := tmpAliasBaseDir
+	previousFallback := tmpAliasFallbackBaseDir
+	tmpAliasBaseDir = primary
+	tmpAliasFallbackBaseDir = fallback
+	t.Cleanup(func() {
+		tmpAliasBaseDir = previousBase
+		tmpAliasFallbackBaseDir = previousFallback
+	})
+
+	cacheRoot := t.TempDir()
+	root := t.TempDir()
+	h := newTestHarness(t, func(p *Policy) {
+		p.WorktreeRoot = root
+		p.ToolCacheRoot = cacheRoot
+	})
+	t.Cleanup(func() { _ = h.runner.Close() })
+
+	alias := h.runner.cache.tmpAlias
+	if alias == "" {
+		t.Fatal("tmp alias was not prepared")
+	}
+	wantParent := filepath.Join(fallback, tmpAliasParentPrefix(os.Getuid()))
+	if got := filepath.Dir(alias); got != wantParent {
+		t.Fatalf("tmp alias parent = %q, want the fallback base %q", got, wantParent)
+	}
+	if !validToolCacheTmpAlias(h.runner.cache.projectDir, alias) {
+		t.Fatalf("fallback tmp alias %q is not accepted as valid", alias)
+	}
+	env := envValues(t, h.runner.buildEnv(nil))
+	if env["TMPDIR"] != alias {
+		t.Fatalf("TMPDIR = %q, want alias %q", env["TMPDIR"], alias)
+	}
+	if resolved, err := filepath.EvalSymlinks(alias); err != nil || resolved != h.runner.cache.leaves["tmp"] {
+		t.Fatalf("tmp alias resolves to %q, %v; want %q", resolved, err, h.runner.cache.leaves["tmp"])
+	}
+
+	// A recorded alias below the fallback base is reused instead of recreated.
+	again, err := prepareToolCacheTmpAlias(h.runner.cache.projectDir, h.runner.cache.leaves["tmp"])
+	if err != nil {
+		t.Fatalf("prepareToolCacheTmpAlias again: %v", err)
+	}
+	if again != alias {
+		t.Fatalf("recorded fallback alias was not reused: got %q, want %q", again, alias)
+	}
+}
+
 func TestDarwinTmpAliasNameUsesHash(t *testing.T) {
 	name := tmpAliasEntryName("/private/tmp/project/cache/tmp")
 	if len(name) != 12 {
