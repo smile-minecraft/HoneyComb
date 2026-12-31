@@ -83,7 +83,7 @@ func (m *Model) fontPreview() {
 	ui.Row().Label("Message preview").Style(s.Background(m.tok("bgSidebar")), s.Padding(14), s.Gap(12), s.Radius(12), s.Align(s.Center)).Children(func() {
 		ui.Image(fontSampleArt()).Style(s.Width(38), s.Height(38))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text("Codex").Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(assets.MascotDisplayName(assets.MascotOpenAI)).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
 			ui.Text(m.tDyn("Six tasks complete. Ready for review.")).Style(m.bodyText(), s.TextColor(m.tok("textSecondary")))
 		})
 		ui.Text(func() string { return m.tf("%d pt", m.appearance().UIFontSize) }).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
