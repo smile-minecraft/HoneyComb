@@ -101,7 +101,7 @@ func nextMonthlyReset(now time.Time) (time.Time, float64) {
 
 // buildUsageProviderGroups aggregates quota buckets by provider and ensures
 // every active monthly subscription plan displays a Monthly window.
-func buildUsageProviderGroups(snap protocol.UsageAndContextSnapshot, hasSnap bool, plans []daemonlink.SubscriptionPlan, now time.Time) []usageProviderGroup {
+func buildUsageProviderGroups(snap protocol.UsageAndContextSnapshot, hasSnap bool, plans []daemonlink.SubscriptionPlan, now time.Time, t func(string) string) []usageProviderGroup {
 	byID := map[string]*usageProviderGroup{}
 	var order []string
 	ensureGroup := func(rawProvider, displayOverride, tooltip string) *usageProviderGroup {
@@ -145,7 +145,7 @@ func buildUsageProviderGroups(snap protocol.UsageAndContextSnapshot, hasSnap boo
 		if !isSub {
 			continue
 		}
-		tooltip := "Monthly subscription quota resets at the start of each billing cycle."
+		tooltip := t("Monthly subscription quota resets at the start of each billing cycle.")
 		g := ensureGroup(plan.Kind, plan.Name, tooltip)
 		hasMonthly := false
 		for _, b := range g.Buckets {
@@ -294,7 +294,7 @@ func (m *Model) usageModalView() {
 							shell := m.read()
 							m.pal.Get()
 							snap, hasSnap := shell.Usage().Snapshot()
-							groups := buildUsageProviderGroups(snap, hasSnap, m.registry.plans.Get(), m.now())
+							groups := buildUsageProviderGroups(snap, hasSnap, m.registry.plans.Get(), m.now(), m.t)
 
 							ui.Column().Style(
 								s.Width(s.Fill), s.Padding(22, 26, 28, 26), s.Gap(24),

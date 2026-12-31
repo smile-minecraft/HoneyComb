@@ -123,7 +123,7 @@ func (m *Model) toggleAutoApprove() {
 	}
 	on := !m.autoApproveOn(session)
 	if on && m.live.link == nil {
-		m.noteAutoApprove(session, "Auto-approve could not be turned on: "+errNoDaemon.Error())
+		m.noteAutoApprove(session, m.tf("Auto-approve could not be turned on: %s", errNoDaemon.Error()))
 		m.refresh()
 		return
 	}
@@ -171,7 +171,7 @@ func (m *Model) autoApprovePermission(session string, prompt daemonlink.Permissi
 	}
 	link := m.live.link
 	if link == nil {
-		m.noteAutoApprove(session, "Auto-approve could not answer this request: "+errNoDaemon.Error())
+		m.noteAutoApprove(session, m.tf("Auto-approve could not answer this request: %s", errNoDaemon.Error()))
 		m.refresh()
 		return
 	}

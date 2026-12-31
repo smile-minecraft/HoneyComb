@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -187,6 +188,13 @@ func (c *Controller) Kanban() *KanbanView { return c.kanban }
 
 // Conversation returns the conversation view.
 func (c *Controller) Conversation() *ConversationView { return c.conversation }
+
+// SetLocale selects the display language of the guidance text inside the
+// stage views. The host calls it whenever the active locale is resolved.
+func (c *Controller) SetLocale(locale i18n.Locale) {
+	c.hexMap.SetLocale(locale)
+	c.kanban.SetLocale(locale)
+}
 
 // SetBounds resizes the canvas and every view inside it.
 func (c *Controller) SetBounds(bounds Rect) {

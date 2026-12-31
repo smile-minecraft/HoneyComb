@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -768,6 +769,13 @@ type HexMapView struct {
 	data      LensData
 	focus     protocol.AxialCoord
 	hasFocus  bool
+	// locale selects the language of the empty-state guidance this map draws.
+	locale i18n.Locale
+}
+
+// SetLocale selects the display language of the map's guidance text.
+func (v *HexMapView) SetLocale(locale i18n.Locale) {
+	v.locale = i18n.Normalize(string(locale))
 }
 
 // SetLens picks the lens the map shows. An unknown lens falls back to the
@@ -1313,10 +1321,10 @@ func (v *HexMapView) emptyCommands() []DrawCommand {
 		roundRectCmd("hex.empty", rect, infoCardCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
 	}
 	rows := []kanbanEmptyRow{
-		{"hex.empty.title", "No plan tiles yet", TokenTextPrimary, FontSizeTitle, 22},
-		{"hex.empty.body", "Each task of a plan becomes a tile on this map.", TokenTextSecondary, FontSizeBody, 18},
-		{"hex.empty.hint", "Start a session and ask for a plan.", TokenTextMuted, FontSizeMeta, 16},
+		{"hex.empty.title", i18n.T(v.locale, "No plan tiles yet"), TokenTextPrimary, FontSizeTitle, 22},
 	}
+	rows = append(rows, wrapEmptyRow(kanbanEmptyRow{"hex.empty.body", i18n.T(v.locale, "Each task of a plan becomes a tile on this map."), TokenTextSecondary, FontSizeBody, 18}, rect.Width-2*kanbanPadding, 3)...)
+	rows = append(rows, kanbanEmptyRow{"hex.empty.hint", i18n.T(v.locale, "Start a session and ask for a plan."), TokenTextMuted, FontSizeMeta, 16})
 	badge := hexEmptyBadgeSpan
 	included := rows
 	for len(included) > 0 {
@@ -1346,7 +1354,7 @@ func (v *HexMapView) emptyCommands() []DrawCommand {
 	for _, row := range included {
 		commands = append(commands, textCmd(
 			row.tag,
-			truncateTextWidth(row.text, rect.Width-2*kanbanPadding, row.size),
+			row.text,
 			Rect{X: rect.X + kanbanPadding, Y: y, Width: rect.Width - 2*kanbanPadding, Height: row.height},
 			row.token,
 			row.size,

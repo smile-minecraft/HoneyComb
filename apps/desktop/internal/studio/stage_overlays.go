@@ -386,7 +386,7 @@ func (m *Model) genuiSurfaceCard(artifact protocol.UIArtifact, density genuiDens
 		render := m.newGenUIRender(artifact.ID, density, m.genuiState.Artifact(artifact.ID), m.genuiCardDispatch(artifact.ID))
 		render.node(view.Root())
 		if line := m.genui.LastActionLine(artifact.ID); line != "" {
-			ui.Text("Last event: "+line).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tf("Last event: %s", line)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 	})
 }

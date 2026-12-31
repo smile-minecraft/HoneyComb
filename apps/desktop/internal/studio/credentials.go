@@ -52,7 +52,7 @@ func (m *Model) reentryForm(plan daemonlink.SubscriptionPlan) {
 	id := plan.ID
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Padding(0, 0, 6, 0)).Children(func() {
 		if m.registry.reentryPlan.Get() != id {
-			ui.Text("The saved key can not be read").Style(m.metaText(), s.Grow(1), s.TextColor(m.tok("signalRed")))
+			ui.Text(m.tDyn("The saved key can not be read")).Style(m.metaText(), s.Grow(1), s.TextColor(m.tok("signalRed")))
 			m.textButton("Enter the key again", func() bool { return false }, func() {
 				m.registry.reentry.Set("")
 				m.registry.reentryPlan.Set(id)
@@ -65,7 +65,7 @@ func (m *Model) reentryForm(plan daemonlink.SubscriptionPlan) {
 				return nil
 			})
 		}
-		ui.TextInput(m.registry.reentry).Placeholder("Key or token").Password(true).OnSubmit(save).
+		ui.TextInput(m.registry.reentry).Placeholder(m.tDyn("Key or token")).Password(true).OnSubmit(save).
 			Label("Key of "+id).Style(s.MinWidth(0), s.Grow(1))
 		m.textButton("Save", func() bool { return false }, save).Label("Save the key of " + id)
 		m.textButton("Cancel", func() bool { return false }, func() {

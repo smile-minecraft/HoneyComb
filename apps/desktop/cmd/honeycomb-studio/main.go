@@ -28,6 +28,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/browser"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
@@ -175,7 +176,7 @@ func newModel(opts options) (*studio.Model, error) {
 		Standalone:   !opts.demo,
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
-		PickFolder:   pickProjectFolder,
+		PickFolder:   func(locale i18n.Locale) (string, error) { return pickProjectFolder(locale) },
 		// A daemon that needs longer than the head start, as the first one of
 		// an install does, joins the open window.
 		KeepStarting: opts.render == "" && opts.socket == "" && !opts.demo,
@@ -274,9 +275,9 @@ func tryWrite(dir string) error {
 
 // pickProjectFolder opens the native folder dialog and returns the chosen
 // folder, or an empty path when the user cancels.
-func pickProjectFolder() (string, error) {
+func pickProjectFolder(locale i18n.Locale) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title: "Add a project", ButtonLabel: "Add Project", Message: "Choose the folder your agents should work in.",
+		Title: i18n.T(locale, "Add a project"), ButtonLabel: i18n.T(locale, "Add Project"), Message: i18n.T(locale, "Choose the folder your agents should work in."),
 		Directory: true, CreateDirectories: true,
 	})
 	if err != nil || len(paths) == 0 {

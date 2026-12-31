@@ -444,7 +444,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 			shell := m.read()
 			ui.Column().Style(s.Padding(12), s.Gap(10)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					m.primaryButton(m.t("Create pull request"), func() { m.openPRCreate(state) }).Label("Create pull request")
+					m.primaryButton("Create pull request", func() { m.openPRCreate(state) }).Label("Create pull request")
 				})
 				m.prOutcomeBlocks(state)
 				m.mergeTrainSection(state)
@@ -548,11 +548,11 @@ func (m *Model) closePRDetail(state *prFlowState) {
 }
 
 // prOutcome words what came of an action on one pull request.
-func prOutcome(number int, done, failed string, err error) string {
+func (m *Model) prOutcome(number int, done, failed string, err error) string {
 	if err != nil {
-		return fmt.Sprintf("Pull request #%d: %s. %s", number, failed, prProblem(err))
+		return m.tf("Pull request #%d: %s. %s", number, failed, prProblem(err))
 	}
-	return fmt.Sprintf("Pull request #%d: %s.", number, done)
+	return m.tf("Pull request #%d: %s.", number, done)
 }
 
 // prRead is everything the page of one pull request is drawn from.
@@ -1011,13 +1011,13 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 				// The answer belongs to the pull request it was sent for. Its
 				// page is gone, so the list says what came of it, and the page
 				// that took its place shows no word of it.
-				state.addOutcome(prOutcome(number, reviewActionTitle(action)+" sent", reviewActionTitle(action)+" not sent", err))
+				state.addOutcome(m.prOutcome(number, m.tf("%s sent", reviewActionTitle(action)), m.tf("%s not sent", reviewActionTitle(action)), err))
 				m.refresh()
 				return
 			}
 			state.reviewErr = err
 			if err == nil {
-				state.notice = fmt.Sprintf("Pull request #%d: %s sent.", number, reviewActionTitle(action))
+				state.notice = m.tf("Pull request #%d: %s sent.", number, reviewActionTitle(action))
 				m.loadPRDetail(state, number)
 			}
 			m.showWaitingPRDetail(state)
@@ -1119,9 +1119,9 @@ func (m *Model) prMergeConfirm(state *prFlowState, detail workspace.PRDetail, me
 		}).Style(
 			m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")),
 		)
-		m.prHint(fmt.Sprintf("GitHub merges it only while the head commit is still %s.", shortSHA(detail.HeadRefOID)))
+		m.prHint(m.tf("GitHub merges it only while the head commit is still %s.", shortSHA(detail.HeadRefOID)))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			m.primaryButton("Confirm merge", func() { m.mergePullRequest(state, detail, method) })
+			m.primaryButton("Confirm merge", func() { m.mergePullRequest(state, detail, method) }).Label("Confirm merge")
 			m.textButtonDyn(m.tDyn("Cancel"), func() bool { return false }, func() {
 				state.confirm = false
 				m.showWaitingPRDetail(state)
@@ -1172,7 +1172,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 			if !state.showsDetail(number) {
 				// A page the user opened meanwhile is never told about this
 				// merge: the list is.
-				state.addOutcome(prOutcome(number, "merged with "+strings.ToLower(workspace.PRMergeTitle(choice)), "not merged", err))
+				state.addOutcome(m.prOutcome(number, m.tf("merged with %s", strings.ToLower(workspace.PRMergeTitle(choice))), m.t("not merged"), err))
 				if err == nil {
 					m.loadPullRequestsFor(ws)
 				}
@@ -1182,7 +1182,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 			state.mergeErr = err
 			state.confirm = false
 			if err == nil {
-				state.notice = fmt.Sprintf("Pull request #%d merged with %s.", number, strings.ToLower(workspace.PRMergeTitle(choice)))
+				state.notice = m.tf("Pull request #%d merged with %s.", number, strings.ToLower(workspace.PRMergeTitle(choice)))
 				m.loadPullRequestsFor(ws)
 				m.loadPRDetail(state, number)
 			}
@@ -1315,7 +1315,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 				return
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				m.primaryButton(m.t("Create pull request"), func() { m.createPullRequest(state) }).Label("Create pull request")
+				m.primaryButton("Create pull request", func() { m.createPullRequest(state) }).Label("Create pull request")
 			})
 		})
 	})
@@ -1461,7 +1461,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 				if err != nil {
 					state.addOutcome(m.tf("The pull request could not be opened. %s", err.Error()))
 				} else {
-					state.addOutcome(fmt.Sprintf("Pull request #%d is open for %s.", result.Number, result.Branch))
+					state.addOutcome(m.tf("Pull request #%d is open for %s.", result.Number, result.Branch))
 				}
 				if state.view == prViewCreate {
 					// The flow may have moved the repository to another branch.
@@ -1479,7 +1479,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 			state.result = result
 			state.run = workspace.PRCreateRun{}
 			if result.Existing {
-				state.notice = fmt.Sprintf("Pull request #%d was already open for %s.", result.Number, result.Branch)
+				state.notice = m.tf("Pull request #%d was already open for %s.", result.Number, result.Branch)
 			}
 			if result.Number > 0 {
 				m.openPRDetail(state, result.Number)

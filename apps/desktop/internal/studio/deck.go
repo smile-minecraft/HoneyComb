@@ -26,13 +26,14 @@ import (
 // workspaceImageAsset caches one decoded workspace image so repainting the
 // Files inline preview or Editor image viewer never decodes bytes again.
 type workspaceImageAsset struct {
-	path    string
-	meta    workspace.ImageMeta
-	data    []byte
-	preview *ui.Bitmap
-	big     *ui.Bitmap
-	svg     *ui.SVG
-	problem string
+	path       string
+	meta       workspace.ImageMeta
+	data       []byte
+	preview    *ui.Bitmap
+	big        *ui.Bitmap
+	svg        *ui.SVG
+	problem    string
+	problemKey string
 }
 
 // deckBuffers holds the texts the deck editor and diff viewer show: the demo
@@ -90,12 +91,12 @@ func (b *deckBuffers) image(rel string) *workspaceImageAsset {
 					asset.meta.Width, asset.meta.Height = int(w), int(h)
 				}
 			} else {
-				asset.problem = "Could not render SVG image."
+				asset.problemKey = "Could not render SVG image."
 			}
 			b.images[rel] = asset
 			return asset
 		}
-		asset.problem = "No project folder open."
+		asset.problemKey = "No project folder open."
 		b.images[rel] = asset
 		return asset
 	}
@@ -110,7 +111,7 @@ func (b *deckBuffers) image(rel string) *workspaceImageAsset {
 	if meta.SVG {
 		parsed, parseErr := ui.ParseSVG(data)
 		if parseErr != nil {
-			asset.problem = "Could not render SVG image."
+			asset.problemKey = "Could not render SVG image."
 		} else {
 			asset.svg = parsed
 			if asset.meta.Width <= 0 || asset.meta.Height <= 0 {
@@ -125,7 +126,7 @@ func (b *deckBuffers) image(rel string) *workspaceImageAsset {
 	}
 	preview := decodeWorkspaceBitmap(data, previewImageSide)
 	if preview == nil {
-		asset.problem = "Could not decode image."
+		asset.problemKey = "Could not decode image."
 	} else {
 		asset.preview = preview
 		if asset.meta.Width <= 0 || asset.meta.Height <= 0 {
@@ -451,7 +452,7 @@ func (m *Model) filesPane() {
 			ui.Dynamic(func() {
 				shell := m.read()
 				if reason := m.worktreeMissingReason(); reason != "" {
-					ui.Text(fullSentence(reason)+" Nothing is shown from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
+					ui.Text(m.tf("%s %s", fullSentence(reason), m.t("Nothing is shown from the project folder in its place."))).Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
 					return
 				}
 				if m.ws.treeErr != "" {
@@ -981,8 +982,13 @@ func (m *Model) workspaceImageView(rel string, compact bool) {
 			s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
 		).Children(func() {
 			switch {
-			case asset.problem != "":
-				ui.Text(asset.problem).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			case asset.problem != "" || asset.problemKey != "":
+				ui.Text(func() string {
+					if asset.problemKey != "" {
+						return m.t(asset.problemKey)
+					}
+					return asset.problem
+				}).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			case asset.svg != nil:
 				asButton(ui.Box()).Label("Preview "+name).Tooltip(func() string { return m.tf("Open %s", name) }).Style(
 					s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
@@ -1015,7 +1021,7 @@ func (m *Model) workspaceImageView(rel string, compact bool) {
 					ui.Text(humanSize(asset.meta.Bytes)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 				}
 			})
-			if !compact && asset.problem == "" && (asset.preview != nil || asset.svg != nil) {
+			if !compact && asset.problem == "" && asset.problemKey == "" && (asset.preview != nil || asset.svg != nil) {
 				m.textButtonDyn(m.tDyn("Expand"), func() bool { return false }, func() {
 					m.openWorkspaceImageLightbox(rel, asset)
 				}).Label("Expand image")

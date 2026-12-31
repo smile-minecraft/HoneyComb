@@ -12,6 +12,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
@@ -64,9 +65,10 @@ type Options struct {
 	// DaemonBinary is the honeycombd executable found on this machine, empty
 	// when none was found.
 	DaemonBinary string
-	// PickFolder opens the native folder dialog and returns the chosen folder,
-	// or an empty path when the user cancels. Nil disables adding projects.
-	PickFolder func() (string, error)
+	// PickFolder opens the native folder dialog in the given display language
+	// and returns the chosen folder, or an empty path when the user cancels.
+	// Nil disables adding projects.
+	PickFolder func(locale i18n.Locale) (string, error)
 	// PickImages opens the native file dialog for images and returns the
 	// chosen paths, or none when the user cancels. A window that is not given
 	// one opens the dialog of the system it is drawn in, and a headless render,
@@ -158,7 +160,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		}
 		model.live.reason = opts.DemoReason
 		if model.live.reason == "" {
-			model.live.reason = "Background service is not connected"
+			model.live.reason = model.t("Background service is not connected")
 		}
 		// The demo workspace explains one Intellect finding of its own, so a
 		// window standing in for an unreachable daemon still shows the
@@ -460,7 +462,7 @@ func (m *Model) loadTranscript() {
 			}
 			m.live.transcript = id
 			if err != nil {
-				m.status.Set("Could not load the session: " + reason(err))
+				m.status.Set(m.tf("Could not load the session: %s", reason(err)))
 				m.refresh()
 				return
 			}
@@ -536,7 +538,7 @@ func (m *Model) sendMessageAttachments(text string, attachments []attachmentPayl
 		if next.ID == "" {
 			m.restoreDraft(text)
 			m.restoreAttachments(attachments)
-			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
+			m.status.Set(m.t("No coding agent is ready yet. Set one up, then send the message again."))
 			m.openAgentSetup()
 			return
 		}
@@ -545,7 +547,7 @@ func (m *Model) sendMessageAttachments(text string, attachments []attachmentPayl
 			// instead of going out in the default account.
 			m.restoreDraft(text)
 			m.restoreAttachments(attachments)
-			m.status.Set("Account removed. Pick another account.")
+			m.status.Set(m.t("Account removed. Pick another account."))
 			m.refresh()
 			return
 		}
@@ -554,7 +556,7 @@ func (m *Model) sendMessageAttachments(text string, attachments []attachmentPayl
 			// message would open another one with a copy of its own.
 			m.restoreDraft(text)
 			m.restoreAttachments(attachments)
-			m.status.Set("The working copy is still being made. Send this once the conversation opens.")
+			m.status.Set(m.t("The working copy is still being made. Send this once the conversation opens."))
 			m.refresh()
 			return
 		}
@@ -575,14 +577,14 @@ func (m *Model) sendBotMessageAttachments(text string, attachments []attachmentP
 	if !ok {
 		m.restoreDraft(text)
 		m.restoreAttachments(attachments)
-		m.reportBotSend("Pick a bot on the left to write to it.")
+		m.reportBotSend(m.t("Pick a bot on the left to write to it."))
 		return true
 	}
 	session := strings.TrimSpace(bot.SessionID)
 	if session == "" {
 		m.restoreDraft(text)
 		m.restoreAttachments(attachments)
-		m.reportBotSend("The bot \"" + botName(bot) + "\" holds no conversation session yet. The background service opens one when the bot first answers.")
+		m.reportBotSend(m.tf("The bot \"%s\" holds no conversation session yet. The background service opens one when the bot first answers.", botName(bot)))
 		return true
 	}
 	m.postAttachments(session, text, attachments)
@@ -666,7 +668,7 @@ func (m *Model) postAttachments(sessionID, text string, attachments []attachment
 				// The attachments go back to the conversation the message was
 				// written for, even when another one is on screen by now.
 				m.restoreAttachmentsTo(sessionID, attachments)
-				m.status.Set("Message not sent: " + reason(err))
+				m.status.Set(m.tf("Message not sent: %s", reason(err)))
 				m.refresh()
 				return
 			}
@@ -688,7 +690,7 @@ func (m *Model) createSessionWithAttachments(text string, attachments []attachme
 	if project == "" {
 		m.restoreDraft(text)
 		m.restoreAttachments(attachments)
-		m.status.Set("Add a project first, then start a session in it.")
+		m.status.Set(m.t("Add a project first, then start a session in it."))
 		return
 	}
 	link, agent := m.live.link, m.nextAgent().ID
@@ -707,7 +709,7 @@ func (m *Model) createSessionWithAttachments(text string, attachments []attachme
 			m.worktree.creating = map[newConversation]bool{}
 		}
 		m.worktree.creating[here] = true
-		m.status.Set("Making the working copy of this conversation. A large project takes a while.")
+		m.status.Set(m.t("Making the working copy of this conversation. A large project takes a while."))
 		m.refresh()
 	}
 	m.async(func() func() {
@@ -727,7 +729,7 @@ func (m *Model) createSessionWithAttachments(text string, attachments []attachme
 			// meanwhile stays there, and is told what became of it.
 			waiting := m.composerSession() == from
 			if err != nil {
-				why := "Could not start the session: " + reason(err)
+				why := m.tf("Could not start the session: %s", reason(err))
 				if waiting {
 					m.restoreFirstDraft(text)
 					m.restoreAttachmentsTo(from, attachments)
@@ -755,7 +757,7 @@ func (m *Model) createSessionWithAttachments(text string, attachments []attachme
 				return err
 			})
 			if !waiting {
-				m.status.Set("The conversation \"" + session.Title + "\" is ready and got your message.")
+				m.status.Set(m.tf("The conversation \"%s\" is ready and got your message.", session.Title))
 			}
 			m.postAttachments(session.ID, text, attachments)
 		}
@@ -865,7 +867,7 @@ func (m *Model) startLive(c *ui.Context) {
 			}
 			gen := m.beginAccountsRead()
 			snap, ok := loadAgain(ctx, link.Load, func(err error) {
-				c.Post(func() { m.status.Set(refreshFailed + reason(err)) })
+				c.Post(func() { m.status.Set(m.tf("Could not refresh the window: %s", reason(err))) })
 			})
 			if !ok {
 				return
@@ -918,7 +920,7 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot) 
 // applyEventsAt applies one coalesced batch of daemon events whose snapshot's
 // account list was read under gen.
 func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot, gen uint64) {
-	if strings.HasPrefix(m.status.Peek(), refreshFailed) {
+	if strings.HasPrefix(m.status.Peek(), m.t(refreshFailed)) {
 		m.status.Set("")
 	}
 	m.live.mu.Lock()

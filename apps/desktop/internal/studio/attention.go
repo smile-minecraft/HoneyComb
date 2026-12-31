@@ -193,7 +193,7 @@ func (m *Model) markReadOnDaemon(ack app.AckResult) {
 			return nil
 		}
 		return func() {
-			m.status.Set("Could not mark the notification read: " + reason(err))
+			m.status.Set(m.tf("Could not mark the notification read: %s", reason(err)))
 			// This does not attend: that would read the open conversation again
 			// and ask a daemon that does not answer in a loop.
 			if err := m.shell.RetractAcknowledgement(ack); err != nil {

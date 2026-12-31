@@ -102,7 +102,8 @@ func TestTheAccountsPageReadsNamesAndNotWhatTheyAre(t *testing.T) {
 }
 
 func TestSingleAccountTextKeepsAReasonOfItsOwn(t *testing.T) {
-	got := singleAccountText([]daemonlink.AccountAgent{{ID: "new", Reason: "It asks a server which account to use."}})
+	model, _, _, _ := openAccountWindow(t, &accountStub{})
+	got := model.singleAccountText([]daemonlink.AccountAgent{{ID: "new", Reason: "It asks a server which account to use."}})
 	if want := "new keeps the one sign-in this computer already has, because it has no documented way to keep two apart. It asks a server which account to use."; got != want {
 		t.Errorf("text = %q, want %q", got, want)
 	}

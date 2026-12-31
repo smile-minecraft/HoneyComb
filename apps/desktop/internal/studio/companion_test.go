@@ -315,7 +315,7 @@ func TestPairingCodeIsMintedAndCopied(t *testing.T) {
 	if code.Code != "48213057" {
 		t.Fatalf("pairing code = %+v, want the minted code", code)
 	}
-	if got, want := pairingCodeExpiry(code, fixedNow()), "expires in 5 min"; got != want {
+	if got, want := model.pairingCodeExpiry(code, fixedNow()), "expires in 5 min"; got != want {
 		t.Errorf("expiry = %q, want %q", got, want)
 	}
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "expires in 5 min") {

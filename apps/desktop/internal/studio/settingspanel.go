@@ -944,7 +944,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 						m.setPlanProtocol(plan, protocol)
 					}).Label("Use the " + protocol + " protocol for " + id)
 				}
-				m.textButton(m.t("Remove"), never, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
+				m.textButton("Remove", never, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
 			row.Label(noun + " " + id)
 			if plan.CredentialState == daemonlink.CredentialNeedsReentry {
@@ -980,7 +980,7 @@ func (m *Model) settingsAgentsPage() {
 	})
 	ui.DynamicOn(func() bool { m.rev.Get(); return m.registryLink() != nil }, func(connected bool) {
 		if !connected {
-			m.serviceRow("Background service: ")
+			m.serviceRow(m.t("Background service: "))
 			m.settingsHint("Handing work between agents · Agent instructions · Swarm concurrency · Accounts")
 			return
 		}
@@ -1008,7 +1008,7 @@ func (m *Model) settingsAgentsPage() {
 	})
 	m.settingsHeading("Agent registry")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.TextInput(m.registry.query).Placeholder("Search the agent registry").
+		ui.TextInput(m.registry.query).Placeholder(m.tDyn("Search the agent registry")).
 			OnSubmit(func() {
 				m.act(func() error {
 					m.searchAgents()
@@ -1026,9 +1026,9 @@ func (m *Model) settingsAgentsPage() {
 	ui.Dynamic(func() { m.registryResults() })
 	m.settingsHeading("Custom agent")
 	m.settingsCard("Custom agent form", func() {
-		ui.TextInput(m.registry.customID).Placeholder("Agent id").Label("Custom agent id").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.customCMD).Placeholder("Command, for example my-agent").Label("Custom agent command").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.customArg).Placeholder("Arguments, for example --stdio").Label("Custom agent arguments").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.customID).Placeholder(m.tDyn("Agent id")).Label("Custom agent id").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.customCMD).Placeholder(m.tDyn("Command, for example my-agent")).Label("Custom agent command").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.customArg).Placeholder(m.tDyn("Arguments, for example --stdio")).Label("Custom agent arguments").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			m.textButton("Register agent", never, func() {
 				m.act(func() error {
@@ -1062,10 +1062,10 @@ func (m *Model) agentRows() {
 
 // agentBadge draws the installed or missing state of one agent.
 func (m *Model) agentBadge(agent daemonlink.ACPAgent) {
-	label := "Not installed"
+	label := m.t("Not installed")
 	color := "textMuted"
 	if agent.Installed {
-		label = "Installed"
+		label = m.t("Installed")
 		color = "statusSuccess"
 	}
 	ui.Text(label).Style(m.metaText(), s.NoWrap(true), s.TextColor(m.tok(color)))

@@ -551,7 +551,7 @@ func (m *Model) resolveMarkdownImage(sp mdSpan, images map[string]*ui.Bitmap) (r
 		return resolvedMarkdownImage{}, false
 	}
 	asset := m.files.image(rel)
-	if asset == nil || asset.problem != "" {
+	if asset == nil || asset.problem != "" || asset.problemKey != "" {
 		return resolvedMarkdownImage{}, false
 	}
 	if asset.svg != nil {
@@ -605,7 +605,7 @@ func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.B
 				if w <= 0 || h <= 0 {
 					w, h = 160, 120
 				}
-				el := ui.Image(pic.svg).Label(caption).Tooltip("Open "+caption).Style(
+				el := ui.Image(pic.svg).Label(caption).Tooltip(m.tf("Open %s", caption)).Style(
 					s.Width(w), s.MaxWidth(s.Percent(100)), s.Height(s.Auto), s.AspectRatio(w/h),
 					s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 				)
@@ -615,7 +615,7 @@ func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.B
 				continue
 			}
 			width, height := pic.bitmap.Size()
-			el := ui.Image(pic.bitmap).Label(caption).Tooltip("Open "+caption).Style(
+			el := ui.Image(pic.bitmap).Label(caption).Tooltip(m.tf("Open %s", caption)).Style(
 				s.Width(float32(width)), s.MaxWidth(s.Percent(100)), s.Height(s.Auto), s.AspectRatio(float32(width)/float32(height)),
 				s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 			)
@@ -863,7 +863,7 @@ func parseMarkdownInline(text string) []mdSpan {
 // markdownFileChip draws the inline code of a file the project holds: the chip
 // plain code wears, made clickable, with the path it opens in its tooltip.
 func (m *Model) markdownFileChip(text, rel string) {
-	el := ui.Text(text).Tooltip("Open "+rel).Style(
+	el := ui.Text(text).Tooltip(m.tf("Open %s", rel)).Style(
 		m.codeText(12), s.Padding(1, 4), s.Radius(4), s.Cursor(s.CursorPointer),
 		s.Background(m.chipFill("accentHoney")), s.TextColor(m.tok("textPrimary")),
 	)
@@ -874,7 +874,7 @@ func (m *Model) markdownFileChip(text, rel string) {
 // the links of the document and opens the file in the deck editor instead of a
 // browser.
 func (m *Model) markdownFileLink(text, rel string) {
-	el := ui.Text(text).Tooltip("Open "+rel).Style(
+	el := ui.Text(text).Tooltip(m.tf("Open %s", rel)).Style(
 		s.TextColor(m.tok("accentHoney")), s.Cursor(s.CursorPointer),
 	)
 	el.OnClick(func() { m.openProjectFileInDeck(rel) })

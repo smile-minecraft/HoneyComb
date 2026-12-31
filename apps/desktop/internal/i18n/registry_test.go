@@ -1,11 +1,15 @@
 package i18n
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -717,11 +721,11 @@ var studioBrandLiterals = map[string]bool{
 // English literal behind them is a string the translator never sees. The
 // placeholder, tooltip and notice calls of the same views are on the list for
 // the same reason: what they are given is read by a person, not a machine.
-var studioTextCalls = []string{"ui.Text(", "m.textButton(", ".Placeholder(", ".Tooltip(", "notice.Set("}
+var studioTextCalls = []string{"ui.Text(", ".Placeholder(", ".Tooltip(", "notice.Set("}
 
 // studioTranslationCalls look their key up in the language packs, so every
 // literal they receive has to exist in all four of them.
-var studioTranslationCalls = []string{"m.t(", "m.tDyn(", "m.tf(", "m.deckActionButton("}
+var studioTranslationCalls = []string{"m.t(", "m.tDyn(", "m.tf(", "m.deckActionButton(", "m.primaryButton(", "m.textButton("}
 
 // TestStudioViewsRouteTextThroughTranslations fails when a Studio view shows a
 // literal that no language pack can translate, or looks up a key that a pack
@@ -1067,6 +1071,221 @@ func TestPaletteCommandTitlesAreTranslatable(t *testing.T) {
 				t.Errorf("the command palette shows %q, but the %s language pack has no such key", key, locale)
 			}
 		}
+	}
+}
+
+// TestStudioUxKeysAreTranslated protects the user-facing copy surfaced by the
+// Computer Use UX audit: every literal routed through the i18n catalog, plus
+// every stable label passed to a translated button helper, must exist in all
+// four language packs with an actual translation.
+func TestStudioUxKeysAreTranslated(t *testing.T) {
+	reg := NewRegistry()
+	state := reg.snapshot()
+	packages := map[Locale]map[string]string{}
+	for _, entry := range state.entries {
+		packages[entry.plugin.Code] = entry.messages
+	}
+	locales := []Locale{LocaleZhTW, LocaleZhCN, LocaleJA}
+	entries, err := os.ReadDir(filepath.Join("..", "studio"))
+	if err != nil {
+		t.Fatalf("read studio dir: %v", err)
+	}
+	literal := `"((?:[^"\\]|\\.)*)"`
+	routed := regexp.MustCompile(`(?:m\.tDyn|m\.tf|m\.t|m\.settingsHint|m\.settingsHeading|m\.settingsCard|m\.status\.Set|m\.integrationRow)\(` + literal)
+	button := regexp.MustCompile(`m\.(?:primaryButton|textButton)\(` + literal)
+	keys := map[string]bool{}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("..", "studio", entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		for _, match := range routed.FindAllStringSubmatch(string(data), -1) {
+			key := strings.ReplaceAll(match[1], `\"`, `"`)
+			if key == "" || strings.HasPrefix(key, " ") || strings.HasSuffix(key, " ") || len(key) <= 2 {
+				continue
+			}
+			keys[key] = true
+		}
+		for _, match := range button.FindAllStringSubmatch(string(data), -1) {
+			key := strings.ReplaceAll(match[1], `\"`, `"`)
+			if key != "" && !strings.HasPrefix(key, " ") && !strings.HasSuffix(key, " ") {
+				keys[key] = true
+			}
+		}
+	}
+	// Empty-state guidance lives in ui/stage and is localized through i18n.T.
+	for _, key := range []string{
+		"No work items yet",
+		"The tasks your agents track show up here, from Open to Done.",
+		"The task board takes the whole stage, so the workspace deck stays closed.",
+		"Add a project first, then start a session in it.",
+		"Search bots",
+		"Uses its own account and settings",
+		"No plugins installed.",
+		"Remote gateway",
+	} {
+		keys[key] = true
+	}
+	for key := range keys {
+		if studioUxIdentity[key] {
+			continue
+		}
+		for _, locale := range locales {
+			translation, ok := packages[locale][key]
+			if !ok {
+				t.Errorf("studio UX key %q is missing from the %s pack", key, locale)
+			} else if translation == key {
+				t.Errorf("studio UX key %q is untranslated in %s", key, locale)
+			}
+		}
+	}
+}
+
+// studioUxIdentity holds brand names, units, symbols, sample values and stable
+// accessibility captions that intentionally stay in English in every locale.
+var studioUxIdentity = map[string]bool{
+	"CC Switch": true, "Tailscale Serve": true, "HoneyComb": true,
+	"OAuth + ACP": true, "%d pt": true, "HTTP %d": true,
+	"-": true, "@": true, "×": true, "·": true, "?": true, "/": true,
+	" ": true, "  ": true, ": ": true, "%": true, " -> ": true, " · ": true,
+	"SPLIT": true, "SPOT": true, "UNIFIED": true, "DEMO": true,
+	"Fit": true, "Candidates": true, "Cached quota summary": true,
+	"Close": true, "Save": true, "Cancel": true, "On": true, "Off": true,
+	"Actual size": true, "HoneyComb Studio %s": true,
+	"%.0f px": true, "%s %s": true, "%.0f px at %.0f%%": true, "%.0f of %.0f px": true,
+	"example.com or README.md": true, "#6C8AFF / 108, 138, 255": true,
+	"https://api.example.com/v1": true, "sk-...": true,
+	"蜂巢任務 01  ·  I l 1  O 0  ·  go test ./...": true,
+	"Accounts notice": true, "Add account error": true,
+}
+
+// TestStudioUxSinksAreLocalized guards against catalog keys that are added but
+// never wired, and against composed English strings that bypass the catalog.
+// It walks the Go AST of every non-test Studio file:
+//   - display sinks (status.Set, ui.Text, Tooltip, Placeholder and UI text
+//     fields) may only receive literals through m.t / m.tf / m.tDyn;
+//   - key sinks (settingsHeading, settingsHint, settingsCard, integrationRow,
+//     primaryButton, textButton, updateRow, promptSwitchRow) translate their
+//     key internally and therefore receive raw catalog keys to keep stable
+//     accessibility labels intact.
+func TestStudioUxSinksAreLocalized(t *testing.T) {
+	reg := NewRegistry()
+	enPack := map[string]bool{}
+	for _, entry := range reg.snapshot().entries {
+		if entry.plugin.Code == LocaleEN {
+			for key := range entry.messages {
+				enPack[key] = true
+			}
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join("..", "studio"))
+	if err != nil {
+		t.Fatalf("read studio dir: %v", err)
+	}
+	displaySinks := map[string]bool{
+		"Tooltip": true, "Placeholder": true, "TooltipTruncated": true, "Text": true,
+	}
+	keySinks := map[string]bool{
+		"settingsHeading": true, "settingsHint": true, "settingsCard": true,
+		"integrationRow": true, "primaryButton": true, "textButton": true,
+		"updateRow": true, "promptSwitchRow": true,
+	}
+	fields := map[string]bool{
+		"err": true, "notice": true, "errText": true, "problem": true,
+		"reason": true,
+	}
+	isTranslatedCall := func(expr ast.Expr) bool {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		return ok && sel.X != nil && sel.Sel.Name == "t" &&
+			strings.HasPrefix(exprText(sel.X), "m")
+	}
+	// walkExpr visits string literals inside an argument expression, skipping
+	// literals already routed through m.t / m.tf / m.tDyn.
+	var walkExpr func(name string, fset *token.FileSet, expr ast.Expr)
+	walkExpr = func(name string, fset *token.FileSet, expr ast.Expr) {
+		if expr == nil || isTranslatedCall(expr) {
+			return
+		}
+		switch e := expr.(type) {
+		case *ast.BasicLit:
+			if e.Kind != token.STRING {
+				return
+			}
+			value, err := strconv.Unquote(e.Value)
+			if err != nil || value == "" || studioUxIdentity[value] {
+				return
+			}
+			t.Errorf("%s:%d wires an untranslated UI literal %q", name, fset.Position(e.Pos()).Line, value)
+		case *ast.BinaryExpr:
+			walkExpr(name, fset, e.X)
+			walkExpr(name, fset, e.Y)
+		}
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		path := filepath.Join("..", "studio", entry.Name())
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", entry.Name(), err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.CallExpr:
+				sel, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if sel.Sel.Name == "Set" {
+					if x, ok := sel.X.(*ast.SelectorExpr); !ok || x.Sel.Name != "status" {
+						return true
+					}
+					for _, arg := range n.Args {
+						walkExpr(entry.Name(), fset, arg)
+					}
+				} else if displaySinks[sel.Sel.Name] {
+					for _, arg := range n.Args {
+						walkExpr(entry.Name(), fset, arg)
+					}
+				} else if keySinks[sel.Sel.Name] && len(n.Args) > 0 {
+					if lit, ok := n.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						key, err := strconv.Unquote(lit.Value)
+						if err == nil && key != "" && !studioUxIdentity[key] && !enPack[key] {
+							t.Errorf("%s:%d passes unknown catalog key %q to %s", entry.Name(), fset.Position(lit.Pos()).Line, key, sel.Sel.Name)
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for i, lhs := range n.Lhs {
+					sel, ok := lhs.(*ast.SelectorExpr)
+					if !ok || !fields[sel.Sel.Name] || i >= len(n.Rhs) {
+						continue
+					}
+					walkExpr(entry.Name(), fset, n.Rhs[i])
+				}
+			}
+			return true
+		})
+	}
+}
+
+func exprText(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return exprText(e.X) + "." + e.Sel.Name
+	default:
+		return ""
 	}
 }
 

@@ -381,7 +381,7 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 			default:
 				ui.Spacer()
 			}
-			m.textButton(m.t("View in Hex Map"), never, func() {
+			m.textButton("View in Hex Map", never, func() {
 				m.act(func() error {
 					_, err := m.shell.SelectChannel(sidebar.ChannelHexMapID)
 					return err
@@ -392,7 +392,7 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 				ui.Text(m.t("In progress")).Style(m.bodyText(), s.TextColor(m.tok("textSecondary")))
 			}
 			if canDispatch && (plan.RunningCount == 0 || expanded || total <= planPreviewLimit) {
-				m.primaryButton(m.t("Run plan"), func() {
+				m.primaryButton("Run plan", func() {
 					m.dispatchPlan(plan)
 				}).Label("Run plan " + planID)
 			}
@@ -485,7 +485,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask, first, las
 					ui.Text(st.BranchName).Style(m.monoText(), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 				}
 				ui.Spacer()
-				m.textButton(m.t("Locate task"), never, func() {
+				m.textButton("Locate task", never, func() {
 					m.act(func() error {
 						_, err := m.shell.LocateInHexMap(taskID)
 						return err

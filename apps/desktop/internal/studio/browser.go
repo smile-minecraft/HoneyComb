@@ -538,11 +538,11 @@ func (m *Model) browserClearData() {
 		return
 	}
 	if err := m.web.host.ClearBrowsingData(); err != nil {
-		m.web.state.Notify("Browsing data was not cleared: " + err.Error())
+		m.web.state.Notify(m.tf("Browsing data was not cleared: %s", err.Error()))
 		m.refresh()
 		return
 	}
-	m.web.state.Notify("Browsing data cleared: the cookies and site data of this panel are gone.")
+	m.web.state.Notify(m.t("Browsing data cleared: the cookies and site data of this panel are gone."))
 	m.refresh()
 }
 

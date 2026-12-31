@@ -153,7 +153,7 @@ func TestMonthlySubscriptionPlanAutomaticallyGetsMonthlyWindow(t *testing.T) {
 		{ID: "sub-2", Name: "Command Code", Kind: "commandcode", AuthType: daemonlink.AuthTypeSubscription, Enabled: true},
 	}
 
-	groups := buildUsageProviderGroups(snap, true, plans, now)
+	groups := buildUsageProviderGroups(snap, true, plans, now, func(key string) string { return key })
 	if len(groups) < 2 {
 		t.Fatalf("expected at least 2 provider groups, got %d", len(groups))
 	}

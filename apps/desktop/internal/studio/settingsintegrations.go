@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -25,26 +24,26 @@ func (m *Model) magpieStatusSection() {
 		return
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
-		m.integrationRow("Connection", magpieConnectionText(status))
+		m.integrationRow(m.t("Connection"), magpieConnectionText(status))
 		if status.Endpoint != "" {
-			m.integrationRow("Endpoint", status.Endpoint)
+			m.integrationRow(m.t("Endpoint"), status.Endpoint)
 		}
 		if status.GatewayName != "" {
 			name := status.GatewayName
 			if status.Version != "" {
 				name = name + " " + status.Version
 			}
-			m.integrationRow("Gateway", name)
+			m.integrationRow(m.t("Gateway"), name)
 		}
-		m.integrationRow("Models", strconv.Itoa(status.ModelCount))
-		m.integrationRow("Route groups", strconv.Itoa(status.GroupCount))
-		m.integrationRow("Cached quotas", strconv.Itoa(magpieQuotaCount(status, quotas)))
-		m.integrationRow("Gateway key", "held by the daemon")
+		m.integrationRow(m.t("Models"), strconv.Itoa(status.ModelCount))
+		m.integrationRow(m.t("Route groups"), strconv.Itoa(status.GroupCount))
+		m.integrationRow(m.t("Cached quotas"), strconv.Itoa(magpieQuotaCount(status, quotas)))
+		m.integrationRow(m.t("Gateway key"), m.t("held by the daemon"))
 		if status.Error != "" {
-			m.integrationRow("Last error", status.Error)
+			m.integrationRow(m.t("Last error"), status.Error)
 		}
 		if quotas.Error != "" && quotas.Error != status.Error {
-			m.integrationRow("Quota error", quotas.Error)
+			m.integrationRow(m.t("Quota error"), quotas.Error)
 		}
 		if len(quotas.Quotas) == 0 {
 			if status.Reachable && status.QuotaCount == 0 {
@@ -52,14 +51,14 @@ func (m *Model) magpieStatusSection() {
 			}
 			return
 		}
-		ui.Text("Cached quota summary").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Cached quota summary")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 		shown := 0
 		for _, entry := range quotas.Quotas {
 			if shown == 4 {
-				m.settingsHint(fmt.Sprintf("and %d more cached quota entries.", len(quotas.Quotas)-shown))
+				m.settingsHint(m.tf("and %d more cached quota entries.", len(quotas.Quotas)-shown))
 				break
 			}
-			ui.Text(magpieQuotaSummary(entry)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.magpieQuotaSummary(entry) }).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			shown++
 		}
 	})
@@ -68,8 +67,8 @@ func (m *Model) magpieStatusSection() {
 // integrationRow draws one label and value row of an integration status card.
 func (m *Model) integrationRow(label, value string) {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(label).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-		ui.Text(value).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn(label)).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn(value)).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 	})
 }
 
@@ -97,29 +96,29 @@ func magpieQuotaCount(status daemonlink.MagpieStatus, quotas daemonlink.MagpieQu
 }
 
 // magpieQuotaSummary renders one cached quota entry as plain text.
-func magpieQuotaSummary(entry daemonlink.MagpieQuotaEntry) string {
+func (m *Model) magpieQuotaSummary(entry daemonlink.MagpieQuotaEntry) string {
 	name := strings.TrimSpace(entry.Name)
 	if name == "" {
 		name = strings.TrimSpace(entry.Provider)
 	}
 	if name == "" {
-		name = "quota"
+		name = m.t("quota")
 	}
 	parts := []string{name}
 	if entry.Plan != "" {
 		parts = append(parts, entry.Plan)
 	}
 	if entry.Error != "" {
-		parts = append(parts, "error: "+entry.Error)
+		parts = append(parts, m.tf("error: %s", entry.Error))
 		return strings.Join(parts, "  -  ")
 	}
 	for _, window := range entry.Windows {
-		if text := magpieQuotaWindowText(window); text != "" {
+		if text := m.magpieQuotaWindowText(window); text != "" {
 			parts = append(parts, text)
 		}
 	}
 	if entry.Balance != nil {
-		if text := magpieQuotaBalanceText(*entry.Balance); text != "" {
+		if text := m.magpieQuotaBalanceText(*entry.Balance); text != "" {
 			parts = append(parts, text)
 		}
 	}
@@ -128,13 +127,13 @@ func magpieQuotaSummary(entry daemonlink.MagpieQuotaEntry) string {
 
 // magpieQuotaWindowText renders one quota window, preferring the display text
 // the gateway sent.
-func magpieQuotaWindowText(window daemonlink.MagpieQuotaWindow) string {
+func (m *Model) magpieQuotaWindowText(window daemonlink.MagpieQuotaWindow) string {
 	label := strings.TrimSpace(window.Window)
 	if window.Unlimited {
 		if label != "" {
-			return label + ": unlimited"
+			return m.tf("%s: unlimited", label)
 		}
-		return "unlimited"
+		return m.t("unlimited")
 	}
 	value := strings.TrimSpace(window.Display)
 	if value == "" {
@@ -144,15 +143,15 @@ func magpieQuotaWindowText(window daemonlink.MagpieQuotaWindow) string {
 		return ""
 	}
 	if label != "" {
-		return label + " " + value
+		return m.tf("%s %s", label, value)
 	}
 	return value
 }
 
 // magpieQuotaBalanceText renders one quota balance.
-func magpieQuotaBalanceText(balance daemonlink.MagpieQuotaBalance) string {
+func (m *Model) magpieQuotaBalanceText(balance daemonlink.MagpieQuotaBalance) string {
 	if balance.Unlimited {
-		return "balance unlimited"
+		return m.t("balance unlimited")
 	}
 	value := strings.TrimSpace(balance.Display)
 	if value == "" {
@@ -161,7 +160,7 @@ func magpieQuotaBalanceText(balance daemonlink.MagpieQuotaBalance) string {
 	if value == "" {
 		return ""
 	}
-	return "balance " + value
+	return m.tf("balance %s", value)
 }
 
 // quotaPairText formats a remaining and limit pair with an optional unit.
@@ -186,8 +185,8 @@ func quotaPairText(remaining, limit *float64, unit string) string {
 // Background and Plugins page: the detected tool count, the policy statistics
 // the import can take and the ones it refuses, and the candidate list.
 func (m *Model) ccswitchSection() {
-	ui.TextInput(m.registry.ccswitchDir).Placeholder("CC Switch data folder (absolute path)").
-		Tooltip("Enter a CC Switch data folder and inspect it to preview providers. Subscriptions tied to an agent are never imported as direct credentials.").
+	ui.TextInput(m.registry.ccswitchDir).Placeholder(m.tDyn("CC Switch data folder (absolute path)")).
+		Tooltip(m.tDyn("Enter a CC Switch data folder and inspect it to preview providers. Subscriptions tied to an agent are never imported as direct credentials.")).
 		Label("CC Switch data folder").Style(s.MinWidth(0))
 	ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		m.textButton("Inspect CC Switch", never, func() {
@@ -211,11 +210,11 @@ func (m *Model) ccswitchSection() {
 		return
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
-		m.integrationRow("Detected tools", strconv.Itoa(snapshot.TotalProviders))
-		m.integrationRow("Importable direct keys", strconv.Itoa(snapshot.ImportableCount))
-		m.integrationRow("ACP Only (refused)", strconv.Itoa(snapshot.ACPOnlyCount))
+		m.integrationRow(m.t("Detected tools"), strconv.Itoa(snapshot.TotalProviders))
+		m.integrationRow(m.t("Importable direct keys"), strconv.Itoa(snapshot.ImportableCount))
+		m.integrationRow(m.t("ACP Only (refused)"), strconv.Itoa(snapshot.ACPOnlyCount))
 		m.integrationRow("OAuth + ACP", strconv.Itoa(snapshot.OAuthDirectAndACPCount))
-		m.integrationRow("Failover queue entries", strconv.Itoa(snapshot.FailoverQueueCount))
+		m.integrationRow(m.t("Failover queue entries"), strconv.Itoa(snapshot.FailoverQueueCount))
 		for _, warning := range snapshot.Warnings {
 			m.settingsHint(warning)
 		}
@@ -223,14 +222,14 @@ func (m *Model) ccswitchSection() {
 			m.settingsHint("CC Switch has no provider in that folder.")
 			return
 		}
-		ui.Text("Candidates").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Candidates")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 		shown := 0
 		for _, candidate := range snapshot.Candidates {
 			if shown == 12 {
-				m.settingsHint(fmt.Sprintf("and %d more candidates.", len(snapshot.Candidates)-shown))
+				m.settingsHint(m.tf("and %d more candidates.", len(snapshot.Candidates)-shown))
 				break
 			}
-			ui.Text(ccswitchCandidateText(candidate)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.ccswitchCandidateText(candidate)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			shown++
 		}
 	})
@@ -238,7 +237,7 @@ func (m *Model) ccswitchSection() {
 
 // ccswitchCandidateText renders one CC Switch candidate with its policy tag
 // and whether the import would store it.
-func ccswitchCandidateText(candidate daemonlink.CCSwitchCandidate) string {
+func (m *Model) ccswitchCandidateText(candidate daemonlink.CCSwitchCandidate) string {
 	name := strings.TrimSpace(candidate.Name)
 	if name == "" {
 		name = strings.TrimSpace(candidate.ProviderID)
@@ -246,18 +245,18 @@ func ccswitchCandidateText(candidate daemonlink.CCSwitchCandidate) string {
 	if name == "" {
 		name = candidate.ID
 	}
-	parts := []string{name, candidatePolicyLabel(candidate.Policy)}
+	parts := []string{name, m.t(candidatePolicyLabel(candidate.Policy))}
 	if candidate.AppType != "" {
 		parts = append(parts, candidate.AppType)
 	}
 	if candidate.Importable {
-		parts = append(parts, "importable")
+		parts = append(parts, m.t("importable"))
 	} else if candidate.Guidance != "" {
 		parts = append(parts, candidate.Guidance)
 	} else if candidate.Reason != "" {
-		parts = append(parts, "refused: "+candidate.Reason)
+		parts = append(parts, m.tf("refused: %s", candidate.Reason))
 	} else {
-		parts = append(parts, "refused")
+		parts = append(parts, m.t("refused"))
 	}
 	if candidate.MaskedKey != "" {
 		parts = append(parts, candidate.MaskedKey)

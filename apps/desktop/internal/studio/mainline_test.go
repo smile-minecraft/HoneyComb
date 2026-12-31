@@ -25,6 +25,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -230,7 +231,7 @@ func TestAddProjectOpensItWithAnEmptyConversation(t *testing.T) {
 	if out, err := exec.Command("git", "-C", root, "init").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	model, tt := openLiveWindow(t, Options{Link: link, PickFolder: func() (string, error) { return root, nil }})
+	model, tt := openLiveWindow(t, Options{Link: link, PickFolder: func(i18n.Locale) (string, error) { return root, nil }})
 
 	click(t, tt, "Add project")
 	waitUntil(t, tt, 5*time.Second, func() bool {
@@ -271,7 +272,7 @@ func TestAddProjectOpensItWithAnEmptyConversation(t *testing.T) {
 
 func TestCancelledFolderDialogChangesNothing(t *testing.T) {
 	_, link, project, _, _ := startSeededDaemon(t, false)
-	model, tt := openLiveWindow(t, Options{Link: link, PickFolder: func() (string, error) { return "", nil }})
+	model, tt := openLiveWindow(t, Options{Link: link, PickFolder: func(i18n.Locale) (string, error) { return "", nil }})
 	click(t, tt, "Add project")
 	waitUntil(t, tt, 5*time.Second, func() bool { return !model.pickingFolder }, "the dialog closed")
 	if got := model.Shell().Rail().ActiveProjectID(); got != project.ID {

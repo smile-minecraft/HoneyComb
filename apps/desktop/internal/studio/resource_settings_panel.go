@@ -194,7 +194,7 @@ func (m *Model) setResourceBudget(policy protocol.ResourceBudgetPolicy, notice s
 	}
 	link := m.registryLink()
 	if link == nil {
-		state.err = errNoDaemon.Error()
+		state.err = m.t(errNoDaemon.Error())
 		m.bumpResource()
 		m.refresh()
 		return

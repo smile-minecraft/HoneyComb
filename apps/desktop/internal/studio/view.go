@@ -539,7 +539,7 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 	).OnClick(onClick)
 	m.hoverFill(el, 17)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(14), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+		ui.Text(m.tDyn(label)).Style(m.uiText(14), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			return readableOn(m.pal.Get().Honey)
 		}))
 	})
@@ -548,7 +548,7 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 
 // textButton draws a small button with a word on it.
 func (m *Model) textButton(label string, active func() bool, onClick func()) ui.Element {
-	return m.textButtonDyn(func() string { return label }, active, onClick).Label(label)
+	return m.textButtonDyn(m.tDyn(label), active, onClick).Label(label)
 }
 
 // textButtonDyn draws a soft Jelly pill button whose label updates reactively.

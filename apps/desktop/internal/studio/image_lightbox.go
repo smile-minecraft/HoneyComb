@@ -274,11 +274,11 @@ func (m *Model) imageLightboxView() {
 				}, func() {
 					m.setImageLightboxZoom(lightboxZoomActual)
 				}).Label("Actual size")
-				asButton(ui.Row()).Label("Close the image").Tooltip("Close the image").Style(
+				asButton(ui.Row()).Label("Close the image").Tooltip(m.tDyn("Close the image")).Style(
 					s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Align(s.Center),
 					s.Cursor(s.CursorPointer), s.Background(m.tok("bgSurface")),
 				).OnClick(m.closeImageLightbox).Children(func() {
-					ui.Text("Close").Style(m.uiText(12, s.TextColor(m.tok("textPrimary"))))
+					ui.Text(m.tDyn("Close")).Style(m.uiText(12, s.TextColor(m.tok("textPrimary"))))
 				})
 			})
 		})
@@ -305,7 +305,7 @@ func (m *Model) imageLightboxContent(lb *lightboxImage) {
 		return
 	}
 	if lb.Bitmap == nil && lb.SVG == nil {
-		ui.Text("This image can not be shown at full size.").Style(
+		ui.Text(m.tDyn("This image can not be shown at full size.")).Style(
 			m.uiText(12, s.TextColor(m.tok("textSecondary"))),
 		)
 		return

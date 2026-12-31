@@ -83,7 +83,7 @@ type Model struct {
 	attention attentionState
 	updates   *UpdateHost
 	// pickFolder opens the native folder dialog; nil in a headless window.
-	pickFolder func() (string, error)
+	pickFolder func(locale i18n.Locale) (string, error)
 	// pickImages opens the native file dialog for the avatar picture. A window
 	// that was not given one uses the dialog of the system it is drawn in,
 	// which a headless render has none of: that render says so instead of
@@ -457,6 +457,8 @@ func (m *Model) refresh() {
 		}
 	}
 	m.syncOptions()
+	// Keep the stage's empty-state guidance in the active display language.
+	m.shell.Stage().SetLocale(m.locale())
 	// Approving happens as the window updates, so a request that lands while
 	// the switch is on, and a request that already waits when it is turned on,
 	// are answered without waiting for another reason to update.

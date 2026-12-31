@@ -81,7 +81,7 @@ func (m *Model) sessionDialogsView() {
 			m.sessions.renaming.Set("")
 			m.renameSession(id, m.sessions.title.Peek())
 		}
-		ui.Text("Rename session").Style(m.uiText(15, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Rename session")).Style(m.uiText(15, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
 		ui.TextInput(m.sessions.title).OnSubmit(save).Label("Session title").AutoFocus().Style(s.Width(s.Fill), s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 			m.textButton("Cancel", never, func() { m.sessions.renaming.Set("") })
@@ -90,9 +90,9 @@ func (m *Model) sessionDialogsView() {
 	})
 	ui.AlertDialog(m.sessions.asking, func() string {
 		session, _ := m.sessionByID(m.sessions.deleting.Get())
-		return "Delete \"" + session.Title + "\"?"
+		return m.tf("Delete \"%s\"?", session.Title)
 	}, func() string {
-		text := "Its messages are removed and its agent stops. The files of the project stay as they are."
+		text := m.t("Its messages are removed and its agent stops. The files of the project stay as they are.")
 		if kept := m.dispatchedStay(m.sessions.deleting.Get()); kept != "" {
 			text += " " + kept
 		}
@@ -109,7 +109,7 @@ func (m *Model) renameSession(id, title string) {
 	if session, ok := m.sessionByID(id); !ok || title == "" || title == session.Title {
 		return
 	}
-	m.changeSession("Could not rename the session: ", func(ctx context.Context, link *daemonlink.Link) error {
+	m.changeSession(m.t("Could not rename the session: "), func(ctx context.Context, link *daemonlink.Link) error {
 		return link.RenameSession(ctx, id, title)
 	})
 }
@@ -118,7 +118,7 @@ func (m *Model) renameSession(id, title string) {
 func (m *Model) changeSession(failed string, change func(context.Context, *daemonlink.Link) error) {
 	link := m.registryLink()
 	if link == nil {
-		m.status.Set(errNoDaemon.Error())
+		m.status.Set(m.t(errNoDaemon.Error()))
 		return
 	}
 	m.async(func() func() {

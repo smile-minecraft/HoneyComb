@@ -33,7 +33,7 @@ func (m *Model) mobileCompanionSection() {
 	m.pairedDeviceRows()
 	m.settingsHeading("Remote gateway")
 	ui.Row().Tooltip(m.tDyn(companionGatewayTooltip(managed))).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-		ui.Text("Remote gateway").Style(
+		ui.Text(m.tDyn("Remote gateway")).Style(
 			m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")),
 		)
 		on := func() bool { return m.companion.gateway.Get().Enabled }
@@ -48,12 +48,12 @@ func (m *Model) mobileCompanionSection() {
 		m.settingsHint("The remote gateway is set by the -addr flag of the background service, so it can not be switched here while the daemon runs.")
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
-		m.integrationRow("State", companionGatewayText(status))
-		m.integrationRow("Loopback address", status.ServeAddress())
+		m.integrationRow("State", m.companionGatewayText(status))
+		m.integrationRow(m.t("Loopback address"), status.ServeAddress())
 	})
 	ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.companion.address).Placeholder(daemonlink.DefaultRemoteGatewayAddress).
-			Tooltip("The loopback address paired phones reach the daemon on. Only loopback addresses are accepted.").
+			Tooltip(m.tDyn("The loopback address paired phones reach the daemon on. Only loopback addresses are accepted.")).
 			Label("Remote gateway loopback address").Style(s.Grow(1), s.MinWidth(0))
 		m.textButton("Save address", never, func() {
 			m.act(func() error {
@@ -76,14 +76,14 @@ func (m *Model) tailscaleServeRow() {
 		if serve != "" {
 			ui.Text(serve).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 			m.textButton("Copy address", never, func() {
-				m.copyCompanionText(serve, "Copied the Tailscale Serve address "+serve+".")
+				m.copyCompanionText(serve, m.tf("Copied the Tailscale Serve address %s.", serve))
 			}).Label("Copy the Tailscale Serve address")
 			return
 		}
 		command := companionServeCommand(m.companionLoopbackAddr())
 		ui.Text(command).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 		m.textButton("Copy command", never, func() {
-			m.copyCompanionText(command, "Copied the Tailscale Serve command. Run it in a terminal to publish the remote gateway.")
+			m.copyCompanionText(command, m.t("Copied the Tailscale Serve command. Run it in a terminal to publish the remote gateway."))
 		}).Label("Copy the Tailscale Serve command")
 	})
 	if serve == "" {
@@ -94,8 +94,8 @@ func (m *Model) tailscaleServeRow() {
 // pairingCodeRow mints a one-time pairing code and shows it with its expiry.
 func (m *Model) pairingCodeRow() {
 	ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-		ui.TextInput(m.companion.name).Placeholder("Device name (optional)").
-			Tooltip("The name the phone is listed under once it pairs. Leave it empty to let the daemon name it.").
+		ui.TextInput(m.companion.name).Placeholder(m.tDyn("Device name (optional)")).
+			Tooltip(m.tDyn("The name the phone is listed under once it pairs. Leave it empty to let the daemon name it.")).
 			Label("Device name of the next pairing code").Style(s.Grow(1), s.MinWidth(0))
 		m.textButton("Create pairing code", never, func() {
 			m.act(func() error {
@@ -110,14 +110,14 @@ func (m *Model) pairingCodeRow() {
 		return
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
-		m.integrationRow("Pairing code", code.Code)
-		m.integrationRow("Expires", pairingCodeExpiry(code, m.companionClock()))
+		m.integrationRow(m.t("Pairing code"), code.Code)
+		m.integrationRow(m.t("Expires"), m.pairingCodeExpiry(code, m.companionClock()))
 		if code.DeviceName != "" {
-			m.integrationRow("Device name", code.DeviceName)
+			m.integrationRow(m.t("Device name"), code.DeviceName)
 		}
 	})
 	m.textButton("Copy pairing code", never, func() {
-		m.copyCompanionText(code.Code, "Copied the pairing code. It works once and "+pairingCodeExpiry(code, m.companionClock())+".")
+		m.copyCompanionText(code.Code, m.tf("Copied the pairing code. It works once and %s.", m.pairingCodeExpiry(code, m.companionClock())))
 	}).Label("Copy the pairing code")
 }
 
@@ -128,11 +128,11 @@ func (m *Model) pairedDeviceRows() {
 		m.settingsHint("No phone has been paired yet.")
 		return
 	}
-	ui.Text("Paired devices").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+	ui.Text(m.tDyn("Paired devices")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 	for _, entry := range devices {
 		device := entry
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(companionDeviceText(device)).Style(
+			ui.Text(m.companionDeviceText(device)).Style(
 				m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")),
 			)
 			if device.Revoked {
@@ -149,26 +149,26 @@ func (m *Model) pairedDeviceRows() {
 }
 
 // companionGatewayText names the state of the remote gateway in plain words.
-func companionGatewayText(status daemonlink.RemoteGatewayStatus) string {
+func (m *Model) companionGatewayText(status daemonlink.RemoteGatewayStatus) string {
 	switch {
 	case status.Listening:
-		return "Listening on " + status.ServeAddress()
+		return m.tf("Listening on %s", status.ServeAddress())
 	case status.Enabled:
-		return "On, not listening"
+		return m.t("On, not listening")
 	default:
-		return "Off"
+		return m.t("Off")
 	}
 }
 
 // companionDeviceText renders one paired device with the day it was paired and
 // whether it was revoked.
-func companionDeviceText(device daemonlink.PairedDevice) string {
+func (m *Model) companionDeviceText(device daemonlink.PairedDevice) string {
 	parts := []string{device.Title()}
 	if !device.CreatedAt.IsZero() {
-		parts = append(parts, "paired "+device.CreatedAt.UTC().Format("2006-01-02"))
+		parts = append(parts, m.tf("paired %s", device.CreatedAt.UTC().Format("2006-01-02")))
 	}
 	if device.Revoked {
-		parts = append(parts, "revoked")
+		parts = append(parts, m.t("revoked"))
 	}
 	return strings.Join(parts, "  -  ")
 }
