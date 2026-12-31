@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/smile-minecraft/HoneyComb/pkg/protocol v0.0.0
+	github.com/klauspost/compress v1.21.0
 	modernc.org/sqlite v1.34.5
 )
 

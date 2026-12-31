@@ -59,8 +59,8 @@ func TestEncodeBlobRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeBlob(): %v", err)
 	}
-	if codec != CodecDeflate {
-		t.Fatalf("EncodeBlob() codec = %q, want %q", codec, CodecDeflate)
+	if codec != CodecZstd {
+		t.Fatalf("EncodeBlob() codec = %q, want %q", codec, CodecZstd)
 	}
 	if len(blob) >= len(raw) {
 		t.Fatalf("EncodeBlob() blob is %d bytes for %d bytes of input, want it smaller", len(blob), len(raw))
@@ -119,7 +119,7 @@ func TestDecodeBlobRejectsATruncatedStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeBlob(): %v", err)
 	}
-	if _, err := DecodeBlob(CodecDeflate, blob[:len(blob)/2]); err == nil {
+	if _, err := DecodeBlob(CodecZstd, blob[:len(blob)/2]); err == nil {
 		t.Fatal("DecodeBlob() accepted a truncated stream, want an error")
 	}
 }
@@ -194,7 +194,7 @@ func TestCompactEvidenceKeepsASmallCompressedOutputInTheRow(t *testing.T) {
 		Scan(&stored, &path, &codec, &full); err != nil {
 		t.Fatalf("read compacted evidence: %v", err)
 	}
-	if codec != CodecDeflate || path != "" {
+	if codec != CodecZstd || path != "" {
 		t.Fatalf("compacted row = (codec %q, path %q), want an encoded value kept in the row", codec, path)
 	}
 	if full != len(output) {
@@ -248,8 +248,8 @@ func TestCompactEvidenceSpillsAnOutputThatStaysLarge(t *testing.T) {
 	if path == "" || filepath.Dir(path) != dir {
 		t.Fatalf("output_path = %q, want a file inside %q", path, dir)
 	}
-	if codec != CodecDeflate {
-		t.Fatalf("output_codec = %q, want %q", codec, CodecDeflate)
+	if codec != CodecZstd {
+		t.Fatalf("output_codec = %q, want %q", codec, CodecZstd)
 	}
 	if full != len(output) {
 		t.Fatalf("output_bytes = %d, want %d", full, len(output))

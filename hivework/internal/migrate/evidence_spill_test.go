@@ -117,8 +117,8 @@ func TestMigrateSpillsAnEvidenceOutputThatGrewTooLarge(t *testing.T) {
 	if filepath.Dir(path) != spill {
 		t.Fatalf("output_path = %q, want a file inside %q", path, spill)
 	}
-	if codec != store.CodecDeflate {
-		t.Fatalf("output_codec = %q, want %q", codec, store.CodecDeflate)
+	if codec != store.CodecZstd {
+		t.Fatalf("output_codec = %q, want %q", codec, store.CodecZstd)
 	}
 	if full != len(output) {
 		t.Fatalf("output_bytes = %d, want %d", full, len(output))

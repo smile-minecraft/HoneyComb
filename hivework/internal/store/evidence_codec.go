@@ -1,11 +1,10 @@
 package store
 
 import (
-	"bytes"
-	"compress/flate"
 	"fmt"
-	"io"
 	"sync"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Codecs a stored blob may be written with. The codec is stored beside the
@@ -14,17 +13,12 @@ const (
 	// CodecNone marks a value that is stored exactly as it was written.
 	CodecNone = ""
 
-	// CodecDeflate marks a raw DEFLATE stream produced by the pooled encoder
-	// of this package.
-	CodecDeflate = "deflate"
+	// CodecZstd marks a Zstandard frame produced by the pooled encoder of
+	// this package.
+	CodecZstd = "zstd"
 )
 
 const (
-	// blobCompressionLevel is the level every pooled encoder runs at. A fixed
-	// level is what lets the encoders be pooled at all: a pooled writer keeps
-	// the state of the level it was built with.
-	blobCompressionLevel = flate.DefaultCompression
-
 	// blobEncoderConcurrency is how many encoders may compress at the same
 	// time. One keeps a large value on the goroutine that asked for it, with
 	// one compression window allocated, instead of letting every core of a
@@ -50,56 +44,53 @@ var (
 // blobGate hands out the single encoder slot.
 var blobGate = make(chan struct{}, blobEncoderConcurrency)
 
-// blobEncoder is one reusable DEFLATE writer together with the buffer it
-// compresses into.
+// blobEncoder is one reusable Zstandard encoder together with the buffer it
+// compresses into. The encoder runs with concurrency one, so encoding one
+// value never starts a second goroutine or a second compression window.
 type blobEncoder struct {
-	buf bytes.Buffer
-	w   *flate.Writer
+	buf []byte
+	w   *zstd.Encoder
 }
 
 // encode compresses raw into a fresh slice and keeps the buffer for the next
 // value.
 func (e *blobEncoder) encode(raw []byte) ([]byte, error) {
-	e.buf.Reset()
 	if e.w == nil {
-		w, err := flate.NewWriter(&e.buf, blobCompressionLevel)
+		w, err := zstd.NewWriter(nil,
+			zstd.WithEncoderConcurrency(blobEncoderConcurrency),
+			zstd.WithEncoderLevel(zstd.SpeedDefault),
+		)
 		if err != nil {
 			return nil, err
 		}
 		e.w = w
-	} else {
-		e.w.Reset(&e.buf)
 	}
-	if _, err := e.w.Write(raw); err != nil {
-		return nil, err
-	}
-	if err := e.w.Close(); err != nil {
-		return nil, err
-	}
-	out := make([]byte, e.buf.Len())
-	copy(out, e.buf.Bytes())
-	return out, nil
+	out := e.w.EncodeAll(raw, e.buf[:0])
+	e.buf = out[:0]
+	fresh := make([]byte, len(out))
+	copy(fresh, out)
+	return fresh, nil
 }
 
-// blobDecoder is one reusable DEFLATE reader over a byte slice.
+// blobDecoder is one reusable Zstandard decoder. Decoding stays in memory and
+// is bounded by maxBlobBytes, so a hostile frame cannot expand without limit.
 type blobDecoder struct {
-	src bytes.Reader
-	rc  io.ReadCloser
+	d *zstd.Decoder
 }
 
 // decode expands blob into a fresh slice.
 func (d *blobDecoder) decode(blob []byte) ([]byte, error) {
-	d.src.Reset(blob)
-	if d.rc == nil {
-		d.rc = flate.NewReader(&d.src)
-	} else if resetter, ok := d.rc.(flate.Resetter); ok {
-		if err := resetter.Reset(&d.src, nil); err != nil {
+	if d.d == nil {
+		dec, err := zstd.NewReader(nil,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxMemory(maxBlobBytes),
+		)
+		if err != nil {
 			return nil, err
 		}
+		d.d = dec
 	}
-	defer func() { _ = d.rc.Close() }()
-
-	out, err := io.ReadAll(io.LimitReader(d.rc, maxBlobBytes+1))
+	out, err := d.d.DecodeAll(blob, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +121,7 @@ func EncodeBlob(raw []byte) (codec string, blob []byte, err error) {
 	if len(out) >= len(raw) {
 		return CodecNone, raw, nil
 	}
-	return CodecDeflate, out, nil
+	return CodecZstd, out, nil
 }
 
 // DecodeBlob reverses EncodeBlob for the codec a value was stored with. An
@@ -142,7 +133,7 @@ func DecodeBlob(codec string, blob []byte) ([]byte, error) {
 		out := make([]byte, len(blob))
 		copy(out, blob)
 		return out, nil
-	case CodecDeflate:
+	case CodecZstd:
 		decoder := blobDecoders.Get().(*blobDecoder)
 		defer blobDecoders.Put(decoder)
 
