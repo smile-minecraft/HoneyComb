@@ -1,11 +1,34 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
 )
+
+// TestHeavyExecCanceledNoteTellsTheModelNothingRan covers a heavy preset that
+// gave up waiting for a heavy execution slot: the model has to read it as a
+// command that never ran, not as a passing one, and it is not a policy refusal.
+func TestHeavyExecCanceledNoteTellsTheModelNothingRan(t *testing.T) {
+	err := fmt.Errorf("%w: preset go test: context canceled", sandbox.ErrHeavyExecCanceled)
+	note := heavyExecCanceledNote(err)
+	for _, want := range []string{
+		"did not start",
+		"heavy execution slot",
+		"canceled",
+		"ran nowhere",
+		"retry",
+	} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the note misses %q:\n%s", want, note)
+		}
+	}
+	if isSandboxPolicyError(err) {
+		t.Fatal("a canceled wait for a heavy execution slot was counted as a policy deny")
+	}
+}
 
 func TestRenderCommandResultSandboxIPCHint(t *testing.T) {
 	args := []string{"node", "server.js"}

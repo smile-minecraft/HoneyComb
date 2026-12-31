@@ -46,6 +46,9 @@ type Runner struct {
 	policy Policy
 	spills atomic.Int64
 	cache  *toolCache
+	// heavy is the guard the heavy presets of this runner queue behind. It
+	// wins over the guard installed for the process; see SetHeavyExecGuard.
+	heavy HeavyExecGuard
 }
 
 type platformIsolation interface {
@@ -189,6 +192,15 @@ func (r *Runner) Execute(ctx context.Context, args []string, env map[string]stri
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	// A heavy compile, type check or test takes a slot of the shared heavy
+	// execution gate before it starts, so a swarm of agents does not start as
+	// many builds as it has bees. A command the gate does not cover, and a
+	// process without a gate, pass through here without waiting.
+	release, err := r.acquireHeavySlot(ctx, args)
+	if err != nil {
+		return result, err
+	}
+	defer release()
 	if r.cache != nil {
 		if err := r.cache.verify(); err != nil {
 			return result, err

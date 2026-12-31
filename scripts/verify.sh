@@ -8,13 +8,27 @@
 #   isolation    every module builds, vets and tests with GOWORK=off
 #   cross-build  CGO_ENABLED=0 builds for darwin/arm64, linux/amd64, windows/amd64
 #   wasm         GOOS=js GOARCH=wasm build of the companion and the client SDK
-#   script-tests the packaging script tests and the release configuration tests
+#   script-tests the packaging script tests, the release configuration tests
+#                and the development loop tests
 #   host-smoke   CGO_ENABLED=0 build and version smoke for all eight release CLIs
+#
+# The dev loop itself lives in scripts/dev-verify.sh (packages a change affects),
+# scripts/dev-verify_test.sh (its tests) and scripts/dev-watch.sh (rebuild on
+# change against an isolated scratch data directory).
 #
 # With no stage arguments every stage runs in order.
 #
 # The race detector needs cgo while tests execute; shipped binaries are always
 # built with CGO_ENABLED=0.
+#
+# Stages stay callable one by one: scripts/verify.sh wasm runs only the wasm
+# build. isolation, cross-build and wasm are independent of each other and of
+# the test runs, so a run that asks for several of them - including the full run
+# - starts them at the same time and prints their output in the order they were
+# asked for. The race stage never joins that group: the detector needs several
+# times the memory of a plain test run, so it keeps the machine to itself and
+# runs one stage at a time around it. Set VERIFY_PARALLEL=0 to run every stage
+# one after another, which is what a small CI runner may want.
 
 set -euo pipefail
 
@@ -38,11 +52,14 @@ CROSS_TARGETS=(
   windows/amd64
 )
 
-ISOLATION_TMP=""
+# Scratch space of this run. Every temporary file of every stage lives below it,
+# including the scratch modfiles of the isolation stage and the per stage logs of
+# a parallel batch, so one trap removes all of them however the run ends.
+VERIFY_TMP=""
 
 cleanup() {
-  if [ -n "$ISOLATION_TMP" ] && [ -d "$ISOLATION_TMP" ]; then
-    rm -rf "$ISOLATION_TMP"
+  if [ -n "$VERIFY_TMP" ] && [ -d "$VERIFY_TMP" ]; then
+    rm -rf "$VERIFY_TMP"
   fi
 }
 trap cleanup EXIT
@@ -51,12 +68,22 @@ usage() {
   printf 'usage: scripts/verify.sh [check|race|isolation|cross-build|wasm|script-tests|host-smoke ...]\n'
 }
 
+is_parallel_stage() {
+  case "$1" in
+    isolation|cross-build|wasm) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 run_check() {
   printf '\n=== check: formatting, vet, module rules, hygiene, UI guard ===\n'
   bash "$REPO_ROOT/scripts/check.sh"
 }
 
 run_race() {
+  # The race detector stands alone on purpose: it multiplies the memory of the
+  # test binaries and the packages they load, so it never shares the machine
+  # with another build or test stage.
   printf '\n=== test: go test -race across all six modules ===\n'
   # The slowest packages (honeycombd, studio, worktree) need more than the
   # default 10 minute timeout once the race detector is on.
@@ -66,7 +93,7 @@ run_race() {
 run_isolation() {
   printf '\n=== isolation: standalone build, vet and test with GOWORK=off ===\n'
 
-  local protocol_dir mod modfile
+  local protocol_dir mod modfile scratch
   protocol_dir="$REPO_ROOT/pkg/protocol"
 
   printf '  pkg/protocol (no external modules)\n'
@@ -83,7 +110,8 @@ run_isolation() {
   # sibling through a scratch modfile instead: the standalone check then never
   # depends on a version the proxy cannot serve, and no tracked go.mod gains a
   # replace directive (scripts/check.sh fails on one).
-  ISOLATION_TMP="$(mktemp -d "${TMPDIR:-/tmp}/honeycomb-isolation.XXXXXX")"
+  scratch="$VERIFY_TMP/isolation"
+  mkdir -p "$scratch"
   local replaces
   for mod in hivework workbee honeycomb apps/desktop apps/mobile; do
     replaces=("${MODULE_PREFIX}/pkg/protocol")
@@ -92,10 +120,10 @@ run_isolation() {
       apps/*) replaces+=("${MODULE_PREFIX}/honeycomb" "${MODULE_PREFIX}/hivework" "${MODULE_PREFIX}/workbee") ;;
     esac
     printf '  %s (GOWORK=off, local replace for %d sibling module(s))\n' "$mod" "${#replaces[@]}"
-    modfile="$ISOLATION_TMP/${mod//\//_}.mod"
+    modfile="$scratch/${mod//\//_}.mod"
     cp "$REPO_ROOT/$mod/go.mod" "$modfile"
     if [ -f "$REPO_ROOT/$mod/go.sum" ]; then
-      cp "$REPO_ROOT/$mod/go.sum" "$ISOLATION_TMP/${mod//\//_}.sum"
+      cp "$REPO_ROOT/$mod/go.sum" "$scratch/${mod//\//_}.sum"
     fi
     (
       cd "$REPO_ROOT/$mod"
@@ -146,9 +174,10 @@ run_wasm() {
 }
 
 run_script_tests() {
-  printf '\n=== script-tests: packaging script and release configuration tests ===\n'
+  printf '\n=== script-tests: packaging script, release configuration and dev loop tests ===\n'
   bash "$REPO_ROOT/scripts/package-companion-ios_test.sh"
   bash "$REPO_ROOT/scripts/release-config_test.sh"
+  bash "$REPO_ROOT/scripts/dev-verify_test.sh"
   printf '  script tests passed\n'
 }
 
@@ -157,13 +186,9 @@ run_host_smoke() {
   bash "$REPO_ROOT/scripts/release-smoke.sh"
 }
 
-stages=("$@")
-if [ "${#stages[@]}" -eq 0 ]; then
-  stages=(check race isolation cross-build wasm script-tests host-smoke)
-fi
-
-for stage in "${stages[@]}"; do
-  case "$stage" in
+# run_stage dispatches one stage name.
+run_stage() {
+  case "$1" in
     check) run_check ;;
     race) run_race ;;
     isolation) run_isolation ;;
@@ -171,9 +196,94 @@ for stage in "${stages[@]}"; do
     wasm) run_wasm ;;
     script-tests) run_script_tests ;;
     host-smoke) run_host_smoke ;;
-    -h|--help|help) usage; exit 0 ;;
-    *) printf 'scripts/verify.sh: unknown stage %s\n' "$stage" >&2; usage >&2; exit 2 ;;
+    *) return 3 ;;
   esac
+}
+
+# run_parallel_batch runs each stage of the batch in the background, keeps the
+# output of each one in a log of its own and prints those logs in the order the
+# stages were requested, so a parallel run reads like the sequential one. It
+# returns non-zero when any stage of the batch failed, after every stage of the
+# batch finished, so a failure never hides another stage's diagnostics.
+run_parallel_batch() {
+  local logs="$VERIFY_TMP/parallel"
+  mkdir -p "$logs"
+  local -a batch=("$@")
+  local -a pids=()
+  local stage index status failed
+  for stage in "${batch[@]}"; do
+    run_stage "$stage" >"$logs/$stage.log" 2>&1 &
+    pids+=("$!")
+  done
+  index=0
+  failed=""
+  for stage in "${batch[@]}"; do
+    status=0
+    wait "${pids[$index]}" || status=$?
+    index=$((index + 1))
+    cat "$logs/$stage.log"
+    if [ "$status" -ne 0 ]; then
+      printf 'scripts/verify.sh: stage %s failed with status %d\n' "$stage" "$status" >&2
+      failed="$failed $stage"
+    fi
+  done
+  if [ -n "$failed" ]; then
+    printf 'scripts/verify.sh: failed stages:%s\n' "$failed" >&2
+    return 1
+  fi
+  return 0
+}
+
+stages=()
+for requested in "$@"; do
+  case "$requested" in
+    -h|--help|help) usage; exit 0 ;;
+  esac
+  stages+=("$requested")
+done
+if [ "${#stages[@]}" -eq 0 ]; then
+  stages=(check race isolation cross-build wasm script-tests host-smoke)
+fi
+
+# Validate every stage name before anything runs, so a typo never leaves half a
+# verification behind.
+for stage in "${stages[@]}"; do
+  case "$stage" in
+    check|race|isolation|cross-build|wasm|script-tests|host-smoke) ;;
+    *)
+      printf 'scripts/verify.sh: unknown stage %s\n' "$stage" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+VERIFY_TMP="$(mktemp -d "${TMPDIR:-/tmp}/honeycomb-verify.XXXXXX")"
+
+parallel_stages=1
+if [ "${VERIFY_PARALLEL:-1}" = "0" ] || [ "${VERIFY_PARALLEL:-1}" = "no" ]; then
+  parallel_stages=0
+fi
+
+index=0
+while [ "$index" -lt "${#stages[@]}" ]; do
+  stage="${stages[$index]}"
+  if [ "$parallel_stages" -eq 1 ] && is_parallel_stage "$stage"; then
+    batch=()
+    while [ "$index" -lt "${#stages[@]}" ] && is_parallel_stage "${stages[$index]}"; do
+      batch+=("${stages[$index]}")
+      index=$((index + 1))
+    done
+    if [ "${#batch[@]}" -eq 1 ]; then
+      run_stage "${batch[0]}"
+    else
+      printf '\n=== running %s in parallel ===\n' "${batch[*]}"
+      run_parallel_batch "${batch[@]}"
+    fi
+    continue
+  fi
+  run_stage "$stage"
+  index=$((index + 1))
 done
 
 printf '\nscripts/verify.sh: requested stages passed\n'
