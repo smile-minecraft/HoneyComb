@@ -17,6 +17,7 @@ type migration struct {
 // once and recorded in schema_migrations, so Migrate can be called repeatedly.
 var migrations = []migration{
 	{version: 1, name: "initial schema", statements: migrationV1},
+	{version: 2, name: "evidence output encoding and event log retention index", statements: migrationV2},
 }
 
 // Migrate applies every pending schema migration. It is idempotent: calling
@@ -33,7 +34,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("store: create schema_migrations: %w", err)
 	}
 
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		applied, err := appliedVersions(ctx, tx)
 		if err != nil {
 			return err
@@ -56,7 +57,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	// Switching a database to incremental auto-vacuum rewrites it once, so the
+	// rebuild is only started when the file system can hold a second copy.
+	// EnsureIncrementalAutoVacuum checks that, and a database that already runs
+	// incrementally costs one pragma read and changes nothing.
+	if _, err := s.EnsureIncrementalAutoVacuum(ctx, AutoVacuumOptions{}); err != nil {
+		return fmt.Errorf("store: enable incremental auto-vacuum: %w", err)
+	}
+	return nil
 }
 
 // appliedVersions returns the set of schema versions already recorded.
@@ -416,4 +428,16 @@ var migrationV1 = []string{
 		VALUES (new.rowid, new.transcript_id, new.content);
 	END
 	`,
+}
+
+// migrationV2 adds what the slimming maintenance pass needs: the encoding of a
+// compacted evidence output, and an index the retention trim can walk instead
+// of scanning the rows it is about to delete.
+//
+// output_codec stays empty for a row that was never compacted, so every row
+// written before this version reads back exactly as it did.
+var migrationV2 = []string{
+	`ALTER TABLE evidence ADD COLUMN output_codec TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE evidence ADD COLUMN output_bytes INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS idx_event_log_created_at ON event_log (created_at)`,
 }

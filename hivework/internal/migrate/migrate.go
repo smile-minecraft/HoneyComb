@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,6 +50,15 @@ type Options struct {
 	// the migration, and an empty list imports every project. Combined with
 	// ExistingProjectsOnly both filters must accept the project.
 	ProjectFilters []string
+	// EvidenceSpillDir holds the compressed evidence outputs that grew too
+	// large to keep in the database. An empty value writes them to an
+	// evidence directory beside the target database.
+	EvidenceSpillDir string
+	// EvidenceThreshold is the output size from which an evidence row is
+	// compressed and, when it stays large, spilled out of the database. Zero
+	// uses store.DefaultEvidenceThreshold; a negative value imports every
+	// output verbatim.
+	EvidenceThreshold int
 	// Now overrides the clock, so tests can assert on stored timestamps.
 	Now func() time.Time
 }
@@ -68,6 +78,13 @@ func (o *Options) validate() error {
 		}
 	}
 	o.ProjectFilters = filters
+	o.EvidenceSpillDir = strings.TrimSpace(o.EvidenceSpillDir)
+	if o.EvidenceSpillDir == "" && o.TargetPath != "" {
+		o.EvidenceSpillDir = filepath.Join(filepath.Dir(o.TargetPath), store.DefaultEvidenceDirName)
+	}
+	if o.EvidenceThreshold == 0 {
+		o.EvidenceThreshold = store.DefaultEvidenceThreshold
+	}
 	switch {
 	case o.SourcePath == "":
 		return errors.New("migrate: source database path is required")
@@ -114,6 +131,10 @@ type Report struct {
 	Migrated int `json:"migrated"`
 	Skipped  int `json:"skipped"`
 	Failed   int `json:"failed"`
+	// Maintenance reports the checkpoint and the incremental vacuum the run
+	// finished with, so an import leaves a database that is not carrying the
+	// free pages the import itself created.
+	Maintenance *store.MaintenanceReport `json:"maintenance,omitempty"`
 	// Warnings explains every row that was skipped or altered.
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -396,6 +417,19 @@ func Migrate(ctx context.Context, opts Options) (Report, error) {
 	}); err != nil {
 		return builder.finish(time.Since(started)), err
 	}
+
+	// The import is done, so the database is checkpointed and the pages the
+	// import itself freed are reclaimed incrementally. The event log is left
+	// alone: a migration keeps the history it just imported.
+	maintenance, err := st.RunMaintenance(ctx, store.MaintenanceOptions{
+		EventRetention: -1,
+		Now:            opts.Now,
+		Evidence:       store.EvidenceOptions{Dir: opts.EvidenceSpillDir, Threshold: -1},
+	})
+	if err != nil {
+		return builder.finish(time.Since(started)), fmt.Errorf("migrate: maintain target: %w", err)
+	}
+	builder.report.Maintenance = &maintenance
 	return builder.finish(time.Since(started)), nil
 }
 

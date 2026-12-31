@@ -21,6 +21,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionstore"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -170,8 +171,9 @@ func TestStudioSessionsPersistAndBroadcastMessages(t *testing.T) {
 }
 
 // TestStudioSessionRenameAndDelete pins session.rename and session.delete:
-// the stored record and its transcript leave sessions.json, both changes land
-// on the event stream, and the project folder is never touched.
+// the stored record and its transcript leave the session index and the
+// transcript file, both changes land on the event stream, and the project
+// folder is never touched.
 func TestStudioSessionRenameAndDelete(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	root := projectFolder(t, "garden")
@@ -220,15 +222,41 @@ func TestStudioSessionRenameAndDelete(t *testing.T) {
 		t.Fatalf("session.delete without an id error = %v, want invalid params", err)
 	}
 
-	raw, err := os.ReadFile(filepath.Join(started.dir, sessionsFileName))
+	// The store keeps one index and one transcript per session, so the deleted
+	// session has to be gone from both while the kept one is still indexed, and
+	// the whole sessions file is never rewritten again.
+	store, err := sessionstore.Open(testContext(t), sessionstore.Options{
+		IndexPath:     filepath.Join(started.dir, sessionsIndexFileName),
+		TranscriptDir: filepath.Join(started.dir, sessionsTranscriptDir),
+		LegacyPath:    filepath.Join(started.dir, sessionsFileName),
+	})
 	if err != nil {
-		t.Fatalf("read %s: %v", sessionsFileName, err)
+		t.Fatalf("open the session store: %v", err)
 	}
-	if strings.Contains(string(raw), doomed.ID) || strings.Contains(string(raw), "Renamed") {
-		t.Fatalf("%s still holds the deleted session: %s", sessionsFileName, raw)
+	defer func() { _ = store.Close() }()
+	stored, err := store.Sessions(testContext(t))
+	if err != nil {
+		t.Fatalf("read the session store: %v", err)
 	}
-	if !strings.Contains(string(raw), kept.ID) {
-		t.Fatalf("%s lost the kept session: %s", sessionsFileName, raw)
+	if len(stored) != 1 || stored[0].Session.ID != kept.ID {
+		t.Fatalf("the session store holds %+v, want only the kept session", stored)
+	}
+	for _, snapshot := range stored {
+		if snapshot.Session.Title == "Renamed" {
+			t.Fatalf("the session store still holds the deleted session: %+v", snapshot.Session)
+		}
+	}
+	transcripts, err := os.ReadDir(filepath.Join(started.dir, sessionsTranscriptDir))
+	if err != nil {
+		t.Fatalf("read the transcript directory: %v", err)
+	}
+	for _, entry := range transcripts {
+		if strings.HasPrefix(entry.Name(), doomed.ID+"-") {
+			t.Fatalf("the transcript of the deleted session is still there: %s", entry.Name())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(started.dir, sessionsFileName)); !os.IsNotExist(err) {
+		t.Fatalf("sessions.json is written again: %v", err)
 	}
 	if roses, err := os.ReadFile(filepath.Join(root, "roses.txt")); err != nil || string(roses) != "red\n" {
 		t.Fatalf("project file after delete = %q, %v, want it untouched", roses, err)
@@ -689,4 +717,255 @@ func remoteMethodMissing(t *testing.T, handler http.Handler, started *testDaemon
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	return resp.Error != nil && resp.Error.Code == client.CodeMethodNotFound
+}
+
+// TestLoadSessionsImportsTheLegacySessionsFile pins the one-time migration: a
+// data directory an older daemon left with a sessions.json opens with the same
+// sessions and transcripts, the file it consumed is kept as sessions.json.bak so
+// the directory can go back, and a corrupt file is reported instead of quietly
+// replaced.
+func TestLoadSessionsImportsTheLegacySessionsFile(t *testing.T) {
+	dir := t.TempDir()
+	legacy := map[string]any{
+		"sessions": []map[string]any{{
+			"session": map[string]any{
+				"id": "session-1", "projectId": "proj-1", "title": "the legacy session",
+				"tier": "lead", "agent": "codex",
+				"createdAt": "2026-01-02T03:04:05Z", "updatedAt": "2026-01-02T03:04:05Z",
+			},
+			"resumeId": "resume-1",
+			"messages": []map[string]any{{
+				"id": "msg-1", "sessionId": "session-1", "role": "user", "author": "You",
+				"text": "the legacy message", "createdAt": "2026-01-02T03:05:06Z",
+			}},
+		}},
+		"nextId": 3,
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatalf("encode the legacy sessions: %v", err)
+	}
+	path := filepath.Join(dir, sessionsFileName)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write %s: %v", sessionsFileName, err)
+	}
+
+	store, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("loadSessions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	sessions := store.List("")
+	if len(sessions) != 1 || sessions[0].ID != "session-1" || sessions[0].Title != "the legacy session" {
+		t.Fatalf("List() = %+v, want the legacy session", sessions)
+	}
+	messages, err := store.Messages("session-1", 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].Text != "the legacy message" {
+		t.Fatalf("Messages() = %+v, want the legacy message", messages)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("sessions.json is still there after the import: %v", err)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("read the legacy backup: %v", err)
+	}
+	if string(backup) != string(raw) {
+		t.Fatalf("the backup holds %d bytes, want the %d bytes that were imported", len(backup), len(raw))
+	}
+
+	// Starting again over the same data directory finds the same sessions.
+	again, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("second loadSessions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	if sessions := again.List(""); len(sessions) != 1 || sessions[0].ID != "session-1" {
+		t.Fatalf("List() after a second load = %+v, want the single legacy session", sessions)
+	}
+
+	// A corrupt sessions.json is reported and left where it is.
+	broken := filepath.Join(t.TempDir(), sessionsFileName)
+	if err := os.WriteFile(broken, []byte("{ this is not sessions"), 0o600); err != nil {
+		t.Fatalf("write the corrupt sessions file: %v", err)
+	}
+	if _, err := loadSessions(broken, time.Now); err == nil {
+		t.Fatal("loadSessions() accepted a corrupt sessions.json, want an error")
+	}
+	if _, err := os.Stat(broken); err != nil {
+		t.Fatalf("the corrupt sessions.json was removed: %v", err)
+	}
+}
+
+// TestSessionStoreAppendsToTheTranscriptInsteadOfRewritingIt pins the shape of a
+// write: a message is appended to the transcript of its session, so the bytes of
+// the earlier messages stay where they are and the whole sessions file is never
+// written again.
+func TestSessionStoreAppendsToTheTranscriptInsteadOfRewritingIt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sessionsFileName)
+	store, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("loadSessions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	reserved, err := store.Reserve(client.SessionCreate{ProjectID: "proj-1", Title: "appending"})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	session, _, err := store.Add(reserved, &client.SessionSend{Text: "the first message"})
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+
+	transcripts, err := os.ReadDir(filepath.Join(dir, sessionsTranscriptDir))
+	if err != nil {
+		t.Fatalf("read the transcript directory: %v", err)
+	}
+	if len(transcripts) != 1 {
+		t.Fatalf("the transcript directory holds %d files, want the one transcript of %s", len(transcripts), session.ID)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, sessionsTranscriptDir, transcripts[0].Name()))
+	if err != nil {
+		t.Fatalf("read the transcript: %v", err)
+	}
+	if strings.Count(string(before), "\n") != 1 {
+		t.Fatalf("the transcript holds %d lines after one message, want 1", strings.Count(string(before), "\n"))
+	}
+
+	if _, err := store.Send(client.SessionSend{SessionID: session.ID, Text: "the second message"}, nil); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, sessionsTranscriptDir, transcripts[0].Name()))
+	if err != nil {
+		t.Fatalf("read the transcript: %v", err)
+	}
+	if !strings.HasPrefix(string(after), string(before)) {
+		t.Fatal("the second message rewrote the transcript, want it appended")
+	}
+	if strings.Count(string(after), "\n") != 2 {
+		t.Fatalf("the transcript holds %d lines after two messages, want 2", strings.Count(string(after), "\n"))
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("sessions.json is written again: %v", err)
+	}
+
+	// The messages are on disk, so a daemon starting again reads them back.
+	reopened, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("second loadSessions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	messages, err := reopened.Messages(session.ID, 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 2 || messages[0].Text != "the first message" || messages[1].Text != "the second message" {
+		t.Fatalf("Messages() = %+v, want both messages back from the transcript", messages)
+	}
+}
+
+// TestSessionStoreClearRewritesTheTranscriptEmpty pins that clearing a
+// conversation empties its transcript on disk as well, and that the next message
+// starts it again.
+func TestSessionStoreClearRewritesTheTranscriptEmpty(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sessionsFileName)
+	store, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("loadSessions() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	reserved, err := store.Reserve(client.SessionCreate{ProjectID: "proj-1", Title: "clearing"})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	session, _, err := store.Add(reserved, &client.SessionSend{Text: "before the clear"})
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	if _, err := store.clearConversation(session.ID); err != nil {
+		t.Fatalf("clearConversation() error = %v", err)
+	}
+
+	transcripts, err := os.ReadDir(filepath.Join(dir, sessionsTranscriptDir))
+	if err != nil {
+		t.Fatalf("read the transcript directory: %v", err)
+	}
+	for _, entry := range transcripts {
+		raw, err := os.ReadFile(filepath.Join(dir, sessionsTranscriptDir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read the transcript: %v", err)
+		}
+		if len(raw) != 0 {
+			t.Fatalf("the transcript holds %d bytes after the conversation was cleared, want it empty", len(raw))
+		}
+	}
+	messages, err := store.Messages(session.ID, 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 0 {
+		t.Fatalf("Messages() = %+v, want the cleared session to hold none", messages)
+	}
+
+	if _, err := store.Send(client.SessionSend{SessionID: session.ID, Text: "after the clear"}, nil); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	messages, err = store.Messages(session.ID, 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].Text != "after the clear" {
+		t.Fatalf("Messages() = %+v, want the message sent after the clear", messages)
+	}
+}
+
+// TestSessionStoreCloseFlushesTheTranscript pins that closing the store syncs
+// what was appended, so a daemon that stops right after a message leaves the
+// message on the disk.
+func TestSessionStoreCloseFlushesTheTranscript(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sessionsFileName)
+	store, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("loadSessions() error = %v", err)
+	}
+
+	reserved, err := store.Reserve(client.SessionCreate{ProjectID: "proj-1", Title: "closing"})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	session, _, err := store.Add(reserved, &client.SessionSend{Text: "the last word"})
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+	if _, err := store.Send(client.SessionSend{SessionID: session.ID, Text: "too late"}, nil); err == nil {
+		t.Fatal("Send() after Close() succeeded, want an error")
+	}
+
+	reopened, err := loadSessions(path, time.Now)
+	if err != nil {
+		t.Fatalf("loadSessions() after the close error = %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	messages, err := reopened.Messages(session.ID, 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(messages) != 1 || messages[0].Text != "the last word" {
+		t.Fatalf("Messages() = %+v, want the message that was flushed", messages)
+	}
 }
