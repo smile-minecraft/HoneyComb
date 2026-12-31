@@ -281,17 +281,6 @@ func pressInBotsPage(t *testing.T, tt *ui.Tester, name string) {
 	press(t, tt, name)
 }
 
-// typeInBotsPage scrolls to a field of the Bots page and types into it.
-func typeInBotsPage(t *testing.T, tt *ui.Tester, field, text string) {
-	t.Helper()
-	reveal(t, tt, "Settings body", field)
-	if err := tt.Focus(field); err != nil {
-		t.Fatalf("focus %q: %v (texts %q)", field, err, tt.Texts())
-	}
-	tt.Type(text)
-	tt.Frame()
-}
-
 // TestSettingsBotsEmptyStateOffersTheFirstBotAndShowsNoBuiltInOne proves a
 // computer that holds no bot lands on the empty state: the page says so, offers
 // the button that creates the first bot and lists no bot of its own, since the
@@ -398,8 +387,8 @@ func TestSettingsBotsEditorOpensOnOneBotAndSavesTheChange(t *testing.T) {
 	if !tt.HasText("Edit the bot") {
 		t.Errorf("the form does not say it edits a bot: %q", tt.Texts())
 	}
-	typeInBotsPage(t, tt, "Bot description", "Sorts the inbox")
-	pressInBotsPage(t, tt, "Save the bot")
+	typeInCatalogDrawer(t, tt, "Bot description", "Sorts the inbox")
+	pressInCatalogDrawer(t, tt, "Save the bot")
 	var update daemonlink.BotUpdate
 	stub.sent(t, daemonlink.MethodBotUpdate, &update)
 	if update.ID != "bot-1" {
@@ -436,7 +425,7 @@ func TestSettingsBotsCreateAsksForANameAndAddsTheBot(t *testing.T) {
 	if got := state.editor.editing; got != "" {
 		t.Fatalf("the form edits the bot %q, want a bot that does not exist yet", got)
 	}
-	pressInBotsPage(t, tt, "Save the bot")
+	pressInCatalogDrawer(t, tt, "Save the bot")
 	if got := stub.asked(daemonlink.MethodBotCreate); got != 0 {
 		t.Fatalf("bot.create ran %d times, want none while the name is empty", got)
 	}
@@ -446,8 +435,8 @@ func TestSettingsBotsCreateAsksForANameAndAddsTheBot(t *testing.T) {
 	if !state.editor.open {
 		t.Error("the refused save closed the form and lost what was typed")
 	}
-	typeInBotsPage(t, tt, "Bot name", "Inbox triage")
-	pressInBotsPage(t, tt, "Save the bot")
+	typeInCatalogDrawer(t, tt, "Bot name", "Inbox triage")
+	pressInCatalogDrawer(t, tt, "Save the bot")
 	var create daemonlink.BotCreate
 	stub.sent(t, daemonlink.MethodBotCreate, &create)
 	if create.Name != "Inbox triage" {

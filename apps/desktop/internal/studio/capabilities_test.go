@@ -282,7 +282,7 @@ func TestMCPServerFormKeepsSecretsWriteOnly(t *testing.T) {
 		t.Errorf("the form offers no mark to forget a stored secret: %q", texts)
 	}
 	model.capabilities.mcp.secretEnv.Set("NEW_TOKEN=top-secret-value")
-	pressInSettings(t, tt, "Save the MCP server")
+	pressInCatalogDrawer(t, tt, "Save the MCP server")
 	var sent daemonlink.MCPServerUpsert
 	stub.sent(t, daemonlink.MethodMCPUpsert, &sent)
 	if sent.SecretEnv["NEW_TOKEN"] != "top-secret-value" {
@@ -358,10 +358,10 @@ func TestSkillsCatalogWritesAndRemovesASkill(t *testing.T) {
 	if got := model.capabilities.skill.name.Peek(); got != "release-notes" {
 		t.Errorf("the edit form holds %q, want the skill the daemon sent", got)
 	}
-	pressInSettings(t, tt, "Cancel editing the skill")
+	pressInCatalogDrawer(t, tt, "Cancel editing the skill")
 	pressInSettings(t, tt, "Add a canonical skill")
 	model.capabilities.skill.name.Set("deploy-notes")
-	pressInSettings(t, tt, "Save the skill")
+	pressInCatalogDrawer(t, tt, "Save the skill")
 	var sent daemonlink.SkillUpsert
 	stub.sent(t, daemonlink.MethodSkillUpsert, &sent)
 	if sent.Name != "deploy-notes" || sent.Layer != "canonical" {
