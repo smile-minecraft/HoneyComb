@@ -89,6 +89,43 @@ func TestFileWatcherDeliversAnAtomicReplace(t *testing.T) {
 	}
 }
 
+// A save between the first read of the file and the watch being added has no
+// notification left to wake it; the watcher reads once when it starts, so the
+// change is delivered all the same.
+func TestFileWatcherDeliversAChangeMadeBeforeTheWatchStarts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ConfigFileName)
+	if err := os.WriteFile(path, []byte("first"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	changes := make(chan FileChange, 2)
+	watcher, err := NewFileWatcher(path, func(change FileChange) error {
+		changes <- change
+		return nil
+	}, fastWatch())
+	if err != nil {
+		t.Fatalf("NewFileWatcher: %v", err)
+	}
+	temp := filepath.Join(dir, ConfigFileName+".tmp")
+	if err := os.WriteFile(temp, []byte("second"), 0o600); err != nil {
+		t.Fatalf("write temp: %v", err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = watcher.Run(ctx) }()
+	select {
+	case change := <-changes:
+		if string(change.Data) != "second" {
+			t.Fatalf("change data = %q, want second", string(change.Data))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a change made before the watch started was never delivered")
+	}
+}
+
 func TestFileWatcherCollapsesABurstIntoOneTrailingDelivery(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ConfigFileName)
