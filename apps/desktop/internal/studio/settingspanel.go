@@ -837,30 +837,30 @@ func (m *Model) codeDiffSampleCard(title string, size func() int, current func()
 		addedBg := func() s.Color { return m.pal.Get().Success.Alpha(0.14) }
 		ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0)).Children(func() {
 			line("1", "", transparent,
-				codeTok{"func ", "accentBot"},
+				codeTok{"func\u00a0", "accentBot"},
 				codeTok{"formatUser", "statusReview"},
-				codeTok{"(u ", "textPrimary"},
+				codeTok{"(u\u00a0", "textPrimary"},
 				codeTok{"User", "accentHoney"},
-				codeTok{") ", "textPrimary"},
+				codeTok{")\u00a0", "textPrimary"},
 				codeTok{"string", "accentHoney"},
-				codeTok{" {", "textPrimary"},
+				codeTok{"\u00a0{", "textPrimary"},
 			)
 			line("2", "signalRed", removedBg,
-				codeTok{"    ", "textPrimary"},
-				codeTok{"return ", "accentBot"},
+				codeTok{"\u00a0\u00a0\u00a0\u00a0", "textPrimary"},
+				codeTok{"return\u00a0", "accentBot"},
 				codeTok{"strings", "textSecondary"},
 				codeTok{".", "textPrimary"},
 				codeTok{"ToUpper", "statusReview"},
 				codeTok{"(u.Name)", "textPrimary"},
 			)
 			line("2", "statusSuccess", addedBg,
-				codeTok{"    ", "textPrimary"},
-				codeTok{"return ", "accentBot"},
-				codeTok{"u.Name + ", "textPrimary"},
-				codeTok{`" <"`, "statusSuccess"},
-				codeTok{" + u.Email + ", "textPrimary"},
+				codeTok{"\u00a0\u00a0\u00a0\u00a0", "textPrimary"},
+				codeTok{"return\u00a0", "accentBot"},
+				codeTok{"u.Name\u00a0+\u00a0", "textPrimary"},
+				codeTok{`"<"`, "statusSuccess"},
+				codeTok{"\u00a0+\u00a0u.Email\u00a0+\u00a0", "textPrimary"},
 				codeTok{`">"`, "statusSuccess"},
-				codeTok{"  // 0O 1lI", "textMuted"},
+				codeTok{"\u00a0\u00a0//\u00a00O\u00a01lI", "textMuted"},
 			)
 			line("3", "", transparent, codeTok{"}", "textPrimary"})
 		})
