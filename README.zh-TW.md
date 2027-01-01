@@ -29,8 +29,8 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 
 **HoneyComb Companion** 讓 iPhone 或 iPad 與電腦配對，隨時追蹤即時對話、回覆代理提問與決策卡片、停止進行中的回合、查看專案檔案、開啟終端機，以及檢視本機 Bot 與各供應商額度。
 
-- **iOS TestFlight**：每次發版（`v*` tag）都會自動建置、簽章並上傳最新版至 Apple TestFlight。
-- **瀏覽器網頁版（WebAssembly）**：執行 `bash scripts/build-companion-web.sh` 打包後，即可由 `honeycombd` 直接透過已驗證的閘道網址提供服務，無需另外架站。
+- **iOS TestFlight**：每次發版（`v*` tag）都會自動建置、簽章並上傳最新版至 App Store Connect（TestFlight）。受邀加入 TestFlight 測試群組的使用者可直接安裝；尚未取得邀請者，可改用瀏覽器網頁版或自行從原始碼建置。
+- **瀏覽器網頁版（WebAssembly）**：執行 `bash scripts/build-companion-web.sh`（預設輸出至 `dist/companion-web`），再將該目錄複製到 `<data-dir>/web` 或以 `honeycombd -web-dir dist/companion-web` 啟動，即可直接透過已驗證的閘道網址存取。
 - **從原始碼建置（iOS / Android）**：使用 `mygo` 打包手機端或本機上傳 TestFlight 的完整步驟，請參閱 [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md)。
 
 ### Windows 與 Linux
@@ -94,7 +94,7 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 2. 透過你自己掌控的 HTTPS 私人通道（例如 `tailscale serve`）轉發該本機埠口。
 3. 在 Studio 或終端機執行 `hc pair` 產生 5 分鐘一次性配對碼，輸入至手機端即完成配對。
 
-已配對裝置受嚴格白名單保護（僅能讀取專案、對話與檔案、回覆提問與決策卡、停止回合及操作專案終端機）；帳號、金鑰、Bot 與系統設定一律留在電腦本機。隨時可用 `hc revoke <device-id>` 立即撤銷裝置權限。
+已配對裝置受嚴格白名單保護：僅能讀取專案、對話、紀錄與檔案、發起對話並傳送純文字訊息、查詢本機 Bot 並回覆代理提問／Bot 升級請求／決策卡片、停止回合及操作限定專案終端機；建立或修改 Bot、帳號、金鑰與系統設定一律留在電腦本機。隨時可用 `hc revoke <device-id>` 立即撤銷裝置權限。
 
 ## 隱私與安全
 

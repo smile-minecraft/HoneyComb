@@ -29,8 +29,8 @@ cgo を使わない純粋な Go で動作し、すべてお使いのマシン上
 
 **HoneyComb Companion** を PC とペアリングすると、iPhone や iPad からリアルタイム会話の閲覧、質問や意思決定カードへの回答、実行中ターンの停止、プロジェクトファイル閲覧、ターミナル操作、ローカル Bot と利用枠の確認が行えます。
 
-- **iOS TestFlight**：リリースごと（`v*` タグ）に署名済みビルドが Apple TestFlight へ自動アップロードされます。
-- **ブラウザ版（WebAssembly）**：`bash scripts/build-companion-web.sh` でビルドすると、`honeycombd` の認証済みゲートウェイ URL からそのまま配信できます。
+- **iOS TestFlight**：リリースごと（`v*` タグ）に署名済みビルドが App Store Connect（TestFlight）へ自動アップロードされます。TestFlight テストグループに招待されたユーザーは直接インストールできます。招待をお持ちでない場合は、ブラウザ版またはソースからのビルドをご利用ください。
+- **ブラウザ版（WebAssembly）**：`bash scripts/build-companion-web.sh`（出力先は既定で `dist/companion-web`）を実行し、そのディレクトリを `<data-dir>/web` へ配置するか `honeycombd -web-dir dist/companion-web` で起動すると、認証済みゲートウェイ URL からそのまま利用できます。
 - **ソースからのビルド（iOS / Android）**：`mygo` を使った端末向けビルドや手動 TestFlight アップロードは [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md) を参照してください。
 
 ### Windows / Linux
@@ -94,7 +94,7 @@ cgo を使わない純粋な Go で動作し、すべてお使いのマシン上
 2. `tailscale serve` など管理下のプライベート HTTPS トンネルでループバックポートを公開します。
 3. Studio または `hc pair` で 5 分間有効なワンタイムコードを発行し、モバイルアプリに入力します。
 
-ペアリング済み端末は厳格な許可リスト（閲覧、質問・意思決定カードへの応答、ターン停止、対象プロジェクトのターミナル操作）に制限され、設定・アカウント・キー・Bot 管理はローカル専用です。`hc revoke <device-id>` でいつでも即時失効できます。
+ペアリング済み端末は厳格な許可リストに制限されます（プロジェクト・セッション・履歴・ファイルの閲覧、セッション開始とプレーンテキスト送信、ローカル Bot の照会と質問・Bot エスカレーション・意思決定カードへの応答、ターン停止、対象プロジェクトのターミナル操作）。Bot の作成・変更、設定、アカウント、キー管理はローカル専用です。`hc revoke <device-id>` でいつでも即時失効できます。
 
 ## プライバシーとセキュリティ
 

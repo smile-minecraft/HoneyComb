@@ -29,8 +29,8 @@ Latest release: **`0.3.1`** (`2027-01-01`). Download installers and archives fro
 
 **HoneyComb Companion** lets you pair your iPhone or iPad with your computer to follow live conversations, answer agent prompts and decision cards, stop active turns, inspect project files, use a terminal, and check bots and provider quotas.
 
-- **iOS TestFlight**: Signed builds are automatically uploaded to Apple TestFlight with every release (`v*` tag).
-- **Browser Web Bundle**: Run `bash scripts/build-companion-web.sh` and serve it directly from `honeycombd` on your authenticated gateway URL — no separate host required.
+- **iOS TestFlight**: Signed builds are automatically uploaded to App Store Connect (TestFlight) with every release (`v*` tag). Invited testers in the TestFlight beta group can install directly from TestFlight; if you do not have an invite yet, use the browser web bundle or build from source.
+- **Browser Web Bundle**: Run `bash scripts/build-companion-web.sh` (which outputs to `dist/companion-web`), then copy that directory to `<data-dir>/web` or start `honeycombd -web-dir dist/companion-web` so the authenticated gateway serves the app directly.
 - **Build from Source (iOS / Android)**: See [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md) for `mygo` phone builds and local TestFlight uploads.
 
 ### Windows & Linux
@@ -94,7 +94,7 @@ Remote access is off by default. To connect **HoneyComb Companion** (iOS TestFli
 2. Expose that loopback port over HTTPS using a private tunnel you control, such as `tailscale serve`.
 3. Mint a 5-minute one-time pairing code in Studio or with `hc pair`, and enter it in the companion app.
 
-Paired devices are limited to a strict allow-list (reading projects/sessions/files, answering prompts and decision cards, stopping turns, and using a scoped project terminal). Configuration, accounts, bots, keys, and system settings stay local-only. Revoke any device immediately with `hc revoke <device-id>`.
+Paired devices are limited to a strict allow-list: reading projects, sessions, transcripts, and files; starting sessions and posting plain-text messages; querying local bots and answering agent prompts, bot escalations, and decision cards; stopping turns; and using a scoped project terminal. Creating or editing bots, accounts, keys, and system settings stay local-only. Revoke any device immediately with `hc revoke <device-id>`.
 
 ## Privacy & Security
 

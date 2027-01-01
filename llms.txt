@@ -1,10 +1,10 @@
 # HoneyComb
 
-> Native Go desktop coding workspace and local daemon (`HoneyComb Studio` and `honeycombd`) for running local ACP coding agents alongside a task board, hexagonal progress map, file diffs, terminal, GitHub pull requests, and an iOS TestFlight / web mobile companion.
+> Native Go desktop coding workspace and local daemon (`HoneyComb Studio` and `honeycombd`) for running local ACP coding agents alongside a task board, hexagonal progress map, file diffs, terminal, GitHub pull requests, and a mobile companion (iOS TestFlight for invited testers and self-built WebAssembly web bundle).
 
 ## Documentation
 
-- [README.md](./README.md): User overview, installation (macOS DMG, iOS TestFlight, Windows/Linux archives), core features, privacy, and links (English).
+- [README.md](./README.md): User overview, installation (macOS DMG, iOS TestFlight beta for invited testers, WebAssembly web bundle, Windows/Linux archives), core features, privacy, and links (English).
 - [README.zh-TW.md](./README.zh-TW.md): Traditional Chinese (Taiwan) README.
 - [README.zh-CN.md](./README.zh-CN.md): Simplified Chinese README.
 - [README.ja.md](./README.ja.md): Japanese README.

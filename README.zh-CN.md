@@ -29,8 +29,8 @@ HoneyComb 是一套本地优先的桌面编程工作区（**HoneyComb Studio**�
 
 **HoneyComb Companion** 让 iPhone 或 iPad 与电脑配对，随时查看实时对话、回复代理提问与决策卡片、停止运行中的回合、浏览项目文件、使用终端，以及查看本地 Bot 与各供应商配额。
 
-- **iOS TestFlight**：每次发布（`v*` tag）都会自动构建、签名并上传最新版本至 Apple TestFlight。
-- **浏览器网页版（WebAssembly）**：执行 `bash scripts/build-companion-web.sh` 构建后，可由 `honeycombd` 直接在已认证网关地址提供访问，无需额外托管服务。
+- **iOS TestFlight**：每次发布（`v*` tag）都会自动构建、签名并上传最新版本至 App Store Connect（TestFlight）。受邀加入 TestFlight 测试群组的用户可直接安装；尚未获得邀请时，可使用浏览器网页版或自行从源码构建。
+- **浏览器网页版（WebAssembly）**：执行 `bash scripts/build-companion-web.sh`（默认输出至 `dist/companion-web`），再将该目录复制到 `<data-dir>/web` 或以 `honeycombd -web-dir dist/companion-web` 启动，即可直接通过已认证的网关地址访问。
 - **从源码构建（iOS / Android）**：使用 `mygo` 构建手机端或本地上传 TestFlight 的详细步骤，请参阅 [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md)。
 
 ### Windows 与 Linux
@@ -94,7 +94,7 @@ HoneyComb 是一套本地优先的桌面编程工作区（**HoneyComb Studio**�
 2. 通过你自行控制的 HTTPS 私有隧道（如 `tailscale serve`）暴露该本地回环端口。
 3. 在 Studio 或终端执行 `hc pair` 生成 5 分钟一次性配对码，并在手机端输入完成配对。
 
-已配对设备仅具备严格白名单权限（读取项目、会话与文件、回复提问和决策卡片、停止回合及使用限定目录终端）；配置、账号、Bot、密钥和系统选项全部留在本地。随时可用 `hc revoke <device-id>` 立即撤销设备。
+已配对设备仅具备严格白名单权限：读取项目、会话、记录与文件、新建会话并发送纯文本消息、查询本地 Bot 并回复代理提问／Bot 升级请求／决策卡片、停止回合及使用限定目录终端；创建或修改 Bot、账号、密钥和系统配置全部留在本地。随时可用 `hc revoke <device-id>` 立即撤销设备。
 
 ## 隐私与安全
 
