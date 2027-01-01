@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,9 @@ func tempHome(t *testing.T) string {
 // directory, names the daemon and its data directory, and is loaded into the
 // launchd domain of that user.
 func TestInstallLaunchdWritesAPlistAndLoadsIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd user managers only exist on Unix")
+	}
 	home := tempHome(t)
 	runner := &fakeRunner{}
 	status, err := Install(context.Background(), Options{
@@ -110,6 +114,9 @@ func TestInstallLaunchdWritesAPlistAndLoadsIt(t *testing.T) {
 // call wrote is gone again, so the next boot starts a daemon nobody asked for
 // no longer.
 func TestInstallRollsBackWhenTheManagerRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd user managers only exist on Unix")
+	}
 	home := tempHome(t)
 	refused := errors.New("exit status 1")
 	runner := &fakeRunner{handle: func(args []string) (Output, error) {
@@ -141,6 +148,9 @@ func TestInstallRollsBackWhenTheManagerRefuses(t *testing.T) {
 // it again is not an error, because a service that is not there is what the
 // caller asked for.
 func TestUninstallLaunchdRemovesThePlist(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd user managers only exist on Unix")
+	}
 	home := tempHome(t)
 	runner := &fakeRunner{}
 	opts := Options{
@@ -173,6 +183,9 @@ func TestUninstallLaunchdRemovesThePlist(t *testing.T) {
 // A plist that is there but not loaded is reported as exactly that: a person
 // asking for the status learns which half of the install is missing.
 func TestQueryReportsInstalledButNotLoaded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd user managers only exist on Unix")
+	}
 	home := tempHome(t)
 	runner := &fakeRunner{handle: func(args []string) (Output, error) {
 		if len(args) > 1 && args[1] == "print" {
@@ -228,6 +241,9 @@ func TestQueryWithoutAUnitFileAsksNobody(t *testing.T) {
 // The Linux service is a unit of the systemd user manager: its file carries the
 // daemon as ExecStart and a data directory with a space in it travels quoted.
 func TestInstallSystemdWritesAUserUnit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd user managers only exist on Unix")
+	}
 	home := tempHome(t)
 	dataDir := filepath.Join(home, "Application Support", "HoneyComb")
 	runner := &fakeRunner{handle: func(args []string) (Output, error) {
@@ -279,6 +295,9 @@ func TestInstallSystemdWritesAUserUnit(t *testing.T) {
 // A unit that is there while the manager answers "inactive" is not loaded:
 // active is the word a loaded user unit answers with.
 func TestQuerySystemdReadsTheManagerAnswer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd user managers only exist on Unix")
+	}
 	home := tempHome(t)
 	state := "active"
 	runner := &fakeRunner{handle: func(args []string) (Output, error) {

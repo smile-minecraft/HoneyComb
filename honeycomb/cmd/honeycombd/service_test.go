@@ -17,7 +17,7 @@ import (
 // error.
 func TestServiceCommandReportsAFreshHome(t *testing.T) {
 	if serviceinstall.Detect() == serviceinstall.KindUnsupported {
-		t.Fatalf("this platform (%s) has no per-user service manager the command can report", runtime.GOOS)
+		t.Skipf("this platform (%s) has no per-user service manager the command can report", runtime.GOOS)
 	}
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
@@ -49,7 +49,7 @@ func TestServiceCommandReportsAFreshHome(t *testing.T) {
 // The same answer as one JSON document, which is what a screen reads.
 func TestServiceCommandJSONStatus(t *testing.T) {
 	if serviceinstall.Detect() == serviceinstall.KindUnsupported {
-		t.Fatalf("this platform (%s) has no per-user service manager the command can report", runtime.GOOS)
+		t.Skipf("this platform (%s) has no per-user service manager the command can report", runtime.GOOS)
 	}
 	home := t.TempDir()
 	var stdout, stderr bytes.Buffer
