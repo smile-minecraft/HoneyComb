@@ -72,6 +72,13 @@ type harness struct {
 	afterStop   func(app.StopRequest)
 	afterCreate func(app.CreateRequest)
 	afterSend   func(app.SendRequest)
+
+	// optionRequests are the agent.options questions the page put, in the
+	// order asked, and offerOption answers one: nil says the broker offers no
+	// options at all.
+	optionRequests []app.SessionOptionsRequest
+	offerOption    func(app.SessionOptionsRequest) ([]app.SessionOption, error)
+	optionErr      error
 }
 
 // newHarness builds a controller on the default theme, a model whose async
@@ -132,6 +139,16 @@ func (h *harness) options() Options {
 				h.afterStop(req)
 			}
 			return nil
+		},
+		AgentOptions: func(_ context.Context, req app.SessionOptionsRequest) ([]app.SessionOption, error) {
+			h.optionRequests = append(h.optionRequests, req)
+			if h.optionErr != nil {
+				return nil, h.optionErr
+			}
+			if h.offerOption == nil {
+				return nil, app.ErrAgentOptionsUnsupported
+			}
+			return h.offerOption(req)
 		},
 		CreateSession: func(_ context.Context, req app.CreateRequest) (client.Session, error) {
 			h.created = append(h.created, req)

@@ -977,7 +977,8 @@ func TestNewSessionSheetOpensASessionFromThePickers(t *testing.T) {
 	h.tt.Advance(time.Second)
 
 	want := app.CreateRequest{ProjectID: "project-blog", Title: "Tidy the docs", Agent: "opencode"}
-	if len(h.created) != 1 || h.created[0] != want {
+	if len(h.created) != 1 || h.created[0].ProjectID != want.ProjectID || h.created[0].Title != want.Title ||
+		h.created[0].Agent != want.Agent || len(h.created[0].Options) != 0 {
 		t.Fatalf("host received %+v, want %+v", h.created, want)
 	}
 	if len(h.selected) != 1 || h.selected[0] != "session-new" {

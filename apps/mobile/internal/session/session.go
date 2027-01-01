@@ -812,6 +812,7 @@ func (s *Session) CreateSession(ctx context.Context, request app.CreateRequest) 
 		ProjectID: valid.ProjectID,
 		Title:     valid.Title,
 		Agent:     valid.Agent,
+		Options:   pickedOptions(request.Options),
 	})
 	if err != nil {
 		return client.Session{}, s.fail(fmt.Errorf("session: open a session: %w", err))
@@ -825,6 +826,90 @@ func (s *Session) CreateSession(ctx context.Context, request app.CreateRequest) 
 	}
 	s.notifyApplied()
 	return created, nil
+}
+
+// pickedOptions keeps the values the operator picked on the new session page
+// that are worth sending: an empty pick is not a pick, and a blank id names no
+// option at all.
+func pickedOptions(picks map[string]string) map[string]string {
+	if len(picks) == 0 {
+		return nil
+	}
+	sent := make(map[string]string, len(picks))
+	for id, value := range picks {
+		id, value = strings.TrimSpace(id), strings.TrimSpace(value)
+		if id == "" || value == "" {
+			continue
+		}
+		sent[id] = value
+	}
+	if len(sent) == 0 {
+		return nil
+	}
+	return sent
+}
+
+// AgentOptions asks the broker what an agent lets a session pick in a project:
+// the models it runs with, the effort it thinks at. A broker that serves no
+// such method answers ErrAgentOptionsUnsupported, which the new session page
+// says out loud instead of showing pickers nobody filled.
+func (s *Session) AgentOptions(ctx context.Context, request app.SessionOptionsRequest) ([]app.SessionOption, error) {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	offered, err := s.rc.AgentOptions(rctx, client.AgentOptionsParams{
+		Agent:     strings.TrimSpace(request.Agent),
+		ProjectID: strings.TrimSpace(request.ProjectID),
+		Options:   pickedOptions(request.Options),
+	})
+	if err != nil {
+		if errors.Is(err, client.ErrNotSupported) {
+			return nil, app.ErrAgentOptionsUnsupported
+		}
+		var rpcErr *client.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == client.CodeMethodNotFound {
+			return nil, app.ErrAgentOptionsUnsupported
+		}
+		return nil, s.fail(fmt.Errorf("session: read the options of the agent: %w", err))
+	}
+	options := make([]app.SessionOption, 0, len(offered))
+	for _, option := range offered {
+		id := strings.TrimSpace(option.ID)
+		if id == "" || len(option.Choices) == 0 {
+			continue
+		}
+		choices := make([]app.SessionOptionChoice, 0, len(option.Choices))
+		for _, choice := range option.Choices {
+			value := strings.TrimSpace(choice.Value)
+			if value == "" {
+				continue
+			}
+			name := strings.TrimSpace(choice.Name)
+			if name == "" {
+				name = value
+			}
+			choices = append(choices, app.SessionOptionChoice{
+				Value:       value,
+				Name:        name,
+				Description: choice.Description,
+				Group:       choice.Group,
+			})
+		}
+		if len(choices) == 0 {
+			continue
+		}
+		name := strings.TrimSpace(option.Name)
+		if name == "" {
+			name = id
+		}
+		options = append(options, app.SessionOption{
+			ID:       id,
+			Name:     name,
+			Category: strings.TrimSpace(option.Category),
+			Current:  strings.TrimSpace(option.Current),
+			Choices:  choices,
+		})
+	}
+	return options, nil
 }
 
 // SendMessage posts one plain text message of the operator to a session. The

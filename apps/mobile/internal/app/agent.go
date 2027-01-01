@@ -31,6 +31,12 @@ var (
 	ErrMissingTitle = errors.New("app: a session needs a title")
 	// ErrEmptyMessage reports a message with nothing to send.
 	ErrEmptyMessage = errors.New("app: a message needs some text")
+	// ErrAgentOptionsUnsupported reports a broker that serves no agent.options
+	// at all, so it offers no model and no effort to pick.
+	ErrAgentOptionsUnsupported = errors.New("app: the broker offers no agent options")
+	// ErrUnknownOption reports a pick for an option the agent does not offer,
+	// or for a value it does not take.
+	ErrUnknownOption = errors.New("app: the agent does not offer that option")
 )
 
 // AnswerRequest is one answer to a permission question of an agent. Both ids
@@ -74,6 +80,91 @@ type AgentOption struct {
 	Installed bool
 }
 
+// Categories of a session option the new session page has a picker for.
+const (
+	// SessionOptionModel is the model the agent runs with.
+	SessionOptionModel = "model"
+	// SessionOptionThoughtLevel is the effort the agent thinks at.
+	SessionOptionThoughtLevel = "thought_level"
+)
+
+// SessionOptionChoice is one value a session option takes, as the broker words
+// it. A phone shows the name and sends the value.
+type SessionOptionChoice struct {
+	// Value is what session.create takes for the option.
+	Value string
+	// Name is the readable name of the value.
+	Name string
+	// Description explains the value, when the agent has a sentence for it.
+	Description string
+	// Group is the section the value belongs to, when the agent has them.
+	Group string
+}
+
+// SessionOption is one thing an agent lets a session pick: the models it runs
+// with, the effort it thinks at. The phone offers nothing an agent did not
+// list, and sends nothing it was not offered.
+type SessionOption struct {
+	// ID names the option, for example "model" or "thought_level".
+	ID string
+	// Name is the readable name of the option.
+	Name string
+	// Category groups the option: "model" and "thought_level" are the two the
+	// new session page has a picker for.
+	Category string
+	// Current is the value the agent uses now, when it says.
+	Current string
+	// Choices are the values the option takes, in the order the agent gave
+	// them.
+	Choices []SessionOptionChoice
+}
+
+// SessionOptionsRequest asks what an agent lets a session pick in one project.
+// What an agent offers can follow the values picked before it, so the picks
+// already made are part of the question.
+type SessionOptionsRequest struct {
+	// Agent names the coding agent to ask about.
+	Agent string
+	// ProjectID names the project the session would run in.
+	ProjectID string
+	// Options are the values picked so far, by option id.
+	Options map[string]string
+}
+
+// PickedOptions keeps the picks an agent offered: a value the agent no longer
+// lists is dropped, and so is an option it does not have, so the phone never
+// sends a value nobody offered. An empty answer means nothing is picked.
+func PickedOptions(offered []SessionOption, picks map[string]string) map[string]string {
+	if len(offered) == 0 || len(picks) == 0 {
+		return nil
+	}
+	kept := map[string]string{}
+	for _, option := range offered {
+		value := strings.TrimSpace(picks[option.ID])
+		if value == "" {
+			continue
+		}
+		if _, ok := option.Choice(value); ok {
+			kept[option.ID] = value
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
+// Choice returns the choice an option takes for one value, and whether the
+// option offers it at all.
+func (o SessionOption) Choice(value string) (SessionOptionChoice, bool) {
+	for _, choice := range o.Choices {
+		if choice.Value == value {
+			return choice, true
+		}
+	}
+	return SessionOptionChoice{}, false
+}
+
 // CreateRequest asks the broker for a new session of a registered project. It
 // is a session of the project folder itself: a working copy is made on the
 // computer, never from a phone.
@@ -85,6 +176,10 @@ type CreateRequest struct {
 	// Agent is the coding agent of the session. Empty takes the default agent
 	// of the broker.
 	Agent string
+	// Options are the values the operator picked on the new session page, by
+	// option id. They go with session.create, so the agent runs with them from
+	// its first message on.
+	Options map[string]string
 }
 
 // SendRequest is one plain text message of the operator to a session.
