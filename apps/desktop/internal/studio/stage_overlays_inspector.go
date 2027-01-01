@@ -175,7 +175,7 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 					ui.Text(item.Objective).Style(m.bodyText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textPrimary")))
 				}
 				for _, criterion := range item.Acceptance {
-					ui.Text("• "+criterion).Style(m.bodyText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textSecondary")))
+					ui.Text(criterion).Style(m.bodyText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textSecondary")))
 				}
 				ui.Text(m.t("Checklist")).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
 				ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap)).Children(func() {
