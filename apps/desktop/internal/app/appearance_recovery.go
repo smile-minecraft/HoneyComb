@@ -22,6 +22,7 @@ func (s *SettingsController) EmergencyAppearanceReset() (AppearanceUpdate, error
 		state.uiFontSize = DefaultUIFontSize
 		state.codeFontSize = DefaultCodeFontSize
 		state.terminalFontSize = DefaultTerminalFontSize
+		state.codeLigatures = DefaultCodeLigatures
 	}), nil
 }
 

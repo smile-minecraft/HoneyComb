@@ -116,7 +116,7 @@ func TestZoomStopsWhereTheWindowHasNoRoom(t *testing.T) {
 	if layout := model.Shell().Layout(); math.Abs(layout.WindowWidth-app.ZoomMinContentWidth) > 1 {
 		t.Errorf("the panes share %.1f px, want the %d they need", layout.WindowWidth, app.ZoomMinContentWidth)
 	}
-	if !tt.HasText("150%") || !hasTextWith(tt, "This window has no room for more.") {
+	if zoomFieldText(t, tt) != "150" || !hasTextWith(tt, "This window has no room for more.") {
 		t.Errorf("the settings do not say the zoom is held (texts %q)", tt.Texts())
 	}
 	if _, ok := tt.Find("Close settings"); !ok {
@@ -238,10 +238,10 @@ func TestZoomAndFontsSurviveASettingsRoundTrip(t *testing.T) {
 			t.Fatalf("the appearance page does not show %q: %q", title, tt.Texts())
 		}
 	}
-	reveal(t, tt, "Settings body", "Use JetBrains Mono")
-	press(t, tt, "Use JetBrains Mono")
-	if got := model.Shell().Appearance().CodeFontFamily; got != "JetBrains Mono" {
-		t.Errorf("code font after the quick pick = %q, want JetBrains Mono", got)
+	reveal(t, tt, "Settings body", "Choose Search Code and diff fonts")
+	press(t, tt, "Choose Search Code and diff fonts")
+	if got := model.Shell().Appearance().CodeFontFamily; got != "Fira Code" {
+		t.Errorf("code font default = %q, want Fira Code", got)
 	}
 }
 
@@ -279,7 +279,8 @@ func TestTerminalAndCodeKeepTheirColumnsWithoutTheFont(t *testing.T) {
 func TestFontMissing(t *testing.T) {
 	installed := map[string]bool{"menlo": true}
 	for family, want := range map[string]bool{
-		"Menlo": false, " menlo ": false, "JetBrains Mono": true, "JetBrains Mono, Menlo": false,
+		"Menlo": false, " menlo ": false, "Inter": false, "Fira Code": false,
+		"JetBrains Mono": true, "JetBrains Mono, Menlo": false,
 		"system-ui": false, "monospace": false, "Fira Code, monospace": false,
 	} {
 		if got := fontMissing(installed, family); got != want {

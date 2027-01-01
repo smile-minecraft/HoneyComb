@@ -161,6 +161,7 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 			uiFontSize:          restored.UIFontSize,
 			codeFontSize:        restored.CodeFontSize,
 			terminalFontSize:    restored.TerminalFontSize,
+			codeLigatures:       restored.CodeLigaturesEnabled(),
 			backgroundRun:       restored.BackgroundRunEnabled(),
 			onboardingCompleted: restored.OnboardingCompleted,
 			locale:              restored.Locale,
@@ -511,6 +512,7 @@ func (s *SettingsController) Settings() SettingsConfig {
 		UIFontSize:          s.appearance.uiFontSize,
 		CodeFontSize:        s.appearance.codeFontSize,
 		TerminalFontSize:    s.appearance.terminalFontSize,
+		CodeLigatures:       boolPointer(s.appearance.codeLigatures),
 		BackgroundRun:       boolPointer(s.appearance.backgroundRun),
 		OnboardingCompleted: s.appearance.onboardingCompleted,
 		Locale:              s.appearance.locale,
@@ -540,6 +542,7 @@ type AppearanceUpdate struct {
 	UIFontSize          int     `json:"uiFontSize"`
 	CodeFontSize        int     `json:"codeFontSize"`
 	TerminalFontSize    int     `json:"terminalFontSize"`
+	CodeLigatures       bool    `json:"codeLigatures"`
 	BackgroundRun       bool    `json:"backgroundRun"`
 	OnboardingCompleted bool    `json:"onboardingCompleted"`
 	Locale              string  `json:"locale"`
@@ -571,22 +574,25 @@ type FontOption struct {
 }
 
 // fontPresets lists the families the appearance settings offer for each of the
-// three text roles, with the shipped default first.
+// three text roles, with the shipped bundled default first and the OS system
+// fallback right behind it.
 var fontPresets = []FontOption{
-	{Role: FontRoleUI, Family: DefaultUIFontFamily, Label: "System UI"},
+	{Role: FontRoleUI, Family: DefaultUIFontFamily, Label: "Inter"},
+	{Role: FontRoleUI, Family: "system-ui", Label: "System UI"},
 	{Role: FontRoleUI, Family: "SF Pro Text", Label: "SF Pro Text"},
-	{Role: FontRoleUI, Family: "Inter", Label: "Inter"},
 	{Role: FontRoleUI, Family: "Helvetica Neue", Label: "Helvetica Neue"},
 	{Role: FontRoleUI, Family: "PingFang TC", Label: "PingFang TC"},
-	{Role: FontRoleCode, Family: DefaultCodeFontFamily, Label: "JetBrains Mono"},
+	{Role: FontRoleCode, Family: DefaultCodeFontFamily, Label: "Fira Code"},
+	{Role: FontRoleCode, Family: "monospace", Label: "System Mono"},
+	{Role: FontRoleCode, Family: "JetBrains Mono", Label: "JetBrains Mono"},
 	{Role: FontRoleCode, Family: "SF Mono", Label: "SF Mono"},
 	{Role: FontRoleCode, Family: "Menlo", Label: "Menlo"},
-	{Role: FontRoleCode, Family: "Fira Code", Label: "Fira Code"},
 	{Role: FontRoleCode, Family: "Cascadia Code", Label: "Cascadia Code"},
-	{Role: FontRoleTerminal, Family: DefaultTerminalFontFamily, Label: "JetBrains Mono"},
+	{Role: FontRoleTerminal, Family: DefaultTerminalFontFamily, Label: "Fira Code"},
+	{Role: FontRoleTerminal, Family: "monospace", Label: "System Mono"},
+	{Role: FontRoleTerminal, Family: "JetBrains Mono", Label: "JetBrains Mono"},
 	{Role: FontRoleTerminal, Family: "SF Mono", Label: "SF Mono"},
 	{Role: FontRoleTerminal, Family: "Menlo", Label: "Menlo"},
-	{Role: FontRoleTerminal, Family: "Fira Code", Label: "Fira Code"},
 	{Role: FontRoleTerminal, Family: "Iosevka", Label: "Iosevka"},
 }
 
@@ -601,6 +607,7 @@ type appearanceState struct {
 	uiFontSize          int
 	codeFontSize        int
 	terminalFontSize    int
+	codeLigatures       bool
 	backgroundRun       bool
 	onboardingCompleted bool
 	locale              string
@@ -621,6 +628,7 @@ func (a appearanceState) update() AppearanceUpdate {
 		UIFontSize:          a.uiFontSize,
 		CodeFontSize:        a.codeFontSize,
 		TerminalFontSize:    a.terminalFontSize,
+		CodeLigatures:       a.codeLigatures,
 		BackgroundRun:       a.backgroundRun,
 		OnboardingCompleted: a.onboardingCompleted,
 		Locale:              a.locale,
@@ -791,6 +799,21 @@ func (s *SettingsController) SetFonts(fonts FontSettings) (AppearanceUpdate, err
 		state.codeFontSize = validated.CodeFontSize
 		state.terminalFontSize = validated.TerminalFontSize
 	}), nil
+}
+
+// SetCodeLigatures turns programming ligatures on or off in code and diff views.
+func (s *SettingsController) SetCodeLigatures(enabled bool) (AppearanceUpdate, error) {
+	return s.updateAppearance(func(state *appearanceState) {
+		state.codeLigatures = enabled
+	}), nil
+}
+
+// CodeLigatures reports whether programming ligatures are enabled in code and
+// diff views.
+func (s *SettingsController) CodeLigatures() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appearance.codeLigatures
 }
 
 // SetBackgroundRun turns the menu bar residency on or off.
