@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -9,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // shortSocketPath returns a unix socket path that fits the platform limit, which
@@ -243,5 +247,118 @@ func TestLocalClientCloseStopsStream(t *testing.T) {
 	}
 	if _, err := client.Subscribe(context.Background(), 0); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Subscribe() after Close = %v, want ErrClosed", err)
+	}
+}
+
+// headerRecorder is a daemon that records the headers of every request and
+// answers a JSON-RPC result.
+type headerRecorder struct {
+	mu      sync.Mutex
+	headers []http.Header
+}
+
+func (h *headerRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	h.headers = append(h.headers, r.Header.Clone())
+	h.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"result":  map[string]any{"ok": true},
+	})
+}
+
+// recorded reports the header of every request the daemon saw.
+func (h *headerRecorder) recorded() []http.Header {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]http.Header(nil), h.headers...)
+}
+
+// A local surface declares itself: the studio, the command line and the lead
+// agent of a project reach one daemon as themselves, so the daemon resolves a
+// caller scope for each of them instead of treating every client alike.
+func TestLocalClientDeclaresItsCallerScope(t *testing.T) {
+	recorder := &headerRecorder{}
+	server := httptest.NewServer(recorder)
+	defer server.Close()
+
+	client, err := NewLocalClient(LocalConfig{
+		Address:     strings.TrimPrefix(server.URL, "http://"),
+		Timeout:     5 * time.Second,
+		CallerScope: protocol.CallerScopeLocalCLI,
+		ClientID:    "hc",
+		SessionID:   "term-1",
+	})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if _, err := client.Call(context.Background(), "gateway.ping", map[string]any{}); err != nil {
+		t.Fatalf("Call() error = %v", err)
+	}
+	headers := recorder.recorded()
+	if len(headers) != 1 {
+		t.Fatalf("the daemon saw %d requests, want 1", len(headers))
+	}
+	if got := headers[0].Get(HeaderCallerScope); got != string(protocol.CallerScopeLocalCLI) {
+		t.Errorf("caller scope header = %q, want %q", got, protocol.CallerScopeLocalCLI)
+	}
+	if got := headers[0].Get(HeaderClientID); got != "hc" {
+		t.Errorf("client id header = %q, want hc", got)
+	}
+	if got := headers[0].Get(HeaderSessionID); got != "term-1" {
+		t.Errorf("session id header = %q, want term-1", got)
+	}
+	if got := headers[0].Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+}
+
+// A client that declares nothing sends no caller scope header at all: the
+// daemon resolves it to the studio, which is what a local surface has always
+// been, and the client never guesses a scope on the daemon's behalf.
+func TestLocalClientWithoutAScopeDeclaresNothing(t *testing.T) {
+	recorder := &headerRecorder{}
+	server := httptest.NewServer(recorder)
+	defer server.Close()
+
+	client, err := NewLocalClient(LocalConfig{
+		Address: strings.TrimPrefix(server.URL, "http://"),
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if _, err := client.Call(context.Background(), "gateway.ping", map[string]any{}); err != nil {
+		t.Fatalf("Call() error = %v", err)
+	}
+	headers := recorder.recorded()
+	if len(headers) != 1 {
+		t.Fatalf("the daemon saw %d requests, want 1", len(headers))
+	}
+	for _, name := range []string{HeaderCallerScope, HeaderClientID, HeaderSessionID} {
+		if got := headers[0].Get(name); got != "" {
+			t.Errorf("%s = %q, want no declaration on a request", name, got)
+		}
+	}
+}
+
+// The headers of one client are its own, so two clients of one process never
+// share one declaration: the studio and the lead agent of the same daemon are
+// told apart by them.
+func TestCallerScopeHeadersAreOwnedPerClient(t *testing.T) {
+	first := callerScopeHeaders(protocol.CallerScopeLocalStudio, "studio-window", "window-1")
+	second := callerScopeHeaders(protocol.CallerScopeLocalLeadAgent, "lead", "session-7")
+	if first.Get(HeaderCallerScope) == second.Get(HeaderCallerScope) {
+		t.Fatal("two clients of one process built the same caller scope header")
+	}
+	first.Set(HeaderCallerScope, string(protocol.CallerScopeLocalCLI))
+	if got := second.Get(HeaderCallerScope); got != string(protocol.CallerScopeLocalLeadAgent) {
+		t.Fatalf("second client scope = %q, want it unchanged when the first one changes", got)
 	}
 }

@@ -389,6 +389,11 @@ type Server struct {
 	// recorded instead of when the connection happens to notice.
 	streamsMu sync.Mutex
 	streams   map[string]map[*deviceStream]struct{}
+
+	// clients is the live view of every client this gateway serves at the same
+	// time, together with the caller scope each of them was resolved to. It is
+	// never nil, so a handler can ask who else is connected without checking.
+	clients *ClientRegistry
 }
 
 // deviceStream is one open stream of a paired device.
@@ -412,6 +417,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		log:          cfg.Log,
 		handlers:     make(map[string]RPCHandlerFunc),
 		streams:      make(map[string]map[*deviceStream]struct{}),
+		clients:      NewClientRegistry(),
 	}
 	if s.maxBodyBytes <= 0 {
 		s.maxBodyBytes = DefaultMaxBodyBytes
@@ -514,9 +520,24 @@ func (s *Server) closeDeviceStreams(deviceID string) {
 	}
 }
 
+// Clients reports the clients this gateway serves right now, with the caller
+// scope of each of them. The answer is one snapshot: several clients connect
+// to one daemon at the same time, and this is how a caller sees them.
+func (s *Server) Clients() []ConnectedClient {
+	return s.clients.Snapshot()
+}
+
 func (s *Server) registerBuiltins() {
 	s.handlers["gateway.ping"] = func(ctx context.Context, params json.RawMessage) (any, error) {
 		return pingResult{OK: true, BootID: s.EventBootID()}, nil
+	}
+	// Who is connected right now, with the caller scope of each client. The
+	// studio, the CLI, a lead agent and any paired device are listed beside
+	// each other, which is what lets a caller see that it is not alone on this
+	// daemon. The remote gateway refuses this method: it is not on the
+	// allow-list a paired device is held to.
+	s.handlers["gateway.clients"] = func(ctx context.Context, params json.RawMessage) (any, error) {
+		return s.Clients(), nil
 	}
 	s.handlers["gateway.listEvents"] = func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p struct {
@@ -946,6 +967,14 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 			return resp
 		}
 		ctx = WithIdentity(ctx, identity)
+		// The caller scope is resolved once, from the authenticated identity and
+		// the headers of this request, and travels with the request context so
+		// every handler authorises the same caller the same way.
+		caller := ResolveCaller(identity, r.Header)
+		ctx = WithCaller(ctx, caller)
+		// Several clients share one daemon, so every caller is recorded with the
+		// scope it was resolved to: the registry is what tells them apart.
+		s.clients.Touch(caller, clientSource(r))
 	}
 	s.mu.RLock()
 	handler, ok := s.handlers[req.Method]
@@ -1090,6 +1119,10 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 	release := s.trackDeviceStream(identity, cancel)
 	defer release()
+	// The event stream is a connection of its own: the client is connected from
+	// here on, whatever its caller scope, and gone when the stream ends.
+	detach := s.clients.AttachStream(ResolveCaller(identity, r.Header), ClientKindEvents, clientSource(r))
+	defer detach()
 	if frameAuth {
 		if identity.Kind() == IdentityKindDevice && !s.deviceStillPaired(identity.DeviceID()) {
 			// Revoked between the handshake and the tracking: the revocation
@@ -1168,6 +1201,11 @@ func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	release := s.trackDeviceStream(identity, cancel)
 	defer release()
+	// One terminal may be attached by the client that opened it and the person
+	// at this computer at the same time, so the attachment is recorded as one
+	// connection of that caller instead of being assumed to be the only one.
+	detach := s.clients.AttachStream(ResolveCaller(identity, r.Header), ClientKindPTY, clientSource(r))
+	defer detach()
 	if _, err := s.authorize(r); err != nil {
 		// Revoked between the first check and the tracking: the revocation did
 		// not see this stream, so it ends here.

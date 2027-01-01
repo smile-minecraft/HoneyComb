@@ -54,6 +54,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// through the daemon that started the agent.
 		return runDispatchServer(args[1:], os.Stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == serviceCommand {
+		// A person runs this one, before the daemon exists and after it is
+		// gone: it installs, removes and reports the per-user service.
+		return runServiceCommand(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == capCommand {
 		// An agent starts this one too: it reaches the MCP servers and skills
 		// of HoneyComb through the daemon that started the agent, over the unix
@@ -66,6 +71,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	socketPath := fs.String("socket", socketDefault(), "unix socket to serve (default $HONEYCOMB_SOCKET or <data-dir>/honeycombd.sock)")
 	dbPath := fs.String("db", "", "HiveWork database file (default <data-dir>/honeycomb.db)")
 	addr := fs.String("addr", "", "optional authenticated loopback TCP listener, for example 127.0.0.1:7727")
+	pairingAddr := fs.String("pairing-address", "", "external address a device dials to reach this computer, for example 192.168.1.20:7727 (a hint shown beside a pairing code; the listener stays on loopback)")
 	webDir := fs.String("web-dir", "", "companion web bundle served on the authenticated listener (default <data-dir>/web when it holds an index.html)")
 	agent := fs.String("agent", AgentAuto, "coding agent of a session that names none: an agent id, auto for the first installed one, or none")
 	credentialKey := fs.String("credential-key", credentialKeyKeychain, "where the key of the stored credentials lives: keychain, or file for a host without one")
@@ -83,6 +89,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *showVersion {
 		fmt.Fprintf(stdout, "honeycombd %s\n", version)
 		return 0
+	}
+	// The hint is checked here, at startup, so a daemon given a wildcard or a
+	// URL refuses to run instead of showing a phone an address it can not dial.
+	// It is never a listen address: the listener below is validated on its own.
+	if err := setPairingAddressHint(*pairingAddr); err != nil {
+		fmt.Fprintf(stderr, "honeycombd: -pairing-address: %v\n", err)
+		return 2
 	}
 
 	var secrets *secretstore.Options

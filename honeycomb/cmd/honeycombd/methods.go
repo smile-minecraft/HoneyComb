@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -91,11 +92,19 @@ func (d *Daemon) registerMethods() error {
 		client.MethodPairingCreate:          d.handlePairingCreate,
 		client.MethodPairingList:            d.handlePairingList,
 		client.MethodPairingRevoke:          d.handlePairingRevoke,
-		client.MethodPluginList:             d.handlePluginList,
-		client.MethodPluginEnable:           d.handlePluginEnable,
-		client.MethodPluginDisable:          d.handlePluginDisable,
-		client.MethodThemeGet:               d.handleThemeGet,
-		client.MethodThemeSet:               d.handleThemeSet,
+		// The address a device dials when it pairs, beside the code it types. The
+		// hint never moves the listener: it is what the screen shows next to the
+		// one-time code, and the remote gateway refuses the method.
+		client.MethodPairingHint: d.handlePairingHint,
+		// Who is connected right now, across both listeners: the studio, the
+		// command line, a lead agent and any paired device, each with the caller
+		// scope it was resolved to. It stays on the trusted local socket.
+		client.MethodClientsList:   d.handleClientsList,
+		client.MethodPluginList:    d.handlePluginList,
+		client.MethodPluginEnable:  d.handlePluginEnable,
+		client.MethodPluginDisable: d.handlePluginDisable,
+		client.MethodThemeGet:      d.handleThemeGet,
+		client.MethodThemeSet:      d.handleThemeSet,
 		// The prompt injection policy and the two-pool swarm concurrency quota of
 		// this computer are read and written here. A write takes effect at once:
 		// the stored quota becomes the one this boot enforces, so a wave started
@@ -436,6 +445,46 @@ func pluginIDFromParams(params json.RawMessage) (string, error) {
 		return "", &gateway.RPCError{Code: codeInvalidParams, Message: "plugin id is required"}
 	}
 	return id, nil
+}
+
+// handleClientsList answers clients.list: every client this daemon serves right
+// now, across both listeners - the local socket the studio, the command line
+// and a lead agent reach, and the listener the paired devices arrive on - with
+// the caller scope each of them was resolved to. One daemon serves several
+// clients at once and this is the one place that says who they are.
+func (d *Daemon) handleClientsList(_ context.Context, _ json.RawMessage) (any, error) {
+	type key struct {
+		scope    protocol.CallerScope
+		clientID string
+		kind     string
+	}
+	merged := make(map[key]gateway.ConnectedClient)
+	for _, server := range []*gateway.Server{d.local, d.remote} {
+		if server == nil {
+			continue
+		}
+		for _, connected := range server.Clients() {
+			entry := key{scope: connected.Scope, clientID: connected.ClientID, kind: connected.Kind}
+			if existing, ok := merged[entry]; ok && !connected.LastSeen.After(existing.LastSeen) {
+				continue
+			}
+			merged[entry] = connected
+		}
+	}
+	out := make([]gateway.ConnectedClient, 0, len(merged))
+	for _, connected := range merged {
+		out = append(out, connected)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Scope != out[j].Scope {
+			return out[i].Scope < out[j].Scope
+		}
+		if out[i].ClientID != out[j].ClientID {
+			return out[i].ClientID < out[j].ClientID
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out, nil
 }
 
 // pluginError maps a plugin host failure to an RPC error. An unknown plugin is
