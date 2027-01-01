@@ -1039,7 +1039,8 @@ func (m *Model) conversationComposerView() {
 						m.botEscalatePress()
 					})
 				})
-				m.iconButton("attach", m.t("Attach images"), never, m.pickAttachments)
+				attach := m.iconButton("attach", m.t("Attach images"), never, m.pickAttachments)
+				attach.Style(s.Width(30), s.Height(30), s.Radius(15), s.Background(s.Transparent))
 				ui.Show(func() bool {
 					m.rev.Get()
 					return m.steerAvailable()
