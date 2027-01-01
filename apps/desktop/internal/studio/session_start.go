@@ -14,6 +14,7 @@ func (m *Model) sessionStartView() {
 	ui.ScrollView().Label("New session page").Style(s.MaxHeight(260), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(12, conversationComposerInset+10, 20, conversationComposerInset+10), s.Gap(16)).Children(func() {
 			ui.Text(m.tDyn("New session")).Style(m.uiText(24, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(func() string { m.read(); return m.emptyConversationText() }).Style(m.bodyText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textSecondary")))
 			ui.Row().Style(s.Wrap(true), s.Gap(8), s.Width(s.Fill)).Children(func() {
 				ui.Dynamic(func() {
 					shell := m.read()
