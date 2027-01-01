@@ -1091,6 +1091,18 @@ func (s *session) ask(ctx context.Context, request acp.PermissionRequest) acp.Pe
 		s.mu.Unlock()
 		return acp.PermissionDecision{}
 	}
+	current := s.turn
+	s.mu.Unlock()
+	// Fold words sent (and any held secret-prefix tail released) ahead of this
+	// permission request before publishing the question to listeners.
+	if current != nil && current.client != nil {
+		s.drain(current)
+	}
+	s.mu.Lock()
+	if !s.active || s.turn.stopped {
+		s.mu.Unlock()
+		return acp.PermissionDecision{}
+	}
 	s.nextAsk++
 	asked.order = s.nextAsk
 	asked.view.ID = fmt.Sprintf("ask-%d", s.nextAsk)
