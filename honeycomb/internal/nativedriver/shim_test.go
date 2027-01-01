@@ -17,8 +17,21 @@ func writeExecutable(t *testing.T, path, content string) {
 	}
 }
 
-func TestResolveExecutableFollowsNpmShim(t *testing.T) {
+// realTempDir is a temp directory with symlinks resolved: the resolver follows
+// the symlink of a path found on PATH (on macOS /var is a link to
+// /private/var), so the expectations have to name the same real directory.
+func realTempDir(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", dir, err)
+	}
+	return real
+}
+
+func TestResolveExecutableFollowsNpmShim(t *testing.T) {
+	dir := realTempDir(t)
 	shim := filepath.Join(dir, "claude")
 	script := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
 	node := filepath.Join(dir, "node")
@@ -50,7 +63,7 @@ func TestResolveExecutableFollowsNpmShim(t *testing.T) {
 }
 
 func TestResolveExecutablePrefersNativeBinaryBesideScript(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	shim := filepath.Join(dir, "codex")
 	script := filepath.Join(dir, "node_modules", "@openai", "codex", "bin", "codex.js")
 	native := filepath.Join(dir, "node_modules", "@openai", "codex", "bin", "codex")
