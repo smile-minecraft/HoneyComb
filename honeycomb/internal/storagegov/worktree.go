@@ -28,6 +28,10 @@ type WorktreePolicy struct {
 	IdleSeconds int
 	SleepSafe   []string
 	Now         func() time.Time
+	// Protection is the live protection set of the governor. A copy another
+	// subsystem protected through Governor.Protect is kept, so a worktree an
+	// account, a job or a backup holds never gets collected behind its back.
+	Protection protocol.StorageProtection
 }
 
 func DefaultWorktreePolicy() WorktreePolicy {
@@ -88,8 +92,10 @@ func (p WorktreePolicy) Evaluate(now time.Time, candidate WorktreeCandidate) Wor
 	if candidate.Dirty {
 		return WorktreeVerdict{Reason: "copy holds changes no commit stored"}
 	}
-	if kind, protected := (protocol.StorageProtection{}).Protects(candidate.Path); protected {
-		return WorktreeVerdict{Reason: "protected as " + string(kind)}
+	for _, protection := range []protocol.StorageProtection{{}, p.Protection} {
+		if kind, protected := protection.Protects(candidate.Path); protected {
+			return WorktreeVerdict{Reason: "protected as " + string(kind)}
+		}
 	}
 	if p.sleepSafe(candidate.Path) {
 		return WorktreeVerdict{Reason: "copy is on the sleep safe list"}

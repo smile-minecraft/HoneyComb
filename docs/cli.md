@@ -80,7 +80,7 @@ honeycomb-desktop [--check] [--headless] [--socket <path>] [--daemon-bin <path>]
 `honeycombd` runs the local Unix domain socket JSON-RPC server (plus an optional authenticated loopback TCP listener via `-addr`), ACP agent sessions, MCP/Skill broker, plugin host, PTY manager, and optional Discord/Telegram bot gateway.
 
 ```sh
-honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-web-dir <dir>] [-agent <auto|none|id>] [-credential-key <keychain|file>] [-managed] [-version]
+honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-web-dir <dir>] [-agent <auto|none|id>] [-credential-key <keychain|file>] [-managed] [-pairing-address <host:port>] [-version]
 ```
 
 Flags:
@@ -93,6 +93,7 @@ Flags:
 - `-agent <id>`: default coding agent for sessions (`auto`, `none`, or an agent ID; default `auto`)
 - `-credential-key <keychain|file>`: where the key of the stored credentials lives (default `keychain`; `file` suits a host without one)
 - `-managed`: marks the daemon as managed by Studio so closing Studio shuts it down
+- `-pairing-address <host:port>`: the external address a phone dials to reach this computer, for example `192.168.1.20:7727`. It is a hint shown beside a pairing code and nothing else: the listener stays on the loopback address `-addr` validated, the origin allow-list is unchanged, and no request is accepted because of this value. A wildcard or a URL is refused at startup
 - `-version`: print the build version and exit
 
 The daemon appends its own directory to `PATH` last, so a packaged app finds the tools it ships without taking precedence over the ones the user installed. `workbee` is the exception: when a `workbee` executable sits beside the daemon (`workbee.exe` on Windows), the daemon prefers that copy for agent detection (`acp.list`), agent options, and the session it launches, and launches it by its own path. A `workbee` installed elsewhere can be older and lack the `acp` subcommand. When the daemon carries no `workbee`, the one on `PATH` is used. Every other command, including the commands an agent runs itself, keeps resolving through `PATH`.
@@ -144,10 +145,27 @@ hc dispatch quota show [--json]
 hc dispatch quota set [--workbee-per-session <n>] [--workbee-overall <n>] [--peer-per-session <n>] [--peer-overall <n>] [--json]
 hc resource status [--json]
 hc resource budget get|set|reset [flags] [--json]
+hc storage status [--json]
+hc storage gc [--dry-run|--apply] [--class <worktree|cache|logs|artifacts|temp>] [--target-bytes <n>] [--reason <text>] [--json]
+hc checkpoint --dispatch <id> [--work <id>] [--phase <name>] [--percent <n>] [--sequence <n>] <activity>... [--json]
 hc pr train status|enqueue <pull-request>...|cancel <pull-request>|policy get|policy set [flags] [--json]
+hc pr watch <pull-request> --session <id> --repo <owner/name> --opt-in [--url <link>] [--head <sha>] [--poll-seconds <n>] [--max-polls <n>] [--max-tokens <n>] [--json]
+hc pr watch status|stop [flags] [--json]
 hc session steer <session-id> <text>... [--mode queued|in_flight|interrupt_and_resume] [--run <id>] [--json]
 hc version [--json]
 ```
+
+### ACP Connector Install (`acp.install`)
+
+`acp.install` installs the npm connector that lets `honeycombd` drive an agent you already have. It answers at once and reports the outcome with `acp.changed`. Installing is opt-in: the call carries `optIn`, and a request without it is refused, so nothing is downloaded until a person asks for it. The install runs your local `npm` (so it needs Node.js) with `--prefix <data-dir>/tools/<agent-id>/<version>`, `--no-audit`, `--no-fund`, `--loglevel=error`, and `--ignore-scripts`; `--ignore-scripts` is dropped only when every package of the connector is on an allowlist, which is empty by default. A caller may name the `version`, a pinned `sha256`, and an `executable` path to use instead of a download. When a digest is known — pinned in the daemon or passed in the call — the installed executable is verified against it, and the whole version folder is removed when it does not match. Once the new version is recorded in `current.json`, the previous version folders of that agent are removed.
+
+### Per-User Service (`honeycombd service`)
+
+`honeycombd service install|uninstall|status [flags]` installs, removes, and reports the per-user service of the daemon — a launchd LaunchAgent on macOS and a systemd user unit on Linux — so the daemon starts at login without Studio. It runs beside the daemon rather than through it, because a service is installed before the daemon it starts exists and removed after it is gone. The verb comes first and the flags follow it: `--home <dir>` (default: the home directory of this user), `--data-dir <dir>` (default `<home>/.honeycomb`), `--binary <path>` (default: this executable), `--label <name>`, and `--json`. The exit code is `0` when the service reached the state you asked for, `1` when the service manager refused, and `2` on a usage error. One service manager call is bounded at 30 seconds, so a manager that hangs is reported instead of keeping the command waiting.
+
+### Multiple Clients and Caller Scope
+
+One daemon serves several clients at once: Studio windows, the `hc` CLI, a lead agent, and any paired phone. Each local client declares the caller scope it acts as — `local-studio`, `local-cli`, or `local-lead-agent` — and a paired device is `paired-mobile`; a client that declares nothing sends no scope header at all, which is what a local surface defaults to. The daemon resolves the scope once per connection, so every handler of one connection sees the same caller, and both the `ade_*` guard rails and the origin of a `config.changed` event are decided by that one value. `clients.list` reports every client the daemon serves right now together with the scope each was resolved to, and it is served on the trusted local socket alone: a paired device never enumerates the clients of the computer it paired with.
 
 ### Prompt Injection and Swarm Quota (`hc prompt` and `hc dispatch quota`)
 
@@ -277,6 +295,32 @@ hc resource budget get --json
 # Restore every default
 hc resource budget reset
 ```
+
+### Storage Governor (`hc storage`)
+
+One storage governor per daemon keeps the reclaimable part of the data directory on one schedule: the walk of the resource governor ticks it, so no part of it runs a timer of its own. Every class has a soft limit (where collection starts), a hard limit (the ceiling held before more work is admitted), and a floor that is never taken; the database and the secret store are reported and never collected. `hc storage` is the surface:
+
+- `hc storage status [--json]`: what the data directory holds right now — usage per class, the quotas in force, the protected paths, and the last collection.
+- `hc storage gc [--dry-run|--apply] [--class <name>] [--target-bytes <n>] [--reason <text>] [--json]`: asks the governor to collect storage. The default is a dry run, which reports what would be collected without deleting anything; `--apply` is what deletes, and `--dry-run` and `--apply` cannot be given together. `--class` is repeatable and names one of the seven classes (`database`, `worktree`, `cache`, `logs`, `artifacts`, `temp`, `secrets`); the database and the secret store are reported and never collected.
+
+A working copy is collected only when it is not the main checkout, no agent session is active in it, no terminal of this computer sits in it, it holds no change no commit stored, it is not protected and not on the sleep-safe list, it was not used more recently than the idle limit, and one of four conditions holds (`on-merge`, `on-delete`, `unchanged`, `after-days`). [docs/orchestration.md](./orchestration.md) lists all of them.
+
+### Dispatch Checkpoints and Pull Request Watch (`hc checkpoint` and `hc pr watch`)
+
+`hc checkpoint --dispatch <id> [--work <id>] [--phase <name>] [--percent <n>] [--sequence <n>] <activity>... [--json]` posts one line of progress for a dispatch and prints the line the daemon stored, so the caller and every other reader show the same text. `--phase` is an orchestration phase such as `working`, `--percent` is how far the run believes it is, and `--sequence` left open takes the next one.
+
+`hc pr watch <pull-request> --session <id> --repo <owner/name> --opt-in` lets one session watch one pull request in the background; `--url`, `--head`, `--poll-seconds`, `--max-polls`, and `--max-tokens` bound the watch. Watching costs tokens, so the call is refused without `--opt-in`, and a subagent session may not open a watch. `hc pr watch status` lists every watch of the daemon, and `hc pr watch stop <watch-id> --session <id>` ends one at the request of the session that opted in.
+
+### Config Control Plane and `ade_*` Guard Rails
+
+The daemon exposes one config surface for the settings of this computer instead of one method per screen:
+
+- `config.schema` reports the schema reflected from the settings struct of the daemon together with the current revision: every field with its type, bounds, enum values, and the caller scopes allowed to write it.
+- `config.get` reads the unified config with the revision a patch has to name, the caller scope the daemon resolved for this connection, and whether the caller may patch at all.
+- `config.patch` applies a patch built against a known revision, and `config.rollback` restores the values of an earlier revision. A patch is validated against the schema first, so a value outside its bounds, a read-only field, and a field the caller's scope may not write are refused before anything changes.
+- `config.changed` is the event published for every change; it names the origin that made it, so every connected client learns who changed what. A hand-edited config file is folded in by a watcher, so the daemon picks it up without a restart.
+
+The `ade_*` RPC methods are the RPC half of the broker-owned `ade_*` tools a lead agent sees, and both halves enforce the same rails, so neither path can reach around the other. Three tiers exist. `L1` takes effect at once and one emergency reset (`ade.appearance.reset`) undoes it, so a bad value can never lock the interface. `L2` is a decision of the person at this computer and needs a confirmation that only a local surface may record (`ade.confirm`); a plugin reload or enable is `L2`, and the confirmation names the plugin. `L3` is allowed for no caller, no scope, and no confirmation: reading a credential (`ade.credential.read`), trusting a workspace (`ade.workspace.trust`), and switching the loopback restriction off (`ade.loopback.set`) are all `L3`. A refusal by policy carries its own JSON-RPC error code (`-32010`), so a client can tell it from a malformed request.
 
 ### Bots, Resources, Merge Train, and Steering
 

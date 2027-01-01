@@ -32,8 +32,10 @@
 #      go.work affects the whole workspace;
 #   3. the reverse dependency closure is expanded from those packages, so a
 #      change in pkg/protocol reaches the honeycomb packages that import it,
-#      across module boundaries. A changed _test.go file stops at its own
-#      package, because no package imports a test file;
+#      across module boundaries. The test imports of a package count as its
+#      imports, so a change in a package only a _test.go file imports still
+#      reaches the package whose tests need it. A changed _test.go file itself
+#      stops at its own package, because no package imports a test file;
 #   4. go test -count=1 runs on exactly that closure, with the build cache of
 #      the machine, so a one line change usually costs a few seconds.
 #
@@ -125,7 +127,10 @@ if [ "$MODE" = "changed" ]; then
 fi
 
 graph="$tmp/graph.txt"
-if ! go list -e -f '{{.ImportPath}}|{{.Dir}}|{{join .Imports ","}}' "${MODULE_PATTERNS[@]}" > "$graph" 2> "$tmp/graph.err"; then
+# The five fields are ImportPath, Dir, Imports, TestImports and XTestImports.
+# A package's test imports are dependencies of that package too: when only the
+# tests of A need B, a change in B still has to be verified against A.
+if ! go list -e -f '{{.ImportPath}}|{{.Dir}}|{{join .Imports ","}}|{{join .TestImports ","}}|{{join .XTestImports ","}}' "${MODULE_PATTERNS[@]}" > "$graph" 2> "$tmp/graph.err"; then
   printf 'dev-verify: go list of the workspace packages failed:\n' >&2
   cat "$tmp/graph.err" >&2
   exit 1
@@ -164,13 +169,22 @@ BEGIN {
 	if ($2 != "") {
 		dirToPkg[$2] = path
 	}
-	n = split($3, list, ",")
-	for (i = 1; i <= n; i++) {
-		if (list[i] == "") {
-			continue
+	# Fields 3, 4 and 5 are the imports, the test imports and the external
+	# test imports. An empty field yields no entry; a repeated dependency is
+	# recorded once so the reverse edges stay short.
+	for (field = 3; field <= 5; field++) {
+		n = split($field, list, ",")
+		for (i = 1; i <= n; i++) {
+			if (list[i] == "") {
+				continue
+			}
+			if ((path, list[i]) in imported) {
+				continue
+			}
+			imported[path, list[i]] = 1
+			importCount[path]++
+			imports[path, importCount[path]] = list[i]
 		}
-		importCount[path]++
-		imports[path, importCount[path]] = list[i]
 	}
 }
 END {

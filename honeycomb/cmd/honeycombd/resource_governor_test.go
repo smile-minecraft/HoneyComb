@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -779,5 +780,29 @@ func TestResourceBudgetWriteRefusesAStaleVersion(t *testing.T) {
 	}
 	if second.Version != currentVersion+1 {
 		t.Fatalf("version = %d, want %d", second.Version, currentVersion+1)
+	}
+}
+
+// TestWorktreeCleanupProtectsTheRealHome pins the sleep safe list the worktree
+// cleanup builds: it names the private folders of the home directory of this
+// machine, not an empty home, so a reclamation never walks into them.
+func TestWorktreeCleanupProtectsTheRealHome(t *testing.T) {
+	dataDir := t.TempDir()
+	paths := worktreeSleepSafePaths(dataDir)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Fatalf("os.UserHomeDir() = %q, %v, want the home of this machine", home, err)
+	}
+	for _, name := range []string{".ssh", ".gnupg", ".aws", ".config", ".kube", ".docker"} {
+		want := filepath.Join(home, name)
+		if !slices.Contains(paths, want) {
+			t.Fatalf("sleep safe list = %v, want the home entry %q", paths, want)
+		}
+	}
+	for _, name := range []string{"secretstore", ".honeycomb-secrets"} {
+		want := filepath.Join(dataDir, name)
+		if !slices.Contains(paths, want) {
+			t.Fatalf("sleep safe list = %v, want the data directory entry %q", paths, want)
+		}
 	}
 }
