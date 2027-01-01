@@ -261,8 +261,8 @@ jobs:
           version="0.0.0-smoke"
           out="$RUNNER_TEMP/studio-smoke"
           bash scripts/package-studio.sh --version "$version" --adhoc --out "$out"
-          app="$out/HoneyComb Studio.app"
-          dmg="$out/HoneyComb_Studio_${version}_darwin_${arch}.dmg"
+          app="$out/HoneyComb.app"
+          dmg="$out/HoneyComb_${version}_darwin_${arch}.dmg"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --verify --deep --strict --verbose=2 "$dmg"
           for helper in honeycombd hc hivework workbee; do

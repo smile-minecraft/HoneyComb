@@ -81,20 +81,20 @@ func (w *studioWindow) installTray() error {
 	}
 	w.status = &mygo.MenuItem{ID: "daemon-status", Label: daemonMenuLabel(w.model.ServiceState())}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{ID: "open", Label: "Open HoneyComb Studio", Click: func(*mygo.MenuItem, *mygo.Window) { w.show() }},
+		{ID: "open", Label: "Open HoneyComb", Click: func(*mygo.MenuItem, *mygo.Window) { w.show() }},
 		{ID: "wizard", Label: "Setup Wizard", Click: func(*mygo.MenuItem, *mygo.Window) {
 			w.show()
 			w.model.OpenOnboarding()
 		}},
 		w.status,
 		mygo.Separator(),
-		{ID: "quit", Label: "Quit HoneyComb Studio", Click: func(*mygo.MenuItem, *mygo.Window) { w.quit() }},
+		{ID: "quit", Label: "Quit HoneyComb", Click: func(*mygo.MenuItem, *mygo.Window) { w.quit() }},
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             trayID,
 		Icon:           icon,
 		IconIsTemplate: true,
-		ToolTip:        "HoneyComb Studio",
+		ToolTip:        "HoneyComb",
 		Menu:           menu,
 	})
 	if err != nil {

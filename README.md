@@ -21,8 +21,8 @@ Latest release: **`0.3.1`** (`2027-01-01`). Download installers and archives fro
 
 ### macOS (Apple Silicon)
 
-1. Download `HoneyComb_Studio_0.3.1_darwin_arm64.dmg` from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
-2. Open the disk image and drag **HoneyComb Studio.app** into **Applications**.
+1. Download `HoneyComb_0.3.1_darwin_arm64.dmg` from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
+2. Open the disk image and drag **HoneyComb.app** into **Applications**.
 3. The app is signed and notarized by Apple, bundles `honeycombd`, `hc`, `hivework`, and `workbee`, and supports signed in-app updates (if upgrading from `0.1.0`, download once by hand).
 
 ### iOS Companion (TestFlight) & Web

@@ -21,8 +21,8 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 
 ### macOS（Apple Silicon）
 
-1. 從 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載 `HoneyComb_Studio_0.3.1_darwin_arm64.dmg`。
-2. 開啟磁碟映像檔，將 **HoneyComb Studio.app** 拖進 **應用程式（Applications）**。
+1. 從 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載 `HoneyComb_0.3.1_darwin_arm64.dmg`。
+2. 開啟磁碟映像檔，將 **HoneyComb.app** 拖進 **應用程式（Applications）**。
 3. 應用程式已通過 Apple 簽章與公證，內建 `honeycombd`、`hc`、`hivework` 與 `workbee`，並支援 App 內簽章自動更新（若從 `0.1.0` 升級，需先手動下載一次）。
 
 ### iOS Companion（TestFlight）與網頁版
