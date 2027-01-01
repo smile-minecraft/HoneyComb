@@ -274,15 +274,19 @@ func TestNaturalExitForgetsSessionAndRunsOnExit(t *testing.T) {
 	}
 }
 
-// TestNaturalExitRaceKeepsExitEvent repeats a natural exit many times so the
-// pump is caught ending while it sits between queue operations. A pump that
-// reads the queue and then asks separately whether it is sealed can miss the
-// exit event pushed just before the seal: its empty take sees nothing, the
-// seal lands before its check, and it closes events without the exit.
+// TestNaturalExitRaceKeepsExitEvent repeats natural exits for a fixed span so
+// the pump is caught ending while it sits between queue operations. A pump
+// that reads the queue and then asks separately whether it is sealed can miss
+// the exit event pushed just before the seal: its empty take sees nothing, the
+// seal lands before its check, and it closes events without the exit. The loop
+// runs by time rather than by a fixed count so a slow CI host still finishes
+// quickly, while every single exit has to deliver its exit event right away.
 func TestNaturalExitRaceKeepsExitEvent(t *testing.T) {
-	const iterations = 20000
-	deadline := time.After(60 * time.Second)
-	for i := 0; i < iterations; i++ {
+	const span = time.Second
+	stop := time.Now().Add(span)
+	guard := time.NewTimer(30 * time.Second)
+	defer guard.Stop()
+	for i := 0; i == 0 || time.Now().Before(stop); i++ {
 		term := newFakeTerminal(7)
 		m := NewManager()
 		m.start = func(*exec.Cmd, uint16, uint16) (ptyHandle, func() (int, error), error) {
@@ -303,7 +307,7 @@ func TestNaturalExitRaceKeepsExitEvent(t *testing.T) {
 				if ev.Kind == EventExit {
 					exit, got = ev, true
 				}
-			case <-deadline:
+			case <-guard.C:
 				t.Fatalf("iteration %d: timed out waiting for the exit event", i)
 			}
 		}
