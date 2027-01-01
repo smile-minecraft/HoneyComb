@@ -19,7 +19,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 ## 安裝方式
 
-最新版本是 `0.3.1`，於 2026-12-31 發布，請前往 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載。
+最新版本是 `0.3.1`，於 2027-01-01 發布，請前往 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載。
 
 ### macOS（Apple Silicon）
 

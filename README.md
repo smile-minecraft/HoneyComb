@@ -19,7 +19,7 @@ HoneyComb is built for developers who use CLI coding agents such as Claude Code,
 
 ## Install
 
-The latest version is `0.3.1`, released on 2026-12-31. Get it from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
+The latest version is `0.3.1`, released on 2027-01-01. Get it from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
 
 ### macOS (Apple Silicon)
 
