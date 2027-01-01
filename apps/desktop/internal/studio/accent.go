@@ -1,11 +1,12 @@
 package studio
 
 import (
-	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studioparts"
 )
 
 type accentInput struct {
@@ -17,7 +18,9 @@ func newAccentInput(c s.Color) *accentInput {
 	return &accentInput{ui.NewSignal(c), ui.NewSignal(accentHex(c))}
 }
 
-func accentHex(c s.Color) string { return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B) }
+// accentHex renders the accent field: an upper case #RRGGBB, computed by the
+// leaf that also reads the colour back.
+func accentHex(c s.Color) string { return studioparts.AccentHex(c) }
 
 func (a *accentInput) reset(hex string) {
 	if c, ok := parseColor(hex); ok {

@@ -82,6 +82,11 @@ expect_affected "workbee/pkg/swarm/heavy.go" '/honeycomb/cmd/honeycombd$' \
 
 expect_affected "honeycomb/internal/execgate/gate.go" '/honeycomb/internal/capbroker$' \
   "a change in the execgate reaches the capbroker that shares the gate"
+# A package only the tests of another package import is still a dependency of that
+# package: the tests of A import B, so a change in B reaches A.
+expect_affected "apps/desktop/internal/daemonlink/daemontest/daemontest.go" \
+  '/apps/desktop/internal/daemonlink$' \
+  "a change in a package only a test file imports reaches the package whose tests need it"
 detail="$(list_affected honeycomb/internal/execgate/process_test.go | wc -l | tr -d ' ')"
 if [ "$detail" = "1" ]; then
   ok "a _test.go change stops at its own package"

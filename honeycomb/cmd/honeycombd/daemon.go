@@ -25,6 +25,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/debugprof"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/embeddedbee"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/execgate"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
@@ -90,6 +91,12 @@ type Config struct {
 	// SecretStore overrides how the daemon opens its credential store. Nil uses
 	// the operating system keyring with a 0600 key file fallback inside DataDir.
 	SecretStore *secretstore.Options
+	// DebugProfileSocket opts into the on-demand pprof listener on this unix
+	// domain socket path. Empty keeps the profiler off, which is the default:
+	// nothing listens, no socket file is created and the profiling surface of
+	// the process stays closed. A TCP address, a URL, an empty path and a
+	// relative path are refused by debugprof.ValidateSocketPath.
+	DebugProfileSocket string
 }
 
 // defaultEventBuffer is how many runtime events the daemon buffers before the
@@ -155,6 +162,21 @@ func (c Config) normalized() (Config, error) {
 	}
 	if c.Log == nil {
 		c.Log = os.Stderr
+	}
+	if socket := strings.TrimSpace(c.DebugProfileSocket); socket != "" {
+		// The profiling socket is a local unix domain socket and never a TCP
+		// listener, so an address of another shape is refused before anything
+		// binds.
+		if err := debugprof.ValidateSocketPath(socket); err != nil {
+			return Config{}, fmt.Errorf("honeycombd: -debug-profile-socket: %w", err)
+		}
+		abs, err := filepath.Abs(socket)
+		if err != nil {
+			return Config{}, fmt.Errorf("honeycombd: resolve debug profile socket: %w", err)
+		}
+		c.DebugProfileSocket = abs
+	} else {
+		c.DebugProfileSocket = ""
 	}
 	return c, nil
 }
@@ -333,6 +355,12 @@ type Daemon struct {
 	// started which terminal, so only that device reaches the stream of the
 	// terminal and only it may close it.
 	remotePTYs map[string]string
+
+	// debugProfile is the on-demand pprof socket of this boot. Nil keeps the
+	// profiler off, which is the default: a daemon started without the flag
+	// listens on no profiling socket and creates no socket file. See
+	// debug_pprof.go.
+	debugProfile *debugprof.Server
 }
 
 // New validates cfg, claims its data directory and builds a daemon that is not
@@ -830,6 +858,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.localHTTP = d.httpServer(d.local.Handler())
 	go d.serve("local", d.localHTTP, localLn)
 
+	// The profiling socket is off unless the boot asked for it, so this is a
+	// no-op without the flag. When it is on, it serves the pprof endpoints on
+	// a unix domain socket of its own and never on the gateway listener.
+	if err := d.startDebugProfile(); err != nil {
+		return fail(err)
+	}
+
 	// The listener of paired devices is the one the -addr flag named, or the one
 	// the stored setting names. A stored address the gateway refuses, or one
 	// another program holds, is reported and left alone: the person at this
@@ -1013,6 +1048,10 @@ func (d *Daemon) Close(ctx context.Context) error {
 
 	d.connectors.close()
 	d.dispatch.close()
+	// The profiling socket goes first: a profile of a half closed daemon is
+	// not one anyone asked for, and the file it created has to be gone before
+	// the data directory is given up.
+	record(d.stopDebugProfile())
 	// The governor walks over the agents and the capability pool, so it stops
 	// before either of them goes away.
 	if governor := d.governor; governor != nil {

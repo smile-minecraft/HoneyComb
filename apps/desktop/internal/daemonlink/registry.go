@@ -106,10 +106,19 @@ type acpSearchQuery struct {
 	Limit         int      `json:"limit,omitempty"`
 }
 
+// acpInstallParams is the request of acp.install. OptIn is the user's explicit
+// consent: honeycombd refuses to install a connector into its data directory
+// without it, and pressing Set up in the wizard is that consent.
+type acpInstallParams struct {
+	ID    string `json:"id"`
+	OptIn bool   `json:"optIn"`
+}
+
 // InstallConnector starts installing the connector of an agent. The outcome
-// comes with the agent list.
+// comes with the agent list. The call is made for a user who pressed Set up, so
+// it carries the opt-in honeycombd asks for.
 func (l *Link) InstallConnector(ctx context.Context, id string) error {
-	_, err := l.roundTrip(ctx, MethodACPInstall, map[string]string{"id": id})
+	_, err := l.roundTrip(ctx, MethodACPInstall, acpInstallParams{ID: id, OptIn: true})
 	return err
 }
 

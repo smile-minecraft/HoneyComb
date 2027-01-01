@@ -208,6 +208,8 @@ commands:
   session steer <session-id> <text>... [--mode queued|in_flight|interrupt_and_resume]
           [--run id] [--socket path] [--json]
         steer a running session with a message of the user without ending its turn
+  debug profile <cpu|heap|goroutine|mutex> [--seconds n] [--out path] [--socket path]
+        read one Go runtime profile out of the daemon profiling socket
   version
         print the hc and protocol versions
 
@@ -260,6 +262,8 @@ func (c *cli) run(args []string) int {
 		return c.runStorageCommand(args[1:])
 	case "checkpoint":
 		return c.runCheckpointCommand(args[1:])
+	case "debug":
+		return c.cmdDebug(args[1:])
 	case "pr":
 		return c.cmdPR(args[1:])
 	case "session":

@@ -8,6 +8,13 @@ Studio is a native desktop program rendered by MyGo without cgo. Your agents kee
 
 HoneyComb is built for developers who use CLI coding agents such as Claude Code, Codex, OpenCode, Pi, or Gemini CLI and want one local window to run conversations, inspect file changes, use a terminal, and track project tasks.
 
+## What HoneyComb Is Not
+
+- Not a model provider: HoneyComb ships no model and no account. Every agent runs on the account, subscription, and endpoint you signed in to in its own CLI.
+- Not a replacement for Git: HoneyComb drives your local `git` and `gh`. Commits, branches, and pull requests stay in your repository and on your forge.
+- No approval layer of its own: the configuration of each agent decides what it may do and when it asks. Studio shows the permission prompts an agent raises and notifies you when it asks a question; it does not add a second permission system beside the agent's own.
+- A working copy is not a sandbox: a session worktree is a Git worktree running as your user with access to your disk, and an agent following its own permission mode can still read and write outside it. Treat a working copy as a collaborative copy of the work and an isolated view of the files, not as a security boundary. (The macOS Seatbelt sandbox belongs to WorkBee and to `--local-ipc`; see [Data and Privacy](#data-and-privacy).)
+
 ![HoneyComb Studio conversation view with inline diff, file tree, and code preview](./docs/images/studio-conversation.png)
 
 ## Install
@@ -36,7 +43,7 @@ Install and sign in to at least one supported coding agent CLI in your terminal 
 
 When you open HoneyComb Studio, it starts `honeycombd` automatically and opens a two-step setup wizard:
 
-1. Agents: Shows which coding agents are installed and ready, and what is missing. If an installed agent needs an ACP connector (`Claude Code`, `Codex`, or `Pi`), click the setup button to install its npm connector package into `~/.honeycomb/connectors` using your local `npm` (Node.js required).
+1. Agents: Shows which coding agents are installed and ready, and what is missing. If an installed agent needs an ACP connector (`Claude Code`, `Codex`, or `Pi`), the setup button asks `honeycombd` to install it. Installing a connector is opt-in: `acp.install` refuses a call that does not send `optIn: true`, so nothing is downloaded until you ask for it, and the install needs Node.js because it runs your local `npm`. A connector lands in `<data-dir>/tools/<agent-id>/<version>/`; the install keeps `--ignore-scripts` (a package that needs its install script has to be allowlisted together with a pinned SHA-256), verifies the pinned SHA-256 of the installed executable when one is known and throws the folder away when it does not match, accepts an explicit executable path instead of a download, and removes the previous version folder once the new one is recorded in `current.json`.
 2. Project: Choose a project folder (no Git repository is required) or continue with an existing project. Studio then opens a new conversation in that folder with the cursor ready in the message box.
 
 By default, a conversation runs its agent directly inside the project folder you selected. To preview the interface without starting a background service or creating data, launch the binary with `-demo`.
@@ -55,6 +62,8 @@ By default, a conversation runs its agent directly inside the project folder you
 - Core catalog: Claude Code (`claude-agent-acp`), Codex (`codex-acp`), OpenCode (`opencode acp`), Pi (`pi-acp`), Antigravity (`agy acp`), Amp (`amp-acp`), oh-my-pi (`omp acp`), OpenClaw (`openclaw acp`), and WorkBee (`workbee acp`).
 - Community catalog: Cline, Cursor Agent, Gemini CLI, Goose, Kimi Code, Kiro, and Qwen Code.
 - Custom agents: Register any executable that speaks ACP on stdio.
+- How a session starts: `honeycombd` starts every agent over ACP (`honeycomb/internal/acp`). A catalog entry, and a connector, may declare the ACP protocol version range it speaks (minimum, maximum, and preferred), and the host negotiates against that range instead of assuming the version it ships with. An environment override an entry declares passes a gate first: names that change how a loader or interpreter starts a process (`LD_PRELOAD`, `PATH`, `NODE_OPTIONS`, `PYTHONPATH`, `GIT_SSH_COMMAND`, and others) are refused outright, and a sensitive value needs an explicit confirmation. When an agent announces a terminal auth method, the client can run the command it names in a terminal to sign in.
+- Native driver package: `honeycomb/internal/nativedriver` speaks to Claude Code over its stream-json mode and to Codex over the codex app-server protocol, and carries the provider runtime types of both (including a quota probe that turns the Codex rate limit snapshot into quota buckets). It is a package with its own tests and is not yet on the session path: `honeycombd` still starts every conversation over ACP, and nothing outside the package imports it.
 
 ### Three Stage Views
 
@@ -119,6 +128,7 @@ Open and collapse workspace panels on the right side of the window:
 - One global gate for heavy commands: `hivework_verify_run` and the heavy builds and test suites behind it take a slot of a daemon-wide gate (`global-heavy-exec-slots`, four by default), so a swarm of verifications queues instead of thrashing the same cores; while memory is low, only one baseline slot stays open.
 - Read-only tasks cost no working copy: a swarm task planned for reading alone runs read-only in the project folder with no Git worktree or branch, and a clean subagent working copy is reclaimed after `clean-worktree-ttl-seconds` (two minutes by default) once it holds nothing uncommitted, untracked, ignored, or unpushed.
 - Bounded tool output with spill files: a tool result larger than `max-tool-result-bytes` (32 KiB by default) is forwarded as a head and a tail with a truncation notice, and the complete text is written to a `0600` file under `<data-dir>/tmp/cap-spill` that the agent can read back.
+- One storage governor for the whole data directory: a single `storagegov.Governor` owns every reclaimable class — worktrees, shared toolchain caches, the capability-broker spill folder, the daemon log (rotated at 8 MiB with three generations kept, and rotated generations dropped after 30 days), idle connector backups, and temp — with a soft limit, a hard limit, and a floor per class. `hc storage status` reports what each class holds and the last collection, and `hc storage gc` reports what a collection would free without deleting anything unless you pass `--apply`. No part of it runs a timer of its own: the walk of the resource governor ticks it, so the data directory has exactly one schedule.
 
 `hc resource status` shows what the daemon observes right now — agent processes, embedded WorkBee sessions, pooled MCP servers, gate occupancy, free memory, and reclaimed worktrees — next to the budget in force. See [docs/resource-architecture.md](./docs/resource-architecture.md) for the full architecture.
 
@@ -130,13 +140,16 @@ Open and collapse workspace panels on the right side of the window:
 - Language packs: English, Traditional Chinese (`zh-TW`), Simplified Chinese (`zh-CN`), and Japanese (`ja`) ship as declarative JSON language plugins (`apps/desktop/internal/i18n/plugins/<locale>/`), and Settings lists every active pack so you can switch language without restarting. A key a pack does not translate falls back to English. An external pack needs only a `manifest.json` and a `messages.json`, never Go code: drop it in `<data-dir>/locales` (or let a plugin contribute it through `contributes.locales`) and press `Reload language packs` in Settings.
 - Usage page and meters: The centered Usage page lists each provider's quota windows (session, weekly, monthly) under the provider's logo, while the bottom-left dock keeps the context meter with its prune and compact markers, one meter per provider quota bucket, tool shortcuts, and Git controls (`Cmd/Ctrl+J` expands the drawer).
 - Service lifecycle: Closing Studio stops the `honeycombd` process that Studio started (prompting first if an agent is mid-turn); if you started `honeycombd` yourself, Studio leaves it running. Studio also restarts its managed background service automatically if it stops unexpectedly.
+- Per-user service: `honeycombd service install`, `service status`, and `service uninstall` install, report, and remove the per-user service of the daemon — a launchd LaunchAgent on macOS and a systemd user unit on Linux — so the daemon starts at login without Studio. `-pairing-address <host:port>` is a hint shown beside a pairing code for the external address a phone dials; it never moves the listener off loopback.
 - Signed updates: Packaged macOS Studio builds check GitHub Releases for signed updates and verify the signature before installing. Automatic checks and installs can be turned off in Settings.
 
 ## Data and Privacy
 
-HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), installed ACP connectors (`connectors/`), isolated agent account settings folders (`accounts/<id>/`, `0700` permissions), and WorkBee sandbox toolchain caches (`cache/toolchains/<project>/`) under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
+HoneyComb stores all local state under `~/.honeycomb` by default: the HiveWork database (`honeycomb.db`), the session index (`sessions.db`, a SQLite database whose FTS5 full-text index covers session titles and transcripts), one append-only `.jsonl` transcript per session (`sessions/`), settings (`settings.json`, `studio.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), the ACP connectors you opted into (`tools/<agent-id>/<version>/`), isolated agent account settings folders (`accounts/<id>/`, `0700` permissions), session working copies (`worktrees/sessions/<sessionID>`), and WorkBee sandbox toolchain caches (`cache/toolchains/<project>/`). You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
 
-For added agent accounts, HoneyComb only creates and isolates the settings folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `PI_CODING_AGENT_DIR`) and strips host credential environment variables that would override that folder; it never reads, stores, or logs account sign-in credentials.
+A data directory an older daemon wrote still holds `sessions.json`. `honeycombd` imports it once into the index and the transcripts, keeps it as `sessions.json.bak` so the directory can go back, and reports a corrupt file instead of replacing it. The transcripts are the source of truth for the messages and the index is the source of truth for the metadata, so the index entries of a session can always be rebuilt from its transcript.
+
+For added agent accounts, HoneyComb only creates and isolates the settings folder of the agent and strips the host credential environment variables that would override it; it never reads, stores, or logs account sign-in credentials. Six agents can be run twice this way: Claude Code (`CLAUDE_CONFIG_DIR`), Codex (`CODEX_HOME`), Pi (`PI_CODING_AGENT_DIR`), Qwen Code (`QWEN_HOME`), Kimi Code (`KIMI_CODE_HOME`), and Cline (`CLINE_DIR`, with its task data under `CLINE_DATA_DIR`). Other agents offer no account isolation through environment variables — OpenCode among them. oh-my-pi (`omp`) keeps its configuration under `PI_CONFIG_DIR` (default `.omp`) and its agent folder under `PI_CODING_AGENT_DIR`.
 
 API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them. When the saved keys can not be read, Settings says why and lets you enter them again.
 
@@ -149,7 +162,7 @@ When `honeycombd` serves the companion web bundle (`-web-dir <dir>`, or `<data-d
 HoneyComb sends no telemetry or usage analytics. Outbound network connections happen only in these cases:
 
 - Coding agents, model providers, and bots: Agents you run use their own CLI accounts and endpoints. WorkBee models and optional Discord or Telegram bots connect to the providers you configure.
-- One-click connector install: Clicking to install a missing ACP connector runs `npm install --prefix <data-dir>/connectors --ignore-scripts --no-audit --no-fund` via your local `npm`.
+- Connector install: asking for a missing ACP connector runs `npm install --prefix <data-dir>/tools/<agent-id>/<version> --no-audit --no-fund --loglevel=error --ignore-scripts` via your local `npm`. Nothing is installed until you ask: `acp.install` refuses a call that does not send `optIn: true`, and `--ignore-scripts` stays on unless every package of the connector is allowlisted.
 - Update checks: Packaged macOS Studio builds with an updater key query GitHub Releases (`smile-minecraft/HoneyComb`) daily when automatic update checks are enabled, sending no user data.
 - GitHub Pull Request panel: Invokes your local `git` and `gh` CLI when you list, inspect, create, review, or merge pull requests.
 - Browser panel: Opens `http` and `https` URLs (plus `about:blank` top-level navigation; `window.open` stays inside the panel) in an untrusted system web view (`honeycomb-studio-browser` session) with no Go bridge, no access to app content, all page permissions denied (camera, microphone, location, notifications), and all downloads blocked (offering `Open in system browser` instead). Other schemes such as `file:`, `javascript:`, and `data:` are blocked. Clicking `Clear data` deletes cookies, storage, and caches only for Studio's browser session without touching other apps or system browsers.
@@ -206,7 +219,7 @@ Included binaries:
 - `honeycomb-studio`: Native desktop GUI application.
 - `honeycomb-desktop`: Headless shell diagnostics (`--check`, `--headless`).
 - `honeycombd`: Background daemon serving local Unix socket JSON-RPC, ACP sessions, HiveWork, WorkBee, PTYs, plugins, and bot adapters.
-- `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, `bot`, `mcp`, `skill`, `capability`, `prompt`, `dispatch`, `resource`, `pr`, `session`, `version`).
+- `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, `bot`, `mcp`, `skill`, `capability`, `prompt`, `dispatch`, `resource`, `storage`, `checkpoint`, `pr`, `session`, `version`). `hc storage status` and `hc storage gc` are the storage governor surface, `hc checkpoint` posts one progress checkpoint for a dispatch, and `hc pr watch` opts a session in to watch one pull request in the background.
 - `hivework`: Standalone task, verification gate, three-layer knowledge store, and scorecard CLI and stdio MCP server.
 - `workbee`: Standalone sandboxed worker and reviewer CLI (`run`, `acp`, `mcp`, `doctor`, `version`); see [workbee/README.md](./workbee/README.md) for building and running it on its own.
 - `honeycomb-mobile`: Headless mobile policy and status CLI.
@@ -215,7 +228,8 @@ Included binaries:
 More documentation:
 
 - [CLI and Source Build Reference](./docs/cli.md): Full flags for all eight binaries, macOS `.dmg` packaging, companion web and iOS packaging, verification scripts, and release automation.
-- [Resource Architecture](./docs/resource-architecture.md): How `honeycombd` holds each shared resource once per machine, the six throttling and shared-cache mechanisms, and the budget that bounds them.
+- [Orchestration](./docs/orchestration.md): Who places work and who decides concurrency, what `disjointBatch` and `start_swarm_batch` actually refuse, the dispatch quota, working copies, the merge train, and storage reclamation. HoneyComb runs no central scheduler.
+- [Resource Architecture](./docs/resource-architecture.md): How `honeycombd` holds each shared resource once per machine, the throttling and shared-cache mechanisms, the storage governor, the unified config control plane and its `ade_*` guard rails, and the budget that bounds them.
 - [Contributing and Architecture Standards](./CONTRIBUTING.md): Pure-Go multi-module dependency rules, UI standards, and contributor workflow.
 - [Changelog](./CHANGELOG.md): Release notes for every version.
 - [License (MIT)](./LICENSE)
