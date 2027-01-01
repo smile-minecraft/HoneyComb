@@ -971,6 +971,17 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 		// the headers of this request, and travels with the request context so
 		// every handler authorises the same caller the same way.
 		caller := ResolveCaller(identity, r.Header)
+		if rejected := caller.RejectedScope(); rejected != "" || !caller.Trusted() {
+			// A caller whose scope the gateway did not accept is refused here,
+			// in front of every handler and before the client registry sees it:
+			// a rejected declaration fails closed instead of relying on each
+			// handler to check the caller again.
+			if rejected == "" {
+				rejected = "untrusted caller"
+			}
+			resp.Error = &RPCError{Code: codeUnauthorized, Message: "caller scope not accepted: " + rejected}
+			return resp
+		}
 		ctx = WithCaller(ctx, caller)
 		// Several clients share one daemon, so every caller is recorded with the
 		// scope it was resolved to: the registry is what tells them apart.

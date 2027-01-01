@@ -225,7 +225,7 @@ func (m *Model) deckView() {
 		s.Height(s.Fill), s.NoShrink(true),
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Row().DragWindow().Hidden(func() bool { return m.read().BoardInspectorActive() }).Style(
+		ui.Row().DragWindow().Style(
 			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Gap(4), s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
 				right := float32(8)
@@ -249,22 +249,10 @@ func (m *Model) deckView() {
 			m.iconButton("plus", "Open a surface", surfaceMenu.Get, func() { surfaceMenu.Set(!surfaceMenu.Peek()) })
 		})
 		ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.DynamicOn(func() string {
-				shell := m.read()
-				if shell.BoardInspectorActive() {
-					return m.inspectorWorkID.Get()
-				}
-				return ""
-			}, func(id string) {
-				if id != "" {
-					m.stageInspectorView(m.shell.Stage(), true)
-					return
-				}
-				ui.DynamicOn(m.deckContentKey, func(key deckKey) {
-					m.deckContent(key)
-				})
+			ui.DynamicOn(m.deckContentKey, func(key deckKey) {
+				m.deckContent(key)
 			})
-			ui.Show(func() bool { return surfaceMenu.Get() && !m.read().BoardInspectorActive() }, func() {
+			ui.Show(surfaceMenu.Get, func() {
 				m.surfaceMenu(surfaceMenu)
 			})
 		})
@@ -576,7 +564,7 @@ func (m *Model) filesPane() {
 					for _, control := range []struct {
 						label, face string
 						to          int
-					}{{"Shrink preview", "−", max(0, level-1)}, {"Grow preview", "+", min(3, level+1)}} {
+					}{{"Shrink preview", "minus", max(0, level-1)}, {"Grow preview", "plus", min(3, level+1)}} {
 						ctrl := control
 						btn := asButton(ui.Row()).Label(ctrl.label).Tooltip(ctrl.label).Style(
 							s.Width(26), s.Height(26), s.Radius(cornerControl), s.Align(s.Center), s.Justify(s.Center),
@@ -584,7 +572,7 @@ func (m *Model) filesPane() {
 							jellyButtonMotion(),
 						).OnClick(func() { size.Set(ctrl.to) })
 						m.hoverFill(btn, cornerControl)
-						btn.Children(func() { ui.Text(ctrl.face).Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
+						btn.Children(func() { m.iconView(ctrl.face, 16, "textSecondary") })
 					}
 					m.deckActionButton("Open", func() {
 						m.act(func() error {

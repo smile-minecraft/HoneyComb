@@ -44,10 +44,10 @@ func (m *Model) SweepIdle() {
 	}
 }
 
-// browserIdle reports whether the panel has a page on screen: the deck shows
+// browserActive reports whether the panel has a page on screen: the deck shows
 // the Browser tab, the deck is open and the window is not in the background. A
-// panel that is not on screen holds a page nothing looks at.
-func (m *Model) browserIdle() bool {
+// panel that is not active holds a page nothing looks at.
+func (m *Model) browserActive() bool {
 	shell := m.read()
 	return shell.Deck().Active() == deck.TabBrowser && !shell.DeckHidden() && !shell.Deck().Collapsed() && !m.Dormant()
 }
@@ -66,7 +66,7 @@ func (m *Model) browserReleaseIdle(now time.Time) bool {
 	if m.web.state.Loading() {
 		return false
 	}
-	if m.browserIdle() {
+	if m.browserActive() {
 		// The panel shows its page: the page is kept, and the time it has gone
 		// unlooked at starts again from now.
 		m.web.seen = now

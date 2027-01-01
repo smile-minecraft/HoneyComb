@@ -486,6 +486,40 @@ func (p *Pool) cleanWorktree(ctx context.Context, path string) error {
 	if _, err := p.git.Run(ctx, path, "clean", "-fd"); err != nil {
 		return fmt.Errorf("worktree: clean %s: %w", path, err)
 	}
+	if err := p.removeIgnoredSecrets(ctx, path); err != nil {
+		return err
+	}
+	return nil
+}
+
+// removeIgnoredSecrets deletes the ignored files that cleanWorktree keeps on
+// purpose when they must not survive into the next lease. The dependency and
+// build caches stay, but an ignored .env, private key or local database left
+// behind by the previous lease would be readable by whoever gets this worktree
+// next, so those go even though git ignores them.
+func (p *Pool) removeIgnoredSecrets(ctx context.Context, path string) error {
+	res, err := p.git.Run(ctx, path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+	if err != nil {
+		return fmt.Errorf("worktree: list ignored files in %s: %w", path, err)
+	}
+	for _, rel := range strings.Split(res.Stdout, "\x00") {
+		if strings.TrimSpace(rel) == "" {
+			continue
+		}
+		if forbiddenPathReason(rel) == "" {
+			continue
+		}
+		target := filepath.Join(path, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(target)
+		if statErr != nil || info.IsDir() {
+			// Only a regular ignored file can be a credential to drop; a
+			// directory entry here is reported empty or nested and is left alone.
+			continue
+		}
+		if removeErr := os.Remove(target); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return fmt.Errorf("worktree: remove ignored %s: %w", rel, removeErr)
+		}
+	}
 	return nil
 }
 
@@ -533,7 +567,11 @@ func (p *Pool) Close(ctx context.Context) error {
 
 	p.mu.Lock()
 	p.standby = nil
-	p.orphans = kept
+	// A Release that failed while Close was deleting unlocked runs concurrent
+	// with this goroutine and may have registered a new orphan after the
+	// snapshot was taken. Those late orphans are not part of kept, so overwrite
+	// nothing: keep the snapshot survivors and append what arrived since.
+	p.orphans = mergeOrphans(kept, p.orphans, owned)
 	if len(leased) == 0 {
 		p.leases = map[string]Lease{}
 		p.mu.Unlock()
@@ -548,6 +586,38 @@ func (p *Pool) Close(ctx context.Context) error {
 	p.leases = remaining
 	p.mu.Unlock()
 	return firstErr
+}
+
+// mergeOrphans combines the survivors of a Close snapshot with the orphans
+// registered while the snapshot was being reclaimed. snapshot names every path
+// Close already accounted for: anything already listed there was either removed
+// or is in kept, so only orphans added since belong after kept. The result keeps
+// kept first and holds each path once.
+func mergeOrphans(kept, orphans, snapshot []string) []string {
+	merged := make([]string, 0, len(kept)+len(orphans))
+	seen := make(map[string]struct{}, len(kept)+len(orphans))
+	for _, path := range kept {
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		merged = append(merged, path)
+	}
+	accounted := make(map[string]struct{}, len(snapshot))
+	for _, path := range snapshot {
+		accounted[path] = struct{}{}
+	}
+	for _, path := range orphans {
+		if _, ok := accounted[path]; ok {
+			continue
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		merged = append(merged, path)
+	}
+	return merged
 }
 
 // track records a lease and returns a copy the caller owns.

@@ -2,6 +2,7 @@ package capimport
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -342,5 +343,90 @@ func TestFinishMCPMasksArgumentsAndURL(t *testing.T) {
 	}
 	if !strings.Contains(string(blob), MaskedValue) {
 		t.Errorf("report JSON holds no masked value: %s", blob)
+	}
+}
+
+func TestIsSecretValueKnowsFineGrainedGithubAndGoogleKeys(t *testing.T) {
+	t.Parallel()
+	github := "github_pat_" + strings.Repeat("A", 12) + "_" + strings.Repeat("b", 20)
+	google := "AIza" + strings.Repeat("S", 24)
+	for _, value := range []string{github, google} {
+		if !IsSecretValue(value) {
+			t.Errorf("IsSecretValue(%q) = false, want true", value)
+		}
+	}
+	if IsSecretValue("https://mcp.example.test/sse") {
+		t.Error("IsSecretValue reported the plain endpoint as a token")
+	}
+}
+
+func TestMaskArgsMasksTwoArgumentCredentialFlags(t *testing.T) {
+	t.Parallel()
+	args := []string{
+		"--api-token", "plain-api-token",
+		"--bearer-token", "plain-bearer-token",
+		"--auth", "plain-auth",
+		"--pass", "plain-pass",
+		"--private-key", "plain-private-key",
+	}
+
+	masked := MaskArgs(args)
+
+	for _, raw := range []string{"plain-api-token", "plain-bearer-token", "plain-auth", "plain-pass", "plain-private-key"} {
+		if slices.Contains(masked.Preview, raw) {
+			t.Errorf("preview = %q, leaked %q", masked.Preview, raw)
+		}
+	}
+	wantIndexes := []int{1, 3, 5, 7, 9}
+	if len(masked.SecretIndexes) != len(wantIndexes) {
+		t.Fatalf("SecretIndexes = %v, want %v", masked.SecretIndexes, wantIndexes)
+	}
+	for i, index := range wantIndexes {
+		if masked.SecretIndexes[i] != index {
+			t.Fatalf("SecretIndexes = %v, want %v", masked.SecretIndexes, wantIndexes)
+		}
+	}
+	if got := masked.Secrets["7"]; got != "plain-pass" {
+		t.Errorf("secrets[7] = %q, want the value of the --pass flag", got)
+	}
+}
+
+func TestMaskURLMasksFragmentCredentials(t *testing.T) {
+	t.Parallel()
+	secret := strings.Repeat("f", 24)
+	raw := "https://mcp.example.test/sse#access_token=" + secret + "&state=ok"
+
+	masked := MaskURL(raw)
+
+	if !masked.Masked || masked.Secret != raw {
+		t.Fatalf("MaskURL(%q) = %+v, want the raw URL kept as the secret", raw, masked)
+	}
+	if strings.Contains(masked.Preview, secret) {
+		t.Errorf("preview = %q, leaked the fragment token", masked.Preview)
+	}
+	if !strings.Contains(masked.Preview, "state=ok") {
+		t.Errorf("preview = %q, want the plain fragment parameter kept", masked.Preview)
+	}
+	if !strings.Contains(masked.Preview, "mcp.example.test/sse") {
+		t.Errorf("preview = %q, want the endpoint kept", masked.Preview)
+	}
+
+	token := "sk-" + strings.Repeat("d", 16)
+	rawToken := "https://mcp.example.test/sse#" + token
+	rawMasked := MaskURL(rawToken)
+	if !rawMasked.Masked || rawMasked.Secret != rawToken {
+		t.Fatalf("MaskURL(%q) = %+v, want the raw URL kept as the secret", rawToken, rawMasked)
+	}
+	if strings.Contains(rawMasked.Preview, token) {
+		t.Errorf("preview = %q, leaked the fragment token", rawMasked.Preview)
+	}
+}
+
+func TestMaskURLLeavesAPlainFragmentAlone(t *testing.T) {
+	t.Parallel()
+	const raw = "https://mcp.example.test/sse#section-2"
+	masked := MaskURL(raw)
+	if masked.Masked || masked.Secret != "" || masked.Preview != raw {
+		t.Fatalf("MaskURL(%q) = %+v, want the URL unchanged", raw, masked)
 	}
 }

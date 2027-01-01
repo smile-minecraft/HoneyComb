@@ -108,9 +108,7 @@ func (m *Model) stageOverlaysView() {
 		case stage.ViewHexMap:
 			m.stageCardPopover(controller)
 		case stage.ViewKanban:
-			if shell.DeckHidden() {
-				m.stageInspectorView(controller, false)
-			}
+			m.stageInspectorView(controller)
 			m.taskComposerView()
 		}
 		m.stageSpotWidgetView()
@@ -134,8 +132,11 @@ func (m *Model) stageOverlayPress(x, y float32) bool {
 		}
 		return true
 	}
+	// The details card floats over the board as a popup: a press on the card
+	// belongs to it, and a press anywhere else on the board closes it without
+	// reaching the column under the press.
 	if rect, open := m.inspectorRect(); open {
-		if !m.shell.DeckHidden() || !overlayHolds(rect, x, y) {
+		if !overlayHolds(rect, x, y) {
 			m.clearInspector()
 		}
 		return true
@@ -290,7 +291,7 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 		return
 	}
 	var panel ui.Element
-	ui.Column().Ref(&panel).Label("Hex card popover").Style(
+	ui.Column().Ref(&panel).Label(m.t("Hex card popover")).Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.MaxHeight(float32(rect.Height)),
 		s.Padding(16), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),

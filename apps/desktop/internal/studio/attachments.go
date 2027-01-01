@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studioparts"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
@@ -83,14 +83,9 @@ type composerImage struct {
 }
 
 // imageSource is one attachment coming into the composer, from a file, a drop,
-// the clipboard or a failed send. A file is named by its path and read in the
-// background; a paste and a handed back attachment arrive as bytes.
-type imageSource struct {
-	Name     string
-	Path     string
-	Data     []byte
-	MIMEType string
-}
+// the clipboard or a failed send. The type lives in studioparts, so the leaf
+// that reads the bytes names the same shape without importing the window.
+type imageSource = studioparts.ImageSource
 
 // attachmentPayload is one attachment of a message on its way out, or on its
 // way back after a failed send: the name and type the person gave it, and the
@@ -113,24 +108,12 @@ type preparedAttachment struct {
 
 // imageMIME reads the format of an image from its bytes: neither a file name
 // nor a type something claims is believed.
-func imageMIME(data []byte) string {
-	switch kind := http.DetectContentType(data); kind {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-		return kind
-	}
-	return ""
-}
+func imageMIME(data []byte) string { return studioparts.ImageMIME(data) }
 
 // isRasterImageMIME reports whether a type names a picture the window draws as
 // a thumbnail and opens in the lightbox. A vector drawing is a file card here:
 // it is a document the message carries, not a picture this window paints.
-func isRasterImageMIME(mimeType string) bool {
-	switch mimeType {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-		return true
-	}
-	return false
-}
+func isRasterImageMIME(mimeType string) bool { return studioparts.IsRasterImageMIME(mimeType) }
 
 // decodeImage makes a preview of an image at most maxSide on each side. An
 // image nothing here can draw has no preview, and nil is what its caller shows
@@ -144,15 +127,7 @@ func decodeImage(data []byte, maxSide int) *ui.Bitmap {
 }
 
 // humanSize renders a size the way a sentence about a limit says it.
-func humanSize(size int) string {
-	switch {
-	case size >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
-	case size >= 1<<10:
-		return fmt.Sprintf("%d KB", size>>10)
-	}
-	return fmt.Sprintf("%d bytes", size)
-}
+func humanSize(size int) string { return studioparts.HumanSize(size) }
 
 // attachImages takes the attachments a person picked, dropped or pasted into
 // the composer of the conversation that is open, and answers the sentence that
@@ -1423,19 +1398,7 @@ func messageThumbSize(width, height int) (float32, float32) {
 }
 
 // imageKind names the kind of an image the way a person reads it.
-func imageKind(mimeType string) string {
-	switch mimeType {
-	case "image/png":
-		return "PNG image"
-	case "image/jpeg":
-		return "JPEG image"
-	case "image/gif":
-		return "GIF image"
-	case "image/webp":
-		return "WebP image"
-	}
-	return "Image"
-}
+func imageKind(mimeType string) string { return studioparts.ImageKind(mimeType) }
 
 // isComposerImageEntry reports whether one attachment the composer holds draws
 // as a thumbnail: a prepared raster image, or one still preparing whose name

@@ -8,6 +8,13 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 這套工具適合已經在終端機使用 Claude Code、Codex、OpenCode、Pi 或 Gemini CLI 的開發者，在同一個桌面環境裡管理對話、檢查程式碼變更與追蹤任務進度。
 
+## HoneyComb 不是什麼
+
+- 不是模型供應商：HoneyComb 不內建模型也不代管帳號。每個代理都使用你在自己 CLI 裡登入的帳號、訂閱與服務端點。
+- 不是 Git 的替代品：HoneyComb 只是驅動你本機的 `git` 與 `gh`。提交、分支與 pull request 都留在你的儲存庫與代管平台上。
+- 不額外加上自己的核准層：代理可以做什麼、什麼時候先詢問，由代理自己的設定決定。Studio 會顯示代理提出的權限提示，並在代理發問時通知你，但不會在代理自身設定之外再加上第二套權限系統。
+- 工作複本不是沙箱：對話的工作樹（worktree）是以你的身分執行、可存取你磁碟的 Git 工作樹，代理依自己的權限模式仍然可以讀寫它之外的檔案。請把工作複本當成協作中的工作複本與隔離的檔案檢視，而不是安全邊界。（macOS Seatbelt 沙箱屬於 WorkBee 與 `--local-ipc`，見[資料存放與隱私](#資料存放與隱私)。）
+
 ![HoneyComb Studio 對話檢視，包含行內差異、檔案樹與程式碼預覽](./docs/images/studio-conversation.png)
 
 ## 安裝方式
@@ -36,7 +43,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 第一次開啟 HoneyComb Studio 時，程式會自動啟動 `honeycombd` 並開啟兩步驟設定精靈：
 
-1. 代理檢查：列出本機已偵測到的代理、可立即使用的項目與缺少的元件。若代理已安裝本體但缺少 ACP 銜接程式（`Claude Code`、`Codex` 或 `Pi`），按一下按鈕即可透過本機 `npm` 將銜接套件安裝到 `~/.honeycomb/connectors`（需要 Node.js）。
+1. 代理檢查：列出本機已偵測到的代理、可立即使用的項目與缺少的元件。若代理已安裝本體但缺少 ACP 銜接程式（`Claude Code`、`Codex` 或 `Pi`），按一下設定按鈕會請 `honeycombd` 安裝它。安裝銜接程式屬於自願加入（opt-in）：沒有帶 `optIn: true` 的 `acp.install` 會被拒絕，因此在你主動要求之前不會下載任何東西；安裝會呼叫你本機的 `npm`，所以需要 Node.js。銜接程式會裝到 `<data-dir>/tools/<agent-id>/<version>/`；安裝一律保留 `--ignore-scripts`（確實需要安裝腳本的套件必須連同釘選的 SHA-256 一起列入允許清單），在已知釘選雜湊時會驗證執行檔的 SHA-256 並在不符合時刪除整個資料夾，也可以改為指定既有的執行檔路徑而不下載，並在新的版本記錄到 `current.json` 之後移除舊版本資料夾。
 2. 選擇專案：挑選專案資料夾（不強制要求是 Git 儲存庫）或接續既有專案。完成後會直接進入該專案的新對話，游標就定位在輸入框中。
 
 預設情況下，對話會直接在你選定的專案資料夾內執行代理。如果想先體驗介面而不啟動背景服務或寫入資料，可以使用 `-demo` 旗標啟動。
@@ -55,6 +62,8 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 - 核心清單：Claude Code（`claude-agent-acp`）、Codex（`codex-acp`）、OpenCode（`opencode acp`）、Pi（`pi-acp`）、Antigravity（`agy acp`）、Amp（`amp-acp`）、oh-my-pi（`omp acp`）、OpenClaw（`openclaw acp`）與 WorkBee（`workbee acp`）。
 - 社群清單：Cline、Cursor Agent、Gemini CLI、Goose、Kimi Code、Kiro 與 Qwen Code。
 - 自訂代理：可自行註冊任何支援 stdio ACP 協定的執行檔。
+- 對話如何啟動：`honeycombd` 一律透過 ACP 啟動代理（`honeycomb/internal/acp`）。目錄項目與銜接程式都可以宣告自己支援的 ACP 協定版本範圍（最小、最大與偏好版本），主機依這個範圍協商，而不是假設對方跟自己說同一版。目錄項目宣告的環境變數覆寫會先經過閘門：會改變載入器或直譯器啟動方式的變數名稱（`LD_PRELOAD`、`PATH`、`NODE_OPTIONS`、`PYTHONPATH`、`GIT_SSH_COMMAND` 等）一律拒絕，敏感數值則需要明確確認。當代理在初始化時宣告終端機登入方式，用戶端可以在終端機執行它指定的指令完成登入。
+- 原生 driver 套件：`honeycomb/internal/nativedriver` 直接與 Claude Code（stream-json 模式）和 Codex（codex app-server 協定）對話，並提供兩者的供應商執行期型別（其中包含把 Codex 速率限制快照轉成配額桶的探測）。它目前是附有自身測試的套件，尚未進入對話啟動路徑：`honeycombd` 仍然透過 ACP 啟動每一個對話，套件之外也還沒有任何程式引用它。
 
 ### 三種主要檢視
 
@@ -119,6 +128,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 - 全域重型指令閘門：`hivework_verify_run` 及其背後的編譯與測試，都必須先取得守護程序層級的閘門槽位（`global-heavy-exec-slots`，預設 4 個），整群代理同時驗證時會排隊，而不是一起把核心吃滿；記憶體吃緊時只保留一個基本槽位。
 - 唯讀任務不佔工作複本：派工時規劃為純讀取的蜂群任務，會直接在專案資料夾以唯讀方式執行，不建立 Git 工作樹與分支；子代理的乾淨工作複本在超過 `clean-worktree-ttl-seconds`（預設兩分鐘）後，只要沒有任何未提交、未追蹤、被忽略或未推送的內容，就會自動回收。
 - 工具輸出上限與落盤檔：超過 `max-tool-result-bytes`（預設 32 KiB）的工具結果，只轉送開頭與結尾並附上截斷說明，完整內容寫入 `<data-dir>/tmp/cap-spill` 底下權限 `0600` 的檔案，代理仍可自行讀回。
+- 整份資料目錄共用一個儲存治理器：所有可回收的類別都由同一個 `storagegov.Governor` 排程，包含工作樹、共享工具鏈快取、能力池溢寫資料夾、守護程序日誌（超過 8 MiB 輪替並保留三代，輪替後的世代超過 30 天即刪除）、閒置的銜接程式備份與暫存檔，每個類別各有軟性上限、硬性上限與保留下限。`hc storage status` 會報告每個類別目前佔用多少與上次回收時間，`hc storage gc` 預設只列出可回收的內容，要加上 `--apply` 才會真的刪除。這套機制沒有任何一段自己跑計時器：由資源治理器的定期巡檢推動，因此整份資料目錄只有一份排程。
 
 `hc resource status` 會列出守護程序當下觀測到的狀態：代理行程數、內嵌 WorkBee 的對話數、能力池中的 MCP 伺服器、閘門佔用情況、可用記憶體與已回收的工作複本，並附上目前生效的預算。完整架構說明見 [docs/resource-architecture.md](./docs/resource-architecture.md)。
 
@@ -130,13 +140,16 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 - 語言套件：英文、繁體中文（`zh-TW`）、簡體中文（`zh-CN`）與日文（`ja`）以 declarative JSON 語言外掛（`apps/desktop/internal/i18n/plugins/<locale>/`）形式內建，設定頁會列出所有生效的語言套件，切換語言不需重新啟動。語言套件未翻譯的鍵會回退到英文。外部語言套件只需要 `manifest.json` 與 `messages.json`，不需改任何 Go 程式碼：放進 `<data-dir>/locales`（或由外掛以 `contributes.locales` 提供），再按設定頁的「Reload language packs」即可重新載入。
 - 用量頁與計量：置中的用量頁在每個供應商標誌下列出它的配額視窗（session、weekly、monthly）；左下角的 dock 則保留上下文計量（含 prune 與 compact 標記）、每個供應商配額的計量條、工具捷徑與 Git 控制項（`Cmd/Ctrl+J` 展開抽屜）。
 - 背景服務生命週期：結束 Studio 時會一併停止它啟動的 `honeycombd`（若仍有代理正在執行會先詢問確認）；如果是你手動啟動的 `honeycombd`，Studio 不會將它關閉。若 Studio 啟動的背景服務意外中斷，也會自動重新啟動。
+- 使用者層級服務：`honeycombd service install`、`service status` 與 `service uninstall` 會安裝、回報與移除守護程序的使用者層級服務（macOS 為 launchd LaunchAgent，Linux 為 systemd user unit），讓守護程序在登入時就啟動，不必開著 Studio。`-pairing-address <host:port>` 只是顯示在配對碼旁邊、讓手機知道要連哪個外部位址的提示，不會因此把監聽位址移出迴路。
 - 簽章更新：透過 macOS 打包發行的 Studio 會從 GitHub Releases 檢查更新，並在驗證簽章後才安裝；自動檢查與自動安裝皆可在設定中關閉。
 
 ## 資料存放與隱私
 
-HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資料庫（`honeycomb.db`）、設定檔（`settings.json`、`studio.json`）、對話紀錄（`sessions.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）、一鍵安裝的銜接套件（`connectors/`）、各代理新增帳號的隔離設定資料夾（`accounts/<id>/`，權限 `0700`）與 WorkBee 沙箱工具鏈快取（`cache/toolchains/<project>/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。這個資料夾只有你的帳號能開啟。
+HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 HiveWork 資料庫（`honeycomb.db`）、對話索引（`sessions.db`，一個以 FTS5 全文索引涵蓋對話標題與逐字紀錄的 SQLite 資料庫）、每個對話一個僅追加的 `.jsonl` 逐字紀錄（`sessions/`）、設定檔（`settings.json`、`studio.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）、你自願安裝的 ACP 銜接程式（`tools/<agent-id>/<version>/`）、各代理新增帳號的隔離設定資料夾（`accounts/<id>/`，權限 `0700`）、對話工作複本（`worktrees/sessions/<sessionID>`）與 WorkBee 沙箱工具鏈快取（`cache/toolchains/<project>/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。這個資料夾只有你的帳號能開啟。
 
-針對新增的代理帳號，HoneyComb 只負責建立並隔離對應設定資料夾（`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 或 `PI_CODING_AGENT_DIR`），並在啟動帳號程序時移除會蓋過設定檔的主機憑證環境變數；程式本身不會讀取、儲存或記錄帳號登入憑證。
+舊版守護程序寫出的資料目錄仍然會有 `sessions.json`。`honeycombd` 只會匯入一次到索引與逐字紀錄，並把原檔保留為 `sessions.json.bak`，讓資料目錄可以退回舊版；檔案損毀時會直接回報，不會默默覆蓋。逐字紀錄是訊息內容的真實來源，索引則是中繼資料的真實來源，因此任何對話的索引項目都能從它的逐字紀錄重建。
+
+針對新增的代理帳號，HoneyComb 只負責建立並隔離該代理的設定資料夾，並在啟動帳號程序時移除會蓋過該資料夾的主機憑證環境變數；程式本身不會讀取、儲存或記錄帳號登入憑證。目前可以用這種方式同時執行兩個帳號的代理有六個：Claude Code（`CLAUDE_CONFIG_DIR`）、Codex（`CODEX_HOME`）、Pi（`PI_CODING_AGENT_DIR`）、Qwen Code（`QWEN_HOME`）、Kimi Code（`KIMI_CODE_HOME`）與 Cline（`CLINE_DIR`，任務資料放在 `CLINE_DATA_DIR`）。其他代理（包含 OpenCode）不支援以環境變數隔離帳號。oh-my-pi（`omp`）的設定目錄是 `PI_CONFIG_DIR`（預設 `.omp`），代理資料夾則是 `PI_CODING_AGENT_DIR`。
 
 你輸入的 API 金鑰、存取權杖與 Bot 權杖會加密存放在 `credentials.enc`。開啟它的金鑰放在系統鑰匙圈；系統沒有鑰匙圈時，改放在只有你的帳號能讀取的檔案。舊版 `settings.json` 裡的金鑰會在第一次啟動時自動搬過去。除了 WorkBee，其他代理都拿不到這些金鑰。如果讀不到已存的金鑰，設定頁會說明原因，並讓你重新輸入。
 
@@ -149,7 +162,7 @@ WorkBee 的 `--local-ipc` 旗標預設關閉，且僅支援 macOS Seatbelt 沙�
 HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在以下情況發起對外網路連線：
 
 - 你設定的代理、模型供應商與 Bot：代理透過你自己的帳號連線各自服務；若設定 WorkBee 模型或 Discord／Telegram Bot，則連線至你指定的服務端點。
-- 一鍵安裝 ACP 銜接程式：在精靈或設定點擊安裝時，會呼叫本機 `npm` 執行 `npm install --prefix <data-dir>/connectors --ignore-scripts --no-audit --no-fund`。
+- 安裝 ACP 銜接程式：在你要求安裝缺少的銜接程式時，會呼叫本機 `npm` 執行 `npm install --prefix <data-dir>/tools/<agent-id>/<version> --no-audit --no-fund --loglevel=error --ignore-scripts`。沒有要求就不會安裝：缺少 `optIn: true` 的 `acp.install` 會被拒絕，而只要有任何一個套件不在允許清單上，`--ignore-scripts` 就會保留。
 - 自動更新檢查：已簽章打包的 macOS Studio 啟用自動檢查時，每日會向 GitHub Releases（`smile-minecraft/HoneyComb`）查詢最新版本，不傳送任何使用者資訊。
 - Pull Request 面板：檢視、建立、審查與合併 PR 時會執行你本機已安裝的 `git` 與 `gh` CLI。
 - 內建瀏覽器面板：僅允許開啟 `http`、`https` 網址與 `about:blank` 頂層導覽（`window.open` 或新分頁連結會留在同一面板內開啟），並在非信任的系統 WebView 工作階段（`honeycomb-studio-browser`）中執行：無 Go 橋接介面、無法存取 App 內容、全面拒絕攝影機／麥克風／定位／通知權限，且全面阻擋檔案下載（改為提示使用「Open in system browser」開啟）。`file:`、`javascript:`、`data:` 等其他協定皆會擋下。按下「Clear data」僅會清除此面板獨立工作階段的 cookies、網站儲存空間與快取，不會影響其他程式或系統瀏覽器。
@@ -206,7 +219,7 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 - `honeycomb-studio`：原生桌面工作台。
 - `honeycomb-desktop`：無頭狀態與設定檢查工具（`--check`、`--headless`）。
 - `honeycombd`：本機背景服務，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
-- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`bot`、`mcp`、`skill`、`capability`、`prompt`、`dispatch`、`resource`、`pr`、`session`、`version`）。
+- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`bot`、`mcp`、`skill`、`capability`、`prompt`、`dispatch`、`resource`、`storage`、`checkpoint`、`pr`、`session`、`version`）。`hc storage status` 與 `hc storage gc` 是儲存治理器的操作介面，`hc checkpoint` 為一次派工回報一筆進度檢查點，`hc pr watch` 讓一個對話自願在背景追蹤某個 pull request。
 - `hivework`：可獨立建置的任務治理、驗證閘門、三層知識庫與評分卡 CLI 及 stdio MCP 伺服器。
 - `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`、`version`）；單獨建置與執行方式見 [workbee/README.md](./workbee/README.md)。
 - `honeycomb-mobile`：行動端連線政策與無頭狀態檢查 CLI。
@@ -215,7 +228,8 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 延伸閱讀與開發者文件：
 
 - [命令列與原始碼建置參考（docs/cli.md）](./docs/cli.md)：完整列出八支執行檔旗標、macOS `.dmg` 打包步驟、手機伴侶網頁包與 iOS 打包、驗證腳本與發版自動化流程。
-- [資源節流與共享快取架構（docs/resource-architecture.md）](./docs/resource-architecture.md)：`honeycombd` 如何讓每份共享資源在單機只存在一份、六大節流與共享快取機制，以及約束它們的預算。
+- [編排邊界（docs/orchestration.md）](./docs/orchestration.md)：誰決定工作放在哪裡與同時跑幾個、`disjointBatch` 與 `start_swarm_batch` 真正會拒絕什麼、派工配額、工作複本、合併列車與儲存回收。HoneyComb 沒有中央排程器。
+- [資源節流與共享快取架構（docs/resource-architecture.md）](./docs/resource-architecture.md)：`honeycombd` 如何讓每份共享資源在單機只存在一份、各項節流與共享快取機制、儲存治理器、統一的設定控制平面與 `ade_*` 護欄，以及約束它們的預算。
 - [貢獻規範與架構標準（CONTRIBUTING.md）](./CONTRIBUTING.md)：純 Go 單向依賴規則、測試與 UI 標準及提交流程。
 - [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)：各版本的發布說明。
 - [授權條款（MIT）](./LICENSE)

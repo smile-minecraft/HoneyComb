@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -150,18 +151,14 @@ func containsString(list []string, want string) bool {
 
 // TestBoardInspectOpensTheSingleInspector proves the board's Inspect control
 // appears once a card is expanded and opens the one native Inspector overlay for
-// that card: the drawer carries the work type checklist, sits inside the stage
-// canvas so its controls stay clickable on a wide font, and closes on Escape and
-// on a press on the blank stage.
+// that card: the card carries the work type checklist, floats centered inside
+// the stage canvas so its controls stay clickable on a wide font, and closes on
+// Escape and on a press on the blank stage.
 func TestBoardInspectOpensTheSingleInspector(t *testing.T) {
 	model, tt, card := overlayBoardWindow(t)
 	overlayExpandCard(t, model, tt, card)
 
 	click(t, tt, "Inspect")
-	stageBox, ok := tt.Find("Stage")
-	if !ok {
-		t.Fatal("stage canvas not found")
-	}
 	inspector, ok := tt.Find("Work inspector")
 	if !ok {
 		t.Fatalf("the Inspect control opened no inspector (texts %q)", tt.Texts())
@@ -169,9 +166,7 @@ func TestBoardInspectOpensTheSingleInspector(t *testing.T) {
 	if inspector.W <= 0 || inspector.H <= 0 {
 		t.Fatalf("the inspector has no size: %+v", inspector)
 	}
-	if deck, ok := tt.Find("Workspace deck"); !ok || !insideBox(inspector, deck) || inspector.X < stageBox.X+stageBox.W-1 {
-		t.Errorf("expected docked inspector, got %+v beside stage %+v", inspector, stageBox)
-	}
+	assertDetailCardCentered(t, tt, inspector)
 	if !tt.HasText(card.Item.Title) {
 		t.Errorf("the inspector does not name the card %q", card.Item.Title)
 	}
@@ -193,8 +188,8 @@ func TestBoardInspectOpensTheSingleInspector(t *testing.T) {
 		t.Fatal("Escape left the inspector open")
 	}
 
-	// A press on the blank stage closes the drawer too, without touching the
-	// card the drawer inspected.
+	// A press on the blank board closes the card too, without touching the
+	// card the details belong to.
 	click(t, tt, "Inspect")
 	if _, ok := tt.Find("Work inspector"); !ok {
 		t.Fatal("the Inspect control did not reopen the inspector")
@@ -281,8 +276,9 @@ func TestInspectorYieldsToTheHexMapAfterTheViewSwitch(t *testing.T) {
 		t.Error("the first Escape left the hex card popover painted")
 	}
 
-	// Back on the board the drawer is still open on the card that is still
-	// expanded: the view switch hides it instead of throwing its state away.
+	// Back on the board the details card is still open on the card that is
+	// still expanded: the view switch hides it instead of throwing its state
+	// away.
 	if err := model.ShowView(stage.ViewKanban); err != nil {
 		t.Fatalf("ShowView(kanban): %v", err)
 	}
@@ -291,13 +287,243 @@ func TestInspectorYieldsToTheHexMapAfterTheViewSwitch(t *testing.T) {
 	if !ok {
 		t.Fatalf("returning to the board lost the inspector (texts %q)", tt.Texts())
 	}
+	assertDetailCardCentered(t, tt, inspector)
+}
+
+// assertDetailCardCentered proves the work details card floats centered over the
+// board body: it stays inside the stage canvas, starts below the stage header so
+// the board keeps its controls, and leaves the same room on both sides of the
+// axis it centers on. The board keeps the width the deck would have taken, which
+// is the same assertion the old docked drawer failed.
+func assertDetailCardCentered(t *testing.T, tt *ui.Tester, card ui.Rect) {
+	t.Helper()
 	stageBox, ok := tt.Find("Stage")
 	if !ok {
 		t.Fatal("stage canvas not found")
 	}
-	if deck, ok := tt.Find("Workspace deck"); !ok || !insideBox(inspector, deck) || inspector.X < stageBox.X+stageBox.W-1 {
-		t.Errorf("expected docked inspector, got %+v beside stage %+v", inspector, stageBox)
+	if !insideBox(card, stageBox) {
+		t.Errorf("the details card %+v leaves the stage %+v", card, stageBox)
 	}
+	bodyTop := stageBox.Y + float32(stage.HeaderHeight) + overlayMargin
+	if card.Y < bodyTop-0.5 {
+		t.Errorf("the details card starts at %v, over the board header that ends at %v", card.Y, bodyTop)
+	}
+	if left, right := card.X-stageBox.X, stageBox.X+stageBox.W-(card.X+card.W); math.Abs(float64(left-right)) > 1 {
+		t.Errorf("the details card keeps %v on the left and %v on the right of the board", left, right)
+	}
+	top, bottom := card.Y-bodyTop, stageBox.Y+stageBox.H-overlayMargin-(card.Y+card.H)
+	if math.Abs(float64(top-bottom)) > 1 {
+		t.Errorf("the details card keeps %v above and %v below it, want it centered", top, bottom)
+	}
+	if _, deck := tt.Find("Workspace deck"); deck {
+		t.Error("the details card pushed the workspace deck on screen")
+	}
+}
+
+// boardFirstCard returns the first card the columns of the board hold, which is
+// the card a press on the leftmost column reaches.
+func boardFirstCard(t *testing.T, model *Model) stage.KanbanCard {
+	t.Helper()
+	for _, column := range model.Shell().Stage().Kanban().Columns() {
+		if len(column.Cards) > 0 {
+			return column.Cards[0]
+		}
+	}
+	t.Fatal("the board holds no card")
+	return stage.KanbanCard{}
+}
+
+// pressBoardCard presses the body of one board card, the press the board reads
+// as "show me this task".
+func pressBoardCard(t *testing.T, model *Model, tt *ui.Tester, card stage.KanbanCard) {
+	t.Helper()
+	tt.ClickAt(stagePoint(t, model, tt, stage.Point{X: card.Rect.X + 20, Y: card.Rect.Y + 12}))
+	tt.Frame()
+}
+
+// TestBoardDetailsCardCentersAtEveryWindowWidth proves a press on a task of the
+// board answers with the work details card centered over the columns, on a wide
+// window and on a narrow one alike: the board keeps the whole stage it had, the
+// global navigation and the header actions stay where they were, the columns
+// still scroll behind the card, and the card closes from its own control and
+// from Escape.
+func TestBoardDetailsCardCentersAtEveryWindowWidth(t *testing.T) {
+	for _, size := range []struct {
+		name          string
+		width, height float32
+	}{
+		{name: "wide", width: 1512, height: 982},
+		{name: "default", width: 1440, height: 900},
+		{name: "narrow", width: 1100, height: 760},
+		{name: "smallest", width: 960, height: 700},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			model, tt := sizedWindow(t, size.width, size.height)
+			if err := model.ShowView(stage.ViewKanban); err != nil {
+				t.Fatalf("ShowView(kanban): %v", err)
+			}
+			tt.Frame()
+			board := model.Shell().Stage().Kanban()
+			card := boardFirstCard(t, model)
+			before := box(t, tt, "Stage")
+
+			pressBoardCard(t, model, tt, card)
+			if !board.Expanded(card.Item.ID) {
+				t.Fatal("the press on the card opened no card on the board")
+			}
+			details, ok := tt.Find("Work inspector")
+			if !ok {
+				t.Fatalf("the press opened no details card (texts %q)", tt.Texts())
+			}
+			assertDetailCardCentered(t, tt, details)
+			if after := box(t, tt, "Stage"); after != before {
+				t.Errorf("the details card moved the board: stage went from %+v to %+v", before, after)
+			}
+			if !tt.HasText("New task") {
+				t.Error("the details card covered the actions of the board header")
+			}
+			if !tt.HasText("Task Board") {
+				t.Error("the details card covered the global navigation")
+			}
+			if !tt.HasText(card.Item.Title) {
+				t.Errorf("the details card does not name the task %q", card.Item.Title)
+			}
+			for _, check := range workTypeChecklist(card.Item) {
+				if !tt.HasText(check.Label) {
+					t.Errorf("the details card is missing the %q checklist line", check.Label)
+				}
+			}
+			if _, ok := tt.Find("Inspector body"); !ok {
+				t.Error("the details card has no scrolling body for a longer record")
+			}
+
+			// The board keeps scrolling behind the card: the wheel on the
+			// columns belongs to the board, not to the card that floats over
+			// it.
+			stageBox := box(t, tt, "Stage")
+			tt.Scroll(ui.Point{X: stageBox.X + 8, Y: stageBox.Y + stageBox.H/2}, 120, 0)
+			if board.MaxScrollX() > 0 && board.ScrollX() == 0 {
+				t.Error("the board behind the details card stopped scrolling")
+			}
+			if _, open := tt.Find("Work inspector"); !open {
+				t.Error("a wheel scroll on the board closed the details card")
+			}
+
+			// The close control of the card answers, and the card of that task
+			// comes back through the Inspect control.
+			click(t, tt, "Close inspector")
+			if _, open := tt.Find("Work inspector"); open {
+				t.Fatal("the close control left the details card open")
+			}
+			click(t, tt, "Inspect")
+			if _, open := tt.Find("Work inspector"); !open {
+				t.Fatalf("the Inspect control opened no details card (texts %q)", tt.Texts())
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if _, open := tt.Find("Work inspector"); open {
+				t.Fatal("Escape left the details card open")
+			}
+		})
+	}
+}
+
+// TestBoardDetailsCardKeepsTheDeckClosedAndGivesItBack proves the board hides
+// the right-hand tool area while its details card floats over the columns, that
+// the card never opens the deck as a drawer of its own, and that leaving the
+// board gives the tool area back exactly as it was.
+func TestBoardDetailsCardKeepsTheDeckClosedAndGivesItBack(t *testing.T) {
+	model, tt := sizedWindow(t, 1440, 900)
+	tt.Frame()
+	deckBefore := box(t, tt, "Workspace deck")
+	stageBefore := box(t, tt, "Stage")
+
+	if err := model.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban): %v", err)
+	}
+	tt.Frame()
+	if !model.Shell().DeckHidden() {
+		t.Fatal("the board keeps the workspace deck on screen")
+	}
+	if _, ok := tt.Find("Workspace deck"); ok {
+		t.Fatal("the workspace deck is painted on the board")
+	}
+	boardStage := box(t, tt, "Stage")
+	if boardStage.W <= stageBefore.W {
+		t.Errorf("the board is %v wide beside a stage of %v, want the room the deck gave back", boardStage.W, stageBefore.W)
+	}
+
+	card := boardFirstCard(t, model)
+	pressBoardCard(t, model, tt, card)
+	if _, ok := tt.Find("Work inspector"); !ok {
+		t.Fatalf("the press opened no details card (texts %q)", tt.Texts())
+	}
+	if !model.Shell().DeckHidden() {
+		t.Error("the details card opened the workspace deck")
+	}
+	if _, ok := tt.Find("Workspace deck"); ok {
+		t.Error("the details card painted the workspace deck")
+	}
+	if after := box(t, tt, "Stage"); after != boardStage {
+		t.Errorf("the details card took room from the board: stage went from %+v to %+v", boardStage, after)
+	}
+
+	// Leaving the board gives the tool area back to the view it belonged to.
+	if err := model.ShowView(stage.ViewHexMap); err != nil {
+		t.Fatalf("ShowView(hex map): %v", err)
+	}
+	tt.Frame()
+	if model.Shell().DeckHidden() {
+		t.Fatal("leaving the board left the workspace deck hidden")
+	}
+	if deck := box(t, tt, "Workspace deck"); deck != deckBefore {
+		t.Errorf("the deck came back as %+v, want %+v", deck, deckBefore)
+	}
+	if _, ok := tt.Find("Work inspector"); ok {
+		t.Error("the details card of the board painted on the hex map")
+	}
+}
+
+// TestDetailsCardBelongsToTheBoardAlone proves the details card costs the other
+// pages of the studio nothing: the conversation keeps the workspace deck it
+// shows beside a session, and the hex map keeps its own popover and its
+// presses, even while the board still holds the task it was asked for.
+func TestDetailsCardBelongsToTheBoardAlone(t *testing.T) {
+	model, tt := sizedWindow(t, 1440, 900)
+	if err := model.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban): %v", err)
+	}
+	tt.Frame()
+	pressBoardCard(t, model, tt, boardFirstCard(t, model))
+	if _, ok := tt.Find("Work inspector"); !ok {
+		t.Fatalf("the press opened no details card (texts %q)", tt.Texts())
+	}
+
+	// A conversation is a session beside the deck: the card of the board is not
+	// painted there and the deck keeps its room.
+	click(t, tt, "studio-native-app")
+	tt.Frame()
+	if _, ok := tt.Find("Work inspector"); ok {
+		t.Error("the details card of the board painted on the conversation")
+	}
+	if _, ok := tt.Find("Workspace deck"); !ok {
+		t.Error("the conversation lost its workspace deck")
+	}
+	if got := model.inspectorOpenWorkID(); got != "" {
+		t.Errorf("inspectorOpenWorkID() = %q off the board, want none", got)
+	}
+
+	// Back on the board the card is still the one the press asked for, so the
+	// view switch hides the card instead of throwing its state away.
+	if err := model.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban): %v", err)
+	}
+	tt.Frame()
+	details, ok := tt.Find("Work inspector")
+	if !ok {
+		t.Fatalf("returning to the board lost the details card (texts %q)", tt.Texts())
+	}
+	assertDetailCardCentered(t, tt, details)
 }
 
 // overlayInspectorArtifact builds one kanban_inspector artifact bound to a work

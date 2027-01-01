@@ -19,9 +19,10 @@ var (
 	// secretKeyPattern matches env or header names that carry a credential.
 	secretKeyPattern = regexp.MustCompile(`(?i)(api[_-]?key|auth|bearer|cookie|credential|password|private[_-]?key|secret|session|token)`)
 	// secretValuePattern matches the literal shapes of common access tokens: an
-	// sk- style API key, a GitHub token, a Slack token, a JSON Web Token and an
-	// AWS access key id.
-	secretValuePattern = regexp.MustCompile(`(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})`)
+	// sk- style API key, a GitHub token, a fine-grained GitHub personal access
+	// token, a Google API key, a Slack token, a JSON Web Token and an AWS access
+	// key id.
+	secretValuePattern = regexp.MustCompile(`(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})`)
 )
 
 // MaskedMap is the result of masking one env or header map.
@@ -93,15 +94,20 @@ var sensitiveArgFlags = map[string]bool{
 	"api-key":       true,
 	"api_key":       true,
 	"apikey":        true,
+	"api-token":     true,
 	"token":         true,
 	"auth-token":    true,
 	"access-token":  true,
+	"bearer-token":  true,
+	"auth":          true,
 	"secret":        true,
 	"client-secret": true,
 	"password":      true,
+	"pass":          true,
 	"passwd":        true,
 	"authorization": true,
 	"bearer":        true,
+	"private-key":   true,
 }
 
 // MaskedArgs is the result of masking one argument list.
@@ -251,8 +257,57 @@ func MaskURL(raw string) MaskedURL {
 		}
 		parsed.RawQuery = query.Encode()
 	}
+	if parsed.Fragment != "" {
+		if fragment, fragmentMasked := maskFragment(parsed.Fragment); fragmentMasked {
+			parsed.Fragment = fragment
+			parsed.RawFragment = ""
+			masked = true
+		}
+	}
 	if !masked {
 		return MaskedURL{Preview: trimmed}
 	}
 	return MaskedURL{Preview: parsed.String(), Secret: trimmed, Masked: true}
+}
+
+// maskFragment masks the credential a URL fragment carries and reports whether
+// anything was masked. An OAuth implicit grant returns its token in the
+// fragment, so a fragment that is itself a token is replaced whole and a
+// fragment that is a key=value list, such as access_token=...&state=1, is
+// masked with the same rules as a query string.
+func maskFragment(fragment string) (string, bool) {
+	trimmed := strings.TrimSpace(fragment)
+	if trimmed == "" {
+		return fragment, false
+	}
+	if IsSecretValue(trimmed) {
+		return MaskedValue, true
+	}
+	values, err := url.ParseQuery(trimmed)
+	if err != nil || len(values) == 0 {
+		return fragment, false
+	}
+	changed := false
+	for key, items := range values {
+		sensitive := IsSecretKey(key)
+		hit := false
+		for i, value := range items {
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			if sensitive || IsSecretValue(value) {
+				items[i] = MaskedValue
+				hit = true
+			}
+		}
+		if !hit {
+			continue
+		}
+		values[key] = items
+		changed = true
+	}
+	if !changed {
+		return fragment, false
+	}
+	return values.Encode(), true
 }
