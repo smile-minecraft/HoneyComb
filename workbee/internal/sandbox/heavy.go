@@ -164,20 +164,64 @@ func presetProgram(program string) string {
 	return strings.ToLower(strings.TrimSuffix(name, ".exe"))
 }
 
+// heavyValueFlags names, per program, the flags that carry their value in the
+// argument after them. The scan for the subcommand has to skip that value, or
+// "go -C sub test ./..." would read the directory as the subcommand and slip
+// past the execution slot. A flag that carries its value in the same token
+// (--prefix=web) is one argument and consumes nothing after it.
+var heavyValueFlags = map[string][]string{
+	"go":     {"-C"},
+	"cargo":  {"--manifest-path", "--config"},
+	"npm":    {"--prefix", "--workspace", "-w", "--userconfig", "--cache"},
+	"pnpm":   {"--prefix", "--dir", "-C", "--workspace", "-w", "--filter", "-F", "--config"},
+	"yarn":   {"--cwd", "--modules-folder"},
+	"bun":    {"--cwd"},
+	"npx":    {"--prefix"},
+	"pnpx":   {"--prefix"},
+	"bunx":   {"--cwd"},
+	"deno":   {"--config", "--import-map"},
+	"dotnet": {"--project", "--output"},
+}
+
 // heavySubcommand is the subcommand a command line selects: the first argument
-// after the program that is not a flag.
+// after the program that is not a flag and is not the value of one.
 func heavySubcommand(args []string) string {
 	if len(args) < 2 {
 		return ""
 	}
-	for _, arg := range args[1:] {
-		trimmed := strings.TrimSpace(arg)
-		if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+	valueFlags := heavyValueFlags[presetProgram(args[0])]
+	for index := 1; index < len(args); index++ {
+		trimmed := strings.TrimSpace(args[index])
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "-") {
+			if flagTakesSeparateValue(trimmed, valueFlags) {
+				index++
+			}
 			continue
 		}
 		return strings.ToLower(trimmed)
 	}
 	return ""
+}
+
+// flagTakesSeparateValue reports whether arg is one of flags and still needs
+// the next argument as its value, which is false once the value rides in the
+// same token.
+func flagTakesSeparateValue(arg string, flags []string) bool {
+	if len(flags) == 0 || strings.Contains(arg, "=") {
+		return false
+	}
+	// The program may write a flag in either case, go -C and pnpm -C being the
+	// two that do, so the comparison folds case on both sides.
+	name := strings.ToLower(arg)
+	for _, flag := range flags {
+		if name == strings.ToLower(flag) {
+			return true
+		}
+	}
+	return false
 }
 
 // isPython reports whether a program name is a Python interpreter, versioned or

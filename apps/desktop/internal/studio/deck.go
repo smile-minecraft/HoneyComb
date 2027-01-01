@@ -564,7 +564,7 @@ func (m *Model) filesPane() {
 					for _, control := range []struct {
 						label, face string
 						to          int
-					}{{"Shrink preview", "−", max(0, level-1)}, {"Grow preview", "+", min(3, level+1)}} {
+					}{{"Shrink preview", "minus", max(0, level-1)}, {"Grow preview", "plus", min(3, level+1)}} {
 						ctrl := control
 						btn := asButton(ui.Row()).Label(ctrl.label).Tooltip(ctrl.label).Style(
 							s.Width(26), s.Height(26), s.Radius(cornerControl), s.Align(s.Center), s.Justify(s.Center),
@@ -572,7 +572,7 @@ func (m *Model) filesPane() {
 							jellyButtonMotion(),
 						).OnClick(func() { size.Set(ctrl.to) })
 						m.hoverFill(btn, cornerControl)
-						btn.Children(func() { ui.Text(ctrl.face).Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
+						btn.Children(func() { m.iconView(ctrl.face, 16, "textSecondary") })
 					}
 					m.deckActionButton("Open", func() {
 						m.act(func() error {
