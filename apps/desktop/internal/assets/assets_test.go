@@ -451,7 +451,7 @@ func TestAgentLogoAliasesAndUnknownIDs(t *testing.T) {
 	}
 }
 
-var actionIconNames = []string{"arrow-left", "arrow-right", "divide", "minus", "multiply", "plus", "chevron-up", "chevron-down", "chevron-right"}
+var actionIconNames = []string{"reload", "external-link", "arrow-left", "arrow-right", "divide", "minus", "multiply", "plus", "chevron-up", "chevron-down", "chevron-right"}
 
 // mustIconSVG returns the embedded bytes of one icon, failing the test when the
 // asset is missing.

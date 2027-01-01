@@ -13,7 +13,7 @@ import (
 
 // actionIconKeys are the operation glyphs of the Studio: the arithmetic symbols
 // and the arrows of the browser toolbar.
-var actionIconKeys = []string{"plus", "minus", "multiply", "divide", "arrow-left", "arrow-right"}
+var actionIconKeys = []string{"plus", "minus", "multiply", "divide", "arrow-left", "arrow-right", "reload", "external-link"}
 
 func TestActionIconKeysResolve(t *testing.T) {
 	for _, key := range actionIconKeys {
@@ -102,7 +102,7 @@ func TestActionIconsRenderOnBothThemes(t *testing.T) {
 			tt.SetDark(tc.dark)
 			tt.Frame()
 			picture := tt.Image()
-			for _, name := range []string{"Open a surface", "Back", "Forward"} {
+			for _, name := range []string{"Open a surface", "Back", "Forward", "Reload", "Open in system browser"} {
 				area := box(t, tt, name)
 				blue, strokes := actionIconLooks(picture, area, tc.dark)
 				if blue != 0 || strokes < 4 {
@@ -116,7 +116,7 @@ func TestActionIconsRenderOnBothThemes(t *testing.T) {
 	}
 }
 
-// TestActionIconButtonsKeepTheirHitAreaAndLabel proves the disc buttons that
+// TestActionIconButtonsKeepTheirHitAreaAndLabel proves the buttons that
 // carry the restyled glyphs keep the hit area and the accessible name they had,
 // so neither the tap target nor the announcement changed.
 func TestActionIconButtonsKeepTheirHitAreaAndLabel(t *testing.T) {
@@ -124,7 +124,7 @@ func TestActionIconButtonsKeepTheirHitAreaAndLabel(t *testing.T) {
 	model.browserSubmit("example.com")
 	host.finish()
 	tt.Frame()
-	for _, name := range []string{"Open a surface", "Back", "Forward"} {
+	for _, name := range []string{"Open a surface", "Back", "Forward", "Reload", "Open in system browser"} {
 		name := name
 		t.Run(name, func(t *testing.T) {
 			if _, ok := tt.AccessByRole(ui.RoleButton, name); !ok {

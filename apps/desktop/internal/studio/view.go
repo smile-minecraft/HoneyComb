@@ -311,7 +311,7 @@ func (m *Model) iconView(key string, size float32, _ string) {
 
 func (m *Model) drawIcon(key string, size float32, style s.Attr) {
 	switch key {
-	case "plus", "minus", "multiply", "divide", "arrow-left", "arrow-right", "chevron-down", "chevron-up", "chevron-right":
+	case "plus", "minus", "multiply", "divide", "arrow-left", "arrow-right", "reload", "external-link", "chevron-down", "chevron-up", "chevron-right":
 		ui.DynamicOn(func() string {
 			pal := m.pal.Get()
 			if pal.Dark {
