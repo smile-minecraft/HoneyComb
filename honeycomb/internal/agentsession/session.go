@@ -585,8 +585,11 @@ func (s *session) prepare(ctx context.Context, text, promptID, carried string) (
 }
 
 // notReady says which deadline an agent missed instead of only that it did.
+// When the start deadline kills a child process mid-write, the transport can
+// return a broken-pipe error that does not wrap context.DeadlineExceeded, so
+// check the expired context as well.
 func notReady(ctx context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) != nil {
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) && context.Cause(ctx) != nil {
 		return context.Cause(ctx)
 	}
 	return err
@@ -1082,6 +1085,18 @@ func (s *session) ask(ctx context.Context, request acp.PermissionRequest) acp.Pe
 		// A conversation that may not change anything turns its agent down
 		// without asking the user a question they could only answer with no.
 		return refuseReadOnly(request.Choices)
+	}
+	s.mu.Lock()
+	if !s.active || s.turn.stopped {
+		s.mu.Unlock()
+		return acp.PermissionDecision{}
+	}
+	current := s.turn
+	s.mu.Unlock()
+	// Fold words sent (and any held secret-prefix tail released) ahead of this
+	// permission request before publishing the question to listeners.
+	if current != nil && current.client != nil {
+		s.drain(current)
 	}
 	s.mu.Lock()
 	if !s.active || s.turn.stopped {

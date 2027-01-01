@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,39 @@ import (
 
 func fastWatch() WatchOptions {
 	return WatchOptions{Debounce: 30 * time.Millisecond, Poll: 5 * time.Millisecond}
+}
+
+func waitWatcherReady(t *testing.T, watcher *FileWatcher) {
+	t.Helper()
+	select {
+	case <-watcher.waitReady():
+	case <-time.After(3 * time.Second):
+		t.Fatal("file watcher did not become ready")
+	}
+}
+
+// atomicReplaceForTest writes temp and renames it over target, retrying brief
+// Windows sharing/access errors when fsnotify or antivirus briefly holds target.
+func atomicReplaceForTest(t *testing.T, temp, target string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		t.Fatalf("write temp: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := os.Rename(temp, target)
+		if err == nil {
+			return
+		}
+		msg := strings.ToLower(err.Error())
+		transient := errors.Is(err, os.ErrPermission) ||
+			strings.Contains(msg, "access is denied") ||
+			strings.Contains(msg, "being used by another process")
+		if !transient || time.Now().After(deadline) {
+			t.Fatalf("rename: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestFileWatcherWatchesTheParentDirectory(t *testing.T) {
@@ -52,17 +86,13 @@ func TestFileWatcherDeliversAnAtomicReplace(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = watcher.Run(ctx) }()
+	waitWatcherReady(t, watcher)
 
 	// An editor saves by writing a temporary file and renaming it over the
 	// config: the inode changes, and a watcher that held a handle to the old one
 	// would never see anything again.
 	temp := filepath.Join(dir, ConfigFileName+".tmp")
-	if err := os.WriteFile(temp, []byte("second"), 0o600); err != nil {
-		t.Fatalf("write temp: %v", err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
+	atomicReplaceForTest(t, temp, path, []byte("second"))
 	select {
 	case change := <-changes:
 		if string(change.Data) != "second" {
@@ -73,12 +103,7 @@ func TestFileWatcherDeliversAnAtomicReplace(t *testing.T) {
 	}
 
 	// A second save after the rename proves the watch survived it.
-	if err := os.WriteFile(temp, []byte("third"), 0o600); err != nil {
-		t.Fatalf("write temp: %v", err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
+	atomicReplaceForTest(t, temp, path, []byte("third"))
 	select {
 	case change := <-changes:
 		if string(change.Data) != "third" {
@@ -222,6 +247,7 @@ func TestStoreWatchConfigFoldsInAHandEditedFile(t *testing.T) {
 	ctx, ctxCancel := context.WithCancel(context.Background())
 	defer ctxCancel()
 	go func() { _ = watcher.Run(ctx) }()
+	waitWatcherReady(t, watcher)
 
 	raw, err := os.ReadFile(store.Path())
 	if err != nil {
@@ -237,12 +263,7 @@ func TestStoreWatchConfigFoldsInAHandEditedFile(t *testing.T) {
 		t.Fatalf("encode config: %v", err)
 	}
 	temp := store.Path() + ".tmp"
-	if err := os.WriteFile(temp, edited, 0o600); err != nil {
-		t.Fatalf("write temp: %v", err)
-	}
-	if err := os.Rename(temp, store.Path()); err != nil {
-		t.Fatalf("rename: %v", err)
-	}
+	atomicReplaceForTest(t, temp, store.Path(), edited)
 	select {
 	case revision := <-events:
 		if revision != 2 {

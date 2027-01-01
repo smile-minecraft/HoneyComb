@@ -82,6 +82,19 @@ type FileWatcher struct {
 	digest      string
 	fingerprint string
 	lastChange  time.Time
+	ready       chan struct{}
+	readyOnce   sync.Once
+}
+
+func (w *FileWatcher) markReady() {
+	if w.ready == nil {
+		return
+	}
+	w.readyOnce.Do(func() { close(w.ready) })
+}
+
+func (w *FileWatcher) waitReady() <-chan struct{} {
+	return w.ready
 }
 
 // NewFileWatcher builds a watcher for one file. The digest of the file as it is
@@ -98,6 +111,7 @@ func NewFileWatcher(path string, onChange func(FileChange) error, opts WatchOpti
 		name:     filepath.Base(clean),
 		opts:     opts.WithDefaults(),
 		onChange: onChange,
+		ready:    make(chan struct{}),
 	}
 	fingerprint, digest, _, err := watcher.observe()
 	if err != nil {
@@ -147,6 +161,7 @@ func (w *FileWatcher) Run(ctx context.Context) error {
 func (w *FileWatcher) runPolling(ctx context.Context) error {
 	ticker := time.NewTicker(w.opts.Poll)
 	defer ticker.Stop()
+	w.markReady()
 	for {
 		select {
 		case <-ctx.Done():
@@ -195,8 +210,10 @@ func (w *FileWatcher) runWatched(ctx context.Context, watcher *fsnotify.Watcher)
 	// would otherwise have no notification left to wake it: look once now, so
 	// the watch starts from the file as it stands.
 	if err := check(); err != nil {
+		w.markReady()
 		return err
 	}
+	w.markReady()
 	for {
 		select {
 		case <-ctx.Done():

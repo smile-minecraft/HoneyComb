@@ -1033,9 +1033,19 @@ func TestResourceSavingE2EMemoryEvictionAndWorktreeThrottle(t *testing.T) {
 	if evicted := d.daemon.agents.EvictIdleLRU(heavyExecutions); evicted == 0 {
 		t.Fatal("EvictIdleLRU released no agent process of the batch")
 	}
-	ageSession(t, d, writing.ID, time.Duration(governor.policy().CleanWorktreeTTLSeconds+600)*time.Second)
+	// Re-age on retry because a trailing session update after EvictIdleLRU can
+	// bump UpdatedAt back to now, and Windows can briefly hold the exited
+	// child's working directory handle before the copy can be removed.
+	age := time.Duration(governor.policy().CleanWorktreeTTLSeconds+600) * time.Second
 	before := governor.status().ReapedWorktrees
-	governor.walk(ctx)
+	for attempt := 0; attempt < 10; attempt++ {
+		ageSession(t, d, writing.ID, age)
+		governor.walk(ctx)
+		if governor.status().ReapedWorktrees > before {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if got := governor.status().ReapedWorktrees; got <= before {
 		t.Fatalf("resource.status reports %d working copies taken back, want the clean copy of the writing task among them", got)
 	}
