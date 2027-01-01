@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // LocalConfig configures a LocalClient. Exactly one of SocketPath and Address
@@ -26,6 +29,50 @@ type LocalConfig struct {
 	HTTPClient *http.Client
 	// Reconnect controls the event stream retry policy.
 	Reconnect ReconnectPolicy
+	// CallerScope is the local surface this client is: local-studio for the
+	// desktop app, local-cli for the command line and local-lead-agent for the
+	// lead agent of a project. The daemon resolves the scope of every call from
+	// it, so each surface is authorised as itself while several of them are
+	// connected to one daemon at the same time. An empty value declares nothing
+	// and the daemon resolves the client to local-studio.
+	CallerScope protocol.CallerScope
+	// ClientID names this client instance, and SessionID names the session it
+	// acts in. Both are reported to the daemon so the clients of one daemon can
+	// be told apart; empty values leave the daemon to name them.
+	ClientID  string
+	SessionID string
+}
+
+// MethodClientsList reports every client one daemon serves right now - the
+// local surfaces of this computer and any paired device - with the caller scope
+// each of them was resolved to. It is served on the trusted local socket alone:
+// a paired device never enumerates the clients of the computer it paired with.
+const MethodClientsList = "clients.list"
+
+// The headers a local client declares itself with. They are the names the
+// gateway reads; the client package spells them out because it is a public
+// package and the gateway is internal.
+const (
+	HeaderCallerScope = "X-Honeycomb-Caller-Scope"
+	HeaderClientID    = "X-Honeycomb-Client-Id"
+	HeaderSessionID   = "X-Honeycomb-Session-Id"
+)
+
+// callerScopeHeaders are the headers cfg declares its caller with. A client
+// that declares no scope sends none, which is what every client did before
+// caller scopes existed and what a local surface defaults to.
+func callerScopeHeaders(scope protocol.CallerScope, clientID, sessionID string) http.Header {
+	header := http.Header{}
+	if scope != "" {
+		header.Set(HeaderCallerScope, string(scope))
+	}
+	if id := strings.TrimSpace(clientID); id != "" {
+		header.Set(HeaderClientID, id)
+	}
+	if id := strings.TrimSpace(sessionID); id != "" {
+		header.Set(HeaderSessionID, id)
+	}
+	return header
 }
 
 // LocalClient is the client of a honeycombd on this machine, reached over the
@@ -106,6 +153,10 @@ func NewLocalClient(cfg LocalConfig) (*LocalClient, error) {
 	if cfg.Token != "" {
 		header.Set("Authorization", "Bearer "+cfg.Token)
 	}
+	callerHeaders := callerScopeHeaders(cfg.CallerScope, cfg.ClientID, cfg.SessionID)
+	for name, values := range callerHeaders {
+		header[name] = values
+	}
 
 	client := &LocalClient{
 		httpClient: httpClient,
@@ -115,7 +166,9 @@ func NewLocalClient(cfg LocalConfig) (*LocalClient, error) {
 		wake:       make(chan struct{}, 1),
 		ownsClient: ownsClient,
 	}
-	transport := newRPCTransport(httpClient, base+"/rpc", cfg.Token)
+	// Every call of this client declares the surface it is, so the daemon
+	// resolves the caller scope once and every handler sees the same caller.
+	transport := newRPCTransportWithHeaders(httpClient, base+"/rpc", cfg.Token, callerHeaders)
 	client.rpcBase.call = transport.call
 	client.ws.bootID = func(ctx context.Context) (string, error) {
 		return eventBootID(ctx, client.Call)

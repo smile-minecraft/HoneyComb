@@ -8,6 +8,31 @@ import (
 	"time"
 )
 
+// MethodPairingHint reports the address a device should dial to reach this
+// daemon, so a pairing code and the address it is used with come from one
+// place. It is served on the trusted local socket alone: a device that arrived
+// through the listener never learns how it is addressed from outside.
+const MethodPairingHint = "pairing.hint"
+
+// PairingHint is the answer of pairing.hint: the external address a device
+// dials and the loopback address the daemon actually serves.
+//
+// PairingAddress is a hint and nothing else. The daemon keeps listening on
+// loopback and keeps refusing every origin but its own, so telling a phone
+// which address to dial never widens what the daemon accepts.
+type PairingHint struct {
+	// PairingAddress is the external address a device dials, in host:port form.
+	// Empty when this daemon was not told one.
+	PairingAddress string `json:"pairingAddress,omitempty"`
+	// ListenAddress is the loopback address the authenticated listener serves,
+	// and is empty when the listener is not bound right now.
+	ListenAddress string `json:"listenAddress,omitempty"`
+	// Listening reports whether the authenticated listener is bound right now.
+	Listening bool `json:"listening"`
+	// Note explains what the pairing address is, in the words a screen shows.
+	Note string `json:"note,omitempty"`
+}
+
 // PairConfig configures the unauthenticated pairing exchange with honeycombd.
 type PairConfig struct {
 	// BaseURL is the daemon origin, for example https://hive.example:7788.

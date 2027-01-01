@@ -68,6 +68,39 @@ func TestCommands(t *testing.T) {
 			},
 		},
 		{
+			name:       "pair prints the address a device dials",
+			args:       []string{"pair", "--name", "phone"},
+			wantCode:   exitOK,
+			wantStdout: []string{"pairing code 12345678", "address      192.168.1.20:7727", "one-time code"},
+			wantCalls:  []string{client.MethodPairingCreate, client.MethodPairingHint},
+			seed: func(t *testing.T, fake *fakeDaemon) {
+				fake.seed(t, client.MethodPairingCreate, pairingAnswer{
+					Code:       "12345678",
+					DeviceName: "phone",
+					ExpiresAt:  timeFixture,
+				})
+				fake.seed(t, client.MethodPairingHint, client.PairingHint{
+					PairingAddress: "192.168.1.20:7727",
+					ListenAddress:  "127.0.0.1:7727",
+					Listening:      true,
+				})
+			},
+		},
+		{
+			name:       "pair prints no address when the daemon has none",
+			args:       []string{"pair", "--name", "phone"},
+			wantCode:   exitOK,
+			wantStdout: []string{"pairing code 12345678"},
+			seed: func(t *testing.T, fake *fakeDaemon) {
+				fake.seed(t, client.MethodPairingCreate, pairingAnswer{
+					Code:       "12345678",
+					DeviceName: "phone",
+					ExpiresAt:  timeFixture,
+				})
+				fake.seed(t, client.MethodPairingHint, client.PairingHint{Listening: false})
+			},
+		},
+		{
 			name:     "pair --json prints one document",
 			args:     []string{"pair", "--name", "phone", "--json"},
 			wantCode: exitOK,

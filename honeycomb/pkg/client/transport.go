@@ -39,12 +39,29 @@ type rpcTransport struct {
 	httpClient *http.Client
 	endpoint   string
 	token      string
-	nextID     atomic.Int64
+	// headers travel with every request of this transport. A local client
+	// declares its caller scope with them, so the daemon authorises it as the
+	// surface it is instead of guessing.
+	headers http.Header
+	nextID  atomic.Int64
 }
 
 // newRPCTransport builds a transport for one endpoint.
 func newRPCTransport(httpClient *http.Client, endpoint, token string) *rpcTransport {
-	return &rpcTransport{httpClient: httpClient, endpoint: endpoint, token: token}
+	return newRPCTransportWithHeaders(httpClient, endpoint, token, nil)
+}
+
+// newRPCTransportWithHeaders builds a transport that sends header with every
+// request. The header is copied, so a caller may change its own map afterwards.
+func newRPCTransportWithHeaders(httpClient *http.Client, endpoint, token string, header http.Header) *rpcTransport {
+	var copied http.Header
+	if len(header) > 0 {
+		copied = make(http.Header, len(header))
+		for name, values := range header {
+			copied[name] = append([]string(nil), values...)
+		}
+	}
+	return &rpcTransport{httpClient: httpClient, endpoint: endpoint, token: token, headers: copied}
 }
 
 // call sends one request and returns the raw result payload.
@@ -75,6 +92,14 @@ func (t *rpcTransport) call(ctx context.Context, method string, params any) (jso
 	req.Header.Set("Accept", "application/json")
 	if t.token != "" {
 		req.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	for name, values := range t.headers {
+		if req.Header.Get(name) != "" {
+			continue
+		}
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
 	}
 	resp, err := t.httpClient.Do(req)
 	if err != nil {

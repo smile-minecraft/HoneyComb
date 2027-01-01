@@ -168,6 +168,13 @@ func (c *cli) cmdPair(args []string) int {
 	}
 	fmt.Fprintf(c.stdout, "pairing code %s\n", answer.Code)
 	fmt.Fprintf(c.stdout, "device       %s\n", device)
+	// The address the device dials is a hint the daemon was started with. A
+	// daemon that has none, or one that predates the method, still pairs: the
+	// code is what matters and the address is what a person reads beside it.
+	var hint client.PairingHint
+	if err := callResult(ctx, daemon, client.MethodPairingHint, map[string]any{}, &hint); err == nil && hint.PairingAddress != "" {
+		fmt.Fprintf(c.stdout, "address      %s\n", hint.PairingAddress)
+	}
 	fmt.Fprintf(c.stdout, "expires      %s\n", answer.ExpiresAt.UTC().Format(time.RFC3339))
 	fmt.Fprintf(c.stdout, "valid for    %s\n", formatRemaining(answer.ExpiresAt, c.now()))
 	fmt.Fprintln(c.stdout, "enter this one-time code on the device to finish pairing")

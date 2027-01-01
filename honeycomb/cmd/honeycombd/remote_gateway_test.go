@@ -10,6 +10,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // gatewayHarness is a daemon that serves the local socket alone, so a test can
@@ -386,4 +387,94 @@ func TestRemoteGatewayMovesToAnotherLoopbackAddress(t *testing.T) {
 		t.Fatalf("the old address %s is still bound after the move: %v", first, err)
 	}
 	_ = probe.Close()
+}
+
+// connectedClientRecord is one line of the gateway.clients answer.
+type connectedClientRecord struct {
+	Scope     string `json:"scope"`
+	ClientID  string `json:"clientId"`
+	Kind      string `json:"kind"`
+	Transport string `json:"transport"`
+	DeviceID  string `json:"deviceId"`
+}
+
+// One daemon serves several clients at the same time. The studio, the command
+// line, the lead agent of a project and a paired phone all reach it at once,
+// each is resolved to its own caller scope, and gateway.clients lists every one
+// of them. The phone is refused that list, because a paired device is held to
+// its allow-list.
+func TestSeveralClientsShareOneDaemonAtOnce(t *testing.T) {
+	h := newRemoteHarness(t, t.TempDir())
+	ctx := testContext(t)
+
+	callers := []struct {
+		name  string
+		scope protocol.CallerScope
+		id    string
+	}{
+		{"studio", protocol.CallerScopeLocalStudio, "studio-window"},
+		{"cli", protocol.CallerScopeLocalCLI, "hc"},
+		{"lead agent", protocol.CallerScopeLocalLeadAgent, "lead"},
+	}
+	for _, tc := range callers {
+		local, err := client.NewLocalClient(client.LocalConfig{
+			SocketPath:  h.daemon.SocketPath(),
+			CallerScope: tc.scope,
+			ClientID:    tc.id,
+			SessionID:   "session-" + tc.id,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalClient(%s) error = %v", tc.name, err)
+		}
+		t.Cleanup(func() { _ = local.Close() })
+		if _, err := local.Health(ctx); err != nil {
+			t.Fatalf("the %s calling system.health error = %v", tc.name, err)
+		}
+	}
+
+	paired, remote := h.pair("phone")
+	if _, err := remote.Health(ctx); err != nil {
+		t.Fatalf("the paired phone calling system.health error = %v", err)
+	}
+
+	raw, err := h.local.Call(ctx, client.MethodClientsList, map[string]any{})
+	if err != nil {
+		t.Fatalf("clients.list error = %v", err)
+	}
+	var connected []connectedClientRecord
+	if err := callUnmarshal(raw, &connected); err != nil {
+		t.Fatalf("decode the connected clients: %v", err)
+	}
+	byScope := map[string][]connectedClientRecord{}
+	for _, one := range connected {
+		byScope[one.Scope] = append(byScope[one.Scope], one)
+	}
+	for _, tc := range callers {
+		listed := byScope[string(tc.scope)]
+		found := false
+		for _, one := range listed {
+			if one.ClientID == tc.id && one.Transport == "local" && one.DeviceID == "" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the %s (client %q) is not listed with scope %q: %+v", tc.name, tc.id, tc.scope, connected)
+		}
+	}
+	phones := byScope[string(protocol.CallerScopePairedMobile)]
+	if len(phones) != 1 {
+		t.Fatalf("paired clients = %+v, want the one phone", phones)
+	}
+	if phones[0].DeviceID != paired.DeviceID || phones[0].Transport != "paired" {
+		t.Fatalf("the paired client = %+v, want device %q on the paired transport", phones[0], paired.DeviceID)
+	}
+
+	// A phone is held to the allow-list, so the list of the clients of this
+	// computer stays on the trusted local socket.
+	if _, err := remote.Call(ctx, client.MethodClientsList, map[string]any{}); err == nil {
+		t.Fatal("a paired device listed the clients of this computer")
+	}
+	if _, err := remote.Call(ctx, "gateway.clients", map[string]any{}); err == nil {
+		t.Fatal("a paired device listed the clients of the gateway it arrived through")
+	}
 }
