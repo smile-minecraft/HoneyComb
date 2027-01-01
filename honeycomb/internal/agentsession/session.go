@@ -585,8 +585,11 @@ func (s *session) prepare(ctx context.Context, text, promptID, carried string) (
 }
 
 // notReady says which deadline an agent missed instead of only that it did.
+// When the start deadline kills a child process mid-write, the transport can
+// return a broken-pipe error that does not wrap context.DeadlineExceeded, so
+// check the expired context as well.
 func notReady(ctx context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) != nil {
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) && context.Cause(ctx) != nil {
 		return context.Cause(ctx)
 	}
 	return err

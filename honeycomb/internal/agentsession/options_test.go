@@ -142,6 +142,16 @@ func TestProbeSaysThatTheAgentIsNotReady(t *testing.T) {
 	}
 }
 
+func TestNotReadyTranslatesBrokenPipeAfterDeadline(t *testing.T) {
+	cause := errors.New("the agent was not ready within 300ms")
+	ctx, cancel := context.WithDeadlineCause(t.Context(), time.Now().Add(-time.Millisecond), cause)
+	defer cancel()
+	got := notReady(ctx, errors.New("acp: transport error: writing initialize: write |1: broken pipe"))
+	if !errors.Is(got, cause) {
+		t.Fatalf("notReady() = %v, want %v", got, cause)
+	}
+}
+
 func TestOnlyAppliedOptionsAreSeen(t *testing.T) {
 	var seen []string
 	b := newBench(t, func(cfg *Config) {
