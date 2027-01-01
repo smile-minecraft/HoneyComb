@@ -11,13 +11,18 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// inspectorWidth is the width of the Inspector drawer. It is fixed rather than
-// font driven, so the checklist lines stay on one line on a wide font and the
-// drawer still fits the stage when the stage is narrower.
-const inspectorWidth = 340
+// inspectorCardWidth is the width of the work details card that floats over
+// the board. It is fixed rather than font driven, so the checklist lines stay
+// on one line on a wide font and the card still fits a narrow board.
+const inspectorCardWidth = 480
+
+// inspectorCardHeight is the tallest the details card grows. A record that asks
+// for more lines than that keeps them in the scrolling body of the card instead
+// of pushing its close control off the board.
+const inspectorCardHeight = 380
 
 // The Inspector reads on one type scale and one spacing grid: a panel title,
-// body sized checklist demands, 8px between the blocks of the drawer and 4px
+// body sized checklist demands, 8px between the blocks of the card and 4px
 // between the rows of one block, and a fixed box for the check state so every
 // demand starts on the same column.
 const (
@@ -54,7 +59,7 @@ func (m *Model) stageInspectPill() {
 
 // inspectorOpenWorkID returns the work item the Inspector is showing, or the
 // empty string while no Inspector is up. The Inspector belongs to the work
-// board, so a stage view that is not the board has none: the drawer neither
+// board, so a stage view that is not the board has none: the card neither
 // paints, nor swallows a press, nor takes the Escape key of the view the user
 // switched to. That is the same rule hexPopoverRect applies to the view of the
 // map, and it is the one place the "is the Inspector open" question is answered.
@@ -65,9 +70,12 @@ func (m *Model) inspectorOpenWorkID() string {
 	return m.inspectorWorkID.Peek()
 }
 
-// inspectorRect returns the placement of the Inspector drawer in canvas
-// coordinates: a right hand drawer of the stage below its header, and
-// whether the Inspector is open on a card the board still holds.
+// inspectorRect returns the placement of the work details card in canvas
+// coordinates and whether the Inspector is open on a card the board still
+// holds. The card centers in the body of the board, below the stage header, so
+// the header keeps its controls and the card floats over the board instead of
+// taking a pane beside it: the columns keep every pixel they had, on a wide
+// window and on a narrow one alike.
 func (m *Model) inspectorRect() (stage.Rect, bool) {
 	workID := m.inspectorOpenWorkID()
 	if workID == "" {
@@ -77,15 +85,20 @@ func (m *Model) inspectorRect() (stage.Rect, bool) {
 		return stage.Rect{}, false
 	}
 	canvas := m.stageCanvasBounds()
-	width := math.Min(inspectorWidth, canvas.Width-2*overlayMargin)
-	top := canvas.Y + overlayMargin + float64(stage.HeaderHeight)
-	height := canvas.Y + canvas.Height - overlayMargin - top
+	body := stage.Rect{
+		X:      canvas.X + overlayMargin,
+		Y:      canvas.Y + overlayMargin + float64(stage.HeaderHeight),
+		Width:  canvas.Width - 2*overlayMargin,
+		Height: canvas.Height - 2*overlayMargin - float64(stage.HeaderHeight),
+	}
+	width := math.Min(inspectorCardWidth, body.Width)
+	height := math.Min(inspectorCardHeight, body.Height)
 	if width <= 0 || height <= 0 {
 		return stage.Rect{}, false
 	}
 	return stage.Rect{
-		X:      canvas.X + canvas.Width - overlayMargin - width,
-		Y:      top,
+		X:      body.X + (body.Width-width)/2,
+		Y:      body.Y + (body.Height-height)/2,
 		Width:  width,
 		Height: height,
 	}, true
@@ -98,8 +111,7 @@ func (m *Model) openInspector(workID string) {
 		return
 	}
 	m.inspectorWorkID.Set(workID)
-	m.shell.SetInspectedWorkID(workID)
-	// The drawer takes the keyboard focus with it, so Escape closes it on the
+	// The card takes the keyboard focus with it, so Escape closes it on the
 	// frame it was opened.
 	m.focusStageCanvas()
 	m.refresh()
@@ -107,20 +119,21 @@ func (m *Model) openInspector(workID string) {
 
 // clearInspector closes the Inspector overlay.
 func (m *Model) clearInspector() {
-	if m.inspectorWorkID.Peek() == "" && !m.shell.BoardInspectorActive() {
+	if m.inspectorWorkID.Peek() == "" {
 		return
 	}
 	m.inspectorWorkID.Set("")
-	m.shell.SetInspectedWorkID("")
 	m.refresh()
 }
 
 // stageInspectorView draws the Inspector: the one native overlay the work board
-// opens, so the board never stacks a floating widget on every card. It shows the
-// checklist the card's work type asks for and the GenUI block the work item
-// owns, and it reads the card the board laid out on the same frame instead of a
-// copy of the board state.
-func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
+// opens, so the board never stacks a floating widget on every card. It floats
+// as one card centered over the board, which keeps the columns, the global
+// navigation and the header actions where they were. It shows the checklist the
+// card's work type asks for and the GenUI block the work item owns, and it reads
+// the card the board laid out on the same frame instead of a copy of the board
+// state.
+func (m *Model) stageInspectorView(controller *stage.Controller) {
 	workID := m.inspectorWorkID.Get()
 	if workID == "" {
 		return
@@ -130,7 +143,7 @@ func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 		return
 	}
 	rect, placed := m.inspectorRect()
-	if !placed && !docked {
+	if !placed {
 		return
 	}
 	item := card.Item
@@ -141,25 +154,11 @@ func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		m.panelShadow(),
 	)
-	if docked {
-		tb := ui.Current().TitleBar()
-		chrome = s.Of(
-			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
-			s.Dynamic(func() s.Attr {
-				right := float32(inspectorPadding)
-				if inset := tb.Get(); inset.Right > 0 {
-					right += inset.Right
-				}
-				return s.Padding(inspectorPadding, right, inspectorPadding, inspectorPadding)
-			}),
-			s.Gap(inspectorGap), s.Radius(0), s.Overflow(s.Clip),
-			s.Background(m.tok("bgDeck")), s.BorderWidth(0),
-		)
-	}
+	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(stage.HeaderHeight), s.Bottom(0), s.Background(func() s.Color { return m.pal.Get().Sidebar.Alpha(0.42) })).OnClick(m.clearInspector)
 	ui.Column().Label("Work inspector").Style(chrome).Children(func() {
-		// The title leads the drawer at the panel title size and wraps onto a
+		// The title leads the card at the panel title size and wraps onto a
 		// second line, so a long demand stays whole beside the close control
-		// instead of being cut off at the width of the drawer.
+		// instead of being cut off at the width of the card.
 		ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorGap), s.Align(s.Start)).Children(func() {
 			ui.Text(item.Title).Style(
 				m.uiText(inspectorTitlePx, s.FontWeight(s.Semibold)),
@@ -172,6 +171,12 @@ func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 		m.inspectorStatusButtons(item)
 		ui.ScrollView().Label("Inspector body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorGap)).Children(func() {
+				if item.Objective != "" {
+					ui.Text(item.Objective).Style(m.bodyText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textPrimary")))
+				}
+				for _, criterion := range item.Acceptance {
+					ui.Text("• "+criterion).Style(m.bodyText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textSecondary")))
+				}
 				ui.Text(m.t("Checklist")).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
 				ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap)).Children(func() {
 					for _, check := range workTypeChecklist(item) {
@@ -186,7 +191,7 @@ func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 
 // inspectorStatusRow draws what the inspected card is, where it stands and how
 // risky it is, as one chip per field the item records. A field the item leaves
-// empty paints no chip at all: the drawer never spells out a placeholder for
+// empty paints no chip at all: the card never spells out a placeholder for
 // data the record does not hold.
 func (m *Model) inspectorStatusRow(item protocol.WorkItem) {
 	type chip struct{ label, token string }
@@ -214,7 +219,7 @@ func (m *Model) inspectorStatusRow(item protocol.WorkItem) {
 }
 
 // inspectorStatusButtons lets the inspected card move to another status from
-// the drawer: one control per lifecycle column, with the column the card stands
+// the card: one control per lifecycle column, with the column the card stands
 // in marked as active. The change is written back through work.update and the
 // board reads the work items again, so the card lands in its new column.
 func (m *Model) inspectorStatusButtons(item protocol.WorkItem) {
@@ -229,7 +234,7 @@ func (m *Model) inspectorStatusButtons(item protocol.WorkItem) {
 	})
 }
 
-// inspectorStatusLabel names one lifecycle status in the words the drawer and
+// inspectorStatusLabel names one lifecycle status in the words the card and
 // the board use for it.
 func inspectorStatusLabel(status protocol.WorkStatus) string {
 	if status == protocol.WorkStatusReview {
@@ -239,7 +244,7 @@ func inspectorStatusLabel(status protocol.WorkStatus) string {
 }
 
 // inspectorWordLabel turns a wire value such as in_progress into the words the
-// drawer shows for it, and is empty for a field the item leaves blank.
+// card shows for it, and is empty for a field the item leaves blank.
 func inspectorWordLabel(value string) string {
 	words := strings.ReplaceAll(strings.TrimSpace(value), "_", " ")
 	if words == "" {
