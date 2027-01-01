@@ -720,28 +720,23 @@ func clampFontSize(size, low, high int) int {
 	return size
 }
 
-// fontRoleCard draws one text role: its size stepper, the preset families and
-// a field for any other installed family.
+// fontRoleCard draws one text role inside a clear bordered card: title and
+// size stepper at top, a single searchable font menu in the middle, and a
+// live sample box at the bottom.
 func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size func() int, current func() string) {
-	m.settingsCard(title+" font", func() {
-		ui.Text("蜂巢任務 01  ·  I l 1  O 0  ·  go test ./...").Label(title + " sample").Style(s.Dynamic(func() s.Attr {
-			family := current()
-			if role == app.FontRoleUI {
-				family = m.uiFontFamily()
-			} else {
-				family = withMonospace(family)
-			}
-			return s.Of(s.Font(family), s.FontSize(float32(size())), s.TextColor(m.tok("textPrimary")))
-		}))
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Column().Label(title+" font").Style(
+		s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.Radius(12),
+		s.Background(m.tok("bgSurface")),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(m.tDyn(title)).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-				ui.Text(func() string {
-					if fontMissing(installedFamilies(), current()) {
+				ui.Text(m.tDyn(title)).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+				ui.Show(func() bool { return fontMissing(installedFamilies(), current()) }, func() {
+					ui.Text(func() string {
 						return m.tf("%s is not installed, using system font", current())
-					}
-					return current()
-				}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				})
 			})
 			low, high := fontSizeRange(role)
 			m.numberStepper(settingsStepper{
@@ -757,18 +752,22 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 				commit:  func(points int) { m.setFontSize(role, points) },
 			})
 		})
-		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, option := range m.shell.Settings().FontPresets() {
-				if option.Role != role {
-					continue
-				}
-				family := option.Family
-				m.textButton(option.Label, func() bool { return current() == family }, func() {
-					m.setFontFamily(role, family)
-				}).Label("Use " + option.Label)
-			}
-		})
 		m.fontFamilyMenu(title, role, field, current)
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(10, 12), s.Radius(8),
+			s.Background(m.tok("bgCanvas")),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			ui.Text("蜂巢任務 01  ·  I l 1  O 0  ·  go test ./...").Label(title + " sample").Style(s.Dynamic(func() s.Attr {
+				family := current()
+				if role == app.FontRoleUI {
+					family = m.uiFontFamily()
+				} else {
+					family = withMonospace(family)
+				}
+				return s.Of(s.Font(family), s.FontSize(float32(size())), s.TextColor(m.tok("textPrimary")))
+			}))
+		})
 	})
 }
 

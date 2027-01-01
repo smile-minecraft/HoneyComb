@@ -238,10 +238,10 @@ func TestZoomAndFontsSurviveASettingsRoundTrip(t *testing.T) {
 			t.Fatalf("the appearance page does not show %q: %q", title, tt.Texts())
 		}
 	}
-	reveal(t, tt, "Settings body", "Use JetBrains Mono")
-	press(t, tt, "Use JetBrains Mono")
+	reveal(t, tt, "Settings body", "Choose Search Code and diff fonts")
+	press(t, tt, "Choose Search Code and diff fonts")
 	if got := model.Shell().Appearance().CodeFontFamily; got != "JetBrains Mono" {
-		t.Errorf("code font after the quick pick = %q, want JetBrains Mono", got)
+		t.Errorf("code font default = %q, want JetBrains Mono", got)
 	}
 }
 
