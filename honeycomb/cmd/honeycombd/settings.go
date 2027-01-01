@@ -170,6 +170,13 @@ type settingsStore struct {
 	// absorbed is whether memory took over what the encrypted store holds, so
 	// reading a setting does not read the store again.
 	absorbed bool
+	// configOnce opens the unified config service of this data directory on
+	// first use, and configErr remembers why it could not be opened, so every
+	// caller sees the same failure instead of the daemon opening a second store
+	// on one directory.
+	configOnce sync.Once
+	configSvc  *configService
+	configErr  error
 }
 
 // settingsLoadOptions collects optional dependencies of loadSettings.
