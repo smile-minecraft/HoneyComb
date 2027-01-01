@@ -80,6 +80,11 @@ type SessionContext struct {
 	// before they are deferred. A non-positive value means
 	// DefaultDeferredThreshold.
 	DeferredThreshold int `json:"deferredThreshold,omitempty"`
+	// CallerScope is the scope of the caller that issued this session. It is
+	// empty when the issuing path did not declare one; the ade_* tool surface is
+	// served only to a session whose role is the lead agent and whose caller
+	// scope, when it is declared, is local-lead-agent.
+	CallerScope protocol.CallerScope `json:"callerScope,omitempty"`
 }
 
 // Validate reports whether the session context is structurally usable.
@@ -716,15 +721,25 @@ func (f *Firewall) ListTools(ctx context.Context, sess SessionContext) ([]Expose
 		return nil, err
 	}
 	builtins, upstream, deferredServer := f.catalog(ctx, sess)
+	// The ade_* surface is deferred on top of the exposure mode of the session:
+	// it is not in the tool list of a lead agent until honeycomb_tool_search
+	// unlocked it, so the agent meets it by looking for it and not by accident.
+	unlocked := f.deferred.tools(sessionDigest(sess))
 	exposed := make([]ExposedTool, 0, len(builtins)+len(upstream))
-	exposed = append(exposed, builtins...)
+	for _, tool := range builtins {
+		if IsADETool(tool.Name) {
+			if _, ok := unlocked[tool.Name]; !ok {
+				continue
+			}
+		}
+		exposed = append(exposed, tool)
+	}
 	if !f.deferredExposure(sess, len(upstream), deferredServer) {
 		for _, entry := range upstream {
 			exposed = append(exposed, entry.tool)
 		}
 		return exposed, nil
 	}
-	unlocked := f.deferred.tools(sessionDigest(sess))
 	for _, entry := range upstream {
 		if entry.eager {
 			exposed = append(exposed, entry.tool)

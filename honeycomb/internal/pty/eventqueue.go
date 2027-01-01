@@ -57,14 +57,16 @@ func (q *eventQueue) push(ev Event) bool {
 
 // take removes the next queued event. dropped is the number of output bytes
 // discarded since the previous take, and reset by it. ok reports whether an
-// event was removed.
-func (q *eventQueue) take() (ev Event, dropped int64, ok bool) {
+// event was removed, and sealed reports whether the queue is sealed and empty,
+// so nothing more will ever arrive. Both come from the same lock: an event
+// pushed just before the seal can therefore never be missed.
+func (q *eventQueue) take() (ev Event, dropped int64, ok, sealed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	dropped = q.dropped
 	q.dropped = 0
 	if len(q.items) == 0 {
-		return Event{}, dropped, false
+		return Event{}, dropped, false, q.sealed
 	}
 	ev = q.items[0]
 	q.items = q.items[1:]
@@ -72,7 +74,7 @@ func (q *eventQueue) take() (ev Event, dropped int64, ok bool) {
 	if q.bytes < 0 {
 		q.bytes = 0
 	}
-	return ev, dropped, true
+	return ev, dropped, true, false
 }
 
 // seal marks the queue as complete: once it drains, no further event arrives.
@@ -81,13 +83,6 @@ func (q *eventQueue) seal() {
 	q.sealed = true
 	q.mu.Unlock()
 	q.signal()
-}
-
-// isSealed reports whether no further event will be queued.
-func (q *eventQueue) isSealed() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.sealed
 }
 
 // discard empties the queue and seals it. It returns the output bytes that were

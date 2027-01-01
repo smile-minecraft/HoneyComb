@@ -41,6 +41,10 @@ const (
 	ActionZoomOut             = "view.zoomOut"
 	ActionZoomReset           = "view.zoomReset"
 	ActionOpenOnboarding      = "app.onboarding"
+	// ActionAppearanceEmergencyReset is the emergency recovery shortcut: it
+	// restores the appearance defaults when a setting that took effect at once
+	// left the interface hard to use.
+	ActionAppearanceEmergencyReset = "appearance.emergencyReset"
 )
 
 // KeyEvent is one normalized keyboard event from the host window.
@@ -119,6 +123,10 @@ func DefaultKeymap() *Keymap {
 		{ID: "view.zoomInPlus", Chord: "mod++", Title: "Zoom the interface in", Category: "View", Action: ActionZoomIn, AllowInTextInput: true},
 		{ID: "view.zoomOut", Chord: "mod+-", Title: "Zoom the interface out", Category: "View", Action: ActionZoomOut, AllowInTextInput: true},
 		{ID: "view.zoomReset", Chord: "mod+0", Title: "Reset the interface zoom", Category: "View", Action: ActionZoomReset, AllowInTextInput: true},
+		// The emergency recovery chord is allowed while a text input owns the
+		// keyboard: the recovery of the interface must not depend on the
+		// interface it recovers.
+		{ID: "appearance.emergencyReset", Chord: "mod+alt+shift+0", Title: "Restore the default appearance", Category: "View", Action: ActionAppearanceEmergencyReset, AllowInTextInput: true},
 		{ID: "onboarding.open", Chord: "mod+shift+o", Title: "Open the welcome wizard", Category: "Navigate", Action: ActionOpenOnboarding, AllowInTextInput: true},
 	}
 	keymap := &Keymap{index: make(map[string]int, len(bindings))}
