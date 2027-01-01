@@ -105,7 +105,7 @@ func (m *Model) typingView() {
 					}
 					p.Fill(ui.Rect{X: r.X + float32(i*7), Y: r.Y + 4, W: 4, H: 4}, ink.Alpha(strength), 2)
 				}
-				if !p.ReduceMotion() {
+				if !p.ReduceMotion() && !m.Dormant() {
 					p.AnimationFrameRate(15)
 				}
 			})

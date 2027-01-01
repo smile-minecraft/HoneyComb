@@ -409,19 +409,16 @@ func TestPullRequestPanelCreatesAPullRequest(t *testing.T) {
 	env := newPRPanelEnv()
 	model, tt := prPanel(t, env)
 	click(t, tt, "Create pull request")
-	prWaitTexts(t, tt, "CHANGES TO COMMIT")
-	if err := tt.Focus("Pull request title"); err != nil {
-		t.Fatalf("Focus(Pull request title): %v", err)
-	}
-	tt.Type("Add the panel")
-	if err := tt.Focus("Commit message"); err != nil {
-		t.Fatalf("Focus(Commit message): %v", err)
-	}
-	tt.Type("-m add the panel")
-	if err := tt.Focus("Pull request description"); err != nil {
-		t.Fatalf("Focus(Pull request description): %v", err)
-	}
-	tt.Type("It adds the panel.")
+	// The form reads the changed files and the branches in two answers, and
+	// each answer rebuilds its fields: wait for both of them, and type the
+	// words in the way the model holds them. A rebuild between the focus of a
+	// field and its typing leaves the words in no field at all, and the flow
+	// then sends a form that is missing them.
+	prWaitTexts(t, tt, "CHANGES TO COMMIT", "1 of 1 chosen")
+	waitUntil(t, tt, 3*time.Second, func() bool { return model.prState().repoRead }, "the branches of the repository to be read")
+	typeIntoField(t, tt, "Pull request title", "Add the panel", func() string { return model.prState().title.Peek() })
+	typeIntoField(t, tt, "Commit message", "-m add the panel", func() string { return model.prState().message.Peek() })
+	typeIntoField(t, tt, "Pull request description", "It adds the panel.", func() string { return model.prState().body.Peek() })
 	click(t, tt, "Create pull request")
 	prWaitTexts(t, tt, "#7 Add the panel", "The panel creates pull requests.")
 
