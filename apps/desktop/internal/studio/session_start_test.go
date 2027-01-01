@@ -10,13 +10,19 @@ import (
 func TestSessionStartReplacesTranscriptAndCancels(t *testing.T) {
 	m, tt, _, project := openOptionWindow(t, &optionStub{agents: claudeAgent()})
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Claude Sonnet 4.5") }, "model picker")
-	for _, label := range []string{"New session page", "New session project " + project.Name, "Message composer", "Cancel new session"} {
+	for _, label := range []string{"New session page", "Choose project", "Message composer", "Cancel new session"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Errorf("missing %s", label)
 		}
 	}
 	if _, ok := tt.Find("Conversation stream"); ok {
 		t.Fatal("previous transcript is mounted")
+	}
+	if _, ok := tt.Find("Workspace deck"); ok {
+		t.Fatal("right workspace deck should stay hidden on the new session page")
+	}
+	if !tt.HasText(project.Name) {
+		t.Errorf("active project %q missing from new session page", project.Name)
 	}
 	click(t, tt, "Cancel new session")
 	if m.newConversationOpen() {
@@ -32,6 +38,7 @@ func TestSessionStartSwitchesProjectAndRestoresSelection(t *testing.T) {
 	selectWorktreeSession(t, m, "sess-a")
 	tt.Frame()
 	click(t, tt, "New session")
+	click(t, tt, "Choose project")
 	click(t, tt, "New session project Second")
 	if m.shell.Rail().ActiveProjectID() != other.ID || !m.newConversationOpen() {
 		t.Fatal("project changed without keeping the new session page")

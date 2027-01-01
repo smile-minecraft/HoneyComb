@@ -974,15 +974,24 @@ func (m *Model) conversationComposerView() {
 		m.composerFocus.Set(true)
 	}
 	ui.Row().Label(m.t("Conversation composer")).Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, 0, conversationComposerInset),
+		s.Width(s.Fill), s.NoShrink(true), s.Justify(s.Center), s.Padding(0, conversationComposerInset, 0, conversationComposerInset),
 	).OnFileDrop(m.attachFiles).OnFileDragOver(func(over bool) {
 		m.composerDrop.Set(over)
 	}).Children(func() {
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(12, 16, 10, 18), s.Gap(6), s.Radius(24),
+			s.Width(s.Fill), s.Dynamic(func() s.Attr {
+				if m.newConversationOpen() {
+					return s.MaxWidth(newSessionMaxWidth)
+				}
+				return s.MaxWidth(s.Percent(100))
+			}),
+			s.Padding(14, 16, 10, 18), s.Gap(8), s.Radius(20),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(func() s.Color {
-				if m.composerDrop.Get() || m.composerFocus.Get() {
-					return m.pal.Get().Honey.Alpha(0.65)
+				if m.composerDrop.Get() {
+					return m.pal.Get().Honey.Alpha(0.50)
+				}
+				if m.composerFocus.Get() {
+					return m.pal.Get().Text.Alpha(0.16)
 				}
 				return m.jellySoftBorder()()
 			}),
@@ -1027,7 +1036,6 @@ func (m *Model) conversationComposerView() {
 						m.agentPicker()
 						m.accountPicker()
 						m.optionPickers()
-						m.newConversationWorktreeToggle()
 						m.botEscalatePress()
 					})
 				})
@@ -1047,13 +1055,7 @@ func (m *Model) conversationComposerView() {
 					m.composerImagesRev.Get()
 					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
 				}, submit)
-				send.Style(s.Width(34), s.Height(34), s.Radius(17), s.Background(func() s.Color {
-					m.composerImagesRev.Get()
-					if strings.TrimSpace(draft.Get()) != "" || m.composerHasImages() {
-						return m.pal.Get().Honey.Alpha(0.28).Over(m.pal.Get().Elevated)
-					}
-					return m.pal.Get().Text.Alpha(0.05)
-				}))
+				send.Style(s.Width(30), s.Height(30), s.Radius(15), s.Background(s.Transparent))
 			})
 			m.newConversationWorktreeHint()
 		})

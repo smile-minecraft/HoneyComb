@@ -60,8 +60,6 @@ func TestNewSessionPageDeliversTheModelAndEffortPicked(t *testing.T) {
 	h.offerOption = modelAndEffort
 	openNewSessionPage(t, h)
 
-	h.wantText(AgentModelLabel)
-	h.wantText(AgentEffortLabel)
 	h.wantText("Claude Sonnet")
 	h.wantText("Medium")
 	// The page asks about the project and the agent it names.
@@ -72,12 +70,16 @@ func TestNewSessionPageDeliversTheModelAndEffortPicked(t *testing.T) {
 		t.Fatalf("question = %+v, want the first project and the default agent", got)
 	}
 
+	h.click("Choose agent")
 	h.click("New session agent OpenCode")
 	if len(h.optionRequests) != 2 || h.optionRequests[1].Agent != "opencode" {
 		t.Fatalf("questions = %+v, want the agent picked to be asked about", h.optionRequests)
 	}
+	h.click("Choose model")
 	h.click("New session model GPT 5")
+	h.click("Choose model")
 	h.click("New session effort High")
+	h.click("Close option menu")
 	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
 	h.click(AgentCreateActionLabel)
 	h.tt.Advance(time.Second)
@@ -128,7 +130,9 @@ func TestNewSessionPageCancelRestoresWhatItChanged(t *testing.T) {
 	h.offerOption = modelAndEffort
 	openNewSessionPage(t, h)
 
+	h.click("Choose project")
 	h.click("New session project Blog")
+	h.click("Choose model")
 	h.click("New session model GPT 5")
 	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
 	h.click("Cancel new session")
@@ -206,9 +210,9 @@ func TestNewSessionPageSaysWhichChoiceTheAgentDoesNotOffer(t *testing.T) {
 	}
 	openNewSessionPage(t, h)
 
-	h.wantText(AgentModelLabel)
+	h.wantText("Claude Sonnet")
+	h.click("Choose model")
 	h.wantText("GPT 5")
-	h.wantText(AgentEffortLabel)
 	h.wantText(AgentEffortAbsentNotice)
 	h.wantNoText("High")
 }
@@ -256,11 +260,14 @@ func TestNewSessionUsesProviderOptionIDs(t *testing.T) {
 		return o, e
 	}
 	openNewSessionPage(t, h)
+	h.click("Choose model")
 	h.click("New session model GPT 5")
 	if got := h.optionRequests[len(h.optionRequests)-1].Options["provider_model"]; got != "gpt" {
 		t.Fatalf("model refresh = %q", got)
 	}
+	h.click("Choose model")
 	h.click("New session effort High")
+	h.click("Close option menu")
 	fillPairingField(t, h.tt, AgentTitleLabel, "Test")
 	h.click(AgentCreateActionLabel)
 	h.tt.Advance(time.Second)
@@ -291,6 +298,7 @@ func TestPairedSessionWithoutCatalogAcceptsExplicitIDs(t *testing.T) {
 	h := chatHarness(t)
 	h.optionErr = app.ErrAgentOptionsUnsupported
 	openNewSessionPage(t, h)
+	h.click("Choose agent")
 	h.click("New session agent OpenCode")
 	fillPairingField(t, h.tt, "Model ID", "custom")
 	fillPairingField(t, h.tt, "Reasoning effort ID", "high")
