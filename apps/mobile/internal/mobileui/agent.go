@@ -67,7 +67,7 @@ const (
 	AgentOptionsLoadingNotice = "Reading the models of this agent..."
 	// AgentOptionsUnsupportedNotice explains a broker that offers no model and
 	// no effort to pick.
-	AgentOptionsUnsupportedNotice = "This broker offers no model or reasoning effort to pick."
+	AgentOptionsUnsupportedNotice = "Live options are unavailable. Leave blank to use agent defaults."
 	// AgentModelAbsentNotice explains an agent that offers no model to pick.
 	AgentModelAbsentNotice = "This agent offers no model to pick."
 	// AgentEffortAbsentNotice explains an agent that offers no reasoning effort.
@@ -185,6 +185,7 @@ type newSessionForm struct {
 	// no options to offer at all.
 	loading     bool
 	unsupported bool
+	history     bool
 	// before is what the page showed when it opened, which Cancel puts back.
 	before newSessionPicks
 }
@@ -1079,8 +1080,15 @@ func (m *Model) newSessionOptionPickers() {
 		ui.Text(AgentOptionsLoadingNotice).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
 		return
 	}
+	if m.newSession.history {
+		ui.Text("Previously used in this project").Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+	}
 	if m.newSession.unsupported {
 		ui.Text(AgentOptionsUnsupportedNotice).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+		if m.newSession.agent.Get() != "" {
+			m.manualSessionOption("Model ID", m.newSession.model)
+			m.manualSessionOption("Reasoning effort ID", m.newSession.effort)
+		}
 		return
 	}
 	model, hasModel := m.sessionOption(app.SessionOptionModel)
@@ -1103,11 +1111,20 @@ func (m *Model) newSessionOptionPickers() {
 	}
 }
 
+// Manual values are opt-in and only for brokers without an option catalog.
+func (m *Model) manualSessionOption(label string, field *ui.Signal[string]) {
+	ui.TextInput(field).Placeholder(label).Label(label+" field").Style(s.Width(s.Fill), s.MinHeight(44), s.Radius(mobileCornerPill))
+}
+
 // newSessionOptionChoices draws every value one option takes, as the broker
 // listed them.
 func (m *Model) newSessionOptionChoices(option app.SessionOption, prefix string, target *ui.Signal[string]) {
 	for _, choice := range option.Choices {
-		m.newSessionChoice(prefix+choice.Name, choice.Name, choice.Value, target)
+		var after func()
+		if option.Category == app.SessionOptionModel && !m.newSession.history {
+			after = func() { m.newSession.effort.Set(""); m.loadSessionOptions() }
+		}
+		m.newSessionChoiceWith(prefix+choice.Name, choice.Name, choice.Value, target, after)
 	}
 }
 
@@ -1126,10 +1143,14 @@ func (m *Model) sessionOption(category string) (app.SessionOption, bool) {
 func (m *Model) sessionOptionPicks() map[string]string {
 	picks := map[string]string{}
 	if model := strings.TrimSpace(m.newSession.model.Peek()); model != "" {
-		picks[app.SessionOptionModel] = model
+		if opt, ok := m.sessionOption(app.SessionOptionModel); ok {
+			picks[opt.ID] = model
+		}
 	}
 	if effort := strings.TrimSpace(m.newSession.effort.Peek()); effort != "" {
-		picks[app.SessionOptionThoughtLevel] = effort
+		if opt, ok := m.sessionOption(app.SessionOptionThoughtLevel); ok {
+			picks[opt.ID] = effort
+		}
 	}
 	return picks
 }
@@ -1141,6 +1162,8 @@ func (m *Model) sessionOptionPicks() map[string]string {
 func (m *Model) loadSessionOptions() {
 	asked := m.newSession.asked + 1
 	m.newSession.asked = asked
+	m.newSession.history = false
+	m.newSession.err.Set("")
 	run := m.opts.AgentOptions
 	project := strings.TrimSpace(m.newSession.project.Peek())
 	if run == nil || project == "" {
@@ -1170,10 +1193,10 @@ func (m *Model) loadSessionOptions() {
 				m.newSession.unsupported = false
 				m.takeSessionOptions(offered)
 			case errors.Is(err, app.ErrAgentOptionsUnsupported) || isMethodNotFound(err):
-				m.newSession.unsupported = true
-				m.newSession.offered = nil
-				m.newSession.model.Set("")
-				m.newSession.effort.Set("")
+				prior := previousSessionOptions(m.ctl.Agent().Sessions(), req)
+				m.newSession.history = len(prior) > 0
+				m.newSession.unsupported = len(prior) == 0
+				m.takeSessionOptions(prior)
 			default:
 				m.newSession.offered = nil
 				m.newSession.err.Set(AgentOptionsFailedNotice)
@@ -1246,13 +1269,6 @@ func (m *Model) agentChoices() {
 	}
 }
 
-// newSessionChoice draws one option of a picker in the new session page. The
-// chosen one carries a filled ring, so the operator reads the pick without a
-// system control.
-func (m *Model) newSessionChoice(label, text, value string, target *ui.Signal[string]) {
-	m.newSessionChoiceWith(label, text, value, target, nil)
-}
-
 // newSessionChoiceWith draws one option and runs after once it is picked, for
 // the pickers whose pick changes what else the page offers.
 func (m *Model) newSessionChoiceWith(label, text, value string, target *ui.Signal[string], after func()) {
@@ -1275,6 +1291,9 @@ func (m *Model) newSessionChoiceWith(label, text, value string, target *ui.Signa
 		ui.Text(text).Style(s.FontSize(14), s.TextColor(m.tok(app.TokenTextPrimary)), s.MaxLines(2), s.Grow(1))
 	})
 	row.OnClick(func() {
+		if m.newSession.busy.Peek() {
+			return
+		}
 		target.Set(value)
 		if after != nil {
 			after()
@@ -1294,7 +1313,7 @@ func (m *Model) newSessionActions() {
 		ui.Button("Cancel").
 			Label("Cancel new session").
 			Style(s.MinHeight(44)).
-			OnClick(m.cancelNewSession)
+			Disabled(m.newSession.busy.Get).OnClick(m.cancelNewSession)
 		ui.Box().Style(s.Grow(1))
 		ui.Button(func() string {
 			if m.newSession.busy.Get() {
@@ -1310,7 +1329,7 @@ func (m *Model) newSessionActions() {
 			}).
 			Disabled(func() bool {
 				m.rev.Get()
-				return m.newSession.busy.Get() || !projectListed(m.ctl.Agent().Projects(), m.newSession.project.Get())
+				return m.newSession.loading || m.newSession.busy.Get() || !projectListed(m.ctl.Agent().Projects(), m.newSession.project.Get())
 			}).
 			Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
 			OnClick(m.createSession)
@@ -1320,6 +1339,9 @@ func (m *Model) newSessionActions() {
 // cancelNewSession leaves the page without opening anything: what was picked
 // before it opened comes back, and a question that is still out is dropped.
 func (m *Model) cancelNewSession() {
+	if m.newSession.busy.Peek() {
+		return
+	}
 	m.newSession.asked++
 	before := m.newSession.before
 	m.newSession.open.Set(false)
@@ -1341,7 +1363,7 @@ func (m *Model) cancelNewSession() {
 // conversation that was opened is shown once it stands.
 func (m *Model) createSession() {
 	run := m.opts.CreateSession
-	if run == nil || m.newSession.busy.Peek() {
+	if run == nil || m.newSession.loading || m.newSession.busy.Peek() {
 		return
 	}
 	req := app.CreateRequest{
@@ -1360,6 +1382,16 @@ func (m *Model) createSession() {
 	// Only the values the agent offered go with the session: a pick it does
 	// not list any more never reaches the broker.
 	req.Options = app.PickedOptions(m.newSession.offered, m.sessionOptionPicks())
+	if m.newSession.unsupported && req.Agent != "" {
+		for key, value := range map[string]string{app.SessionOptionModel: m.newSession.model.Peek(), app.SessionOptionThoughtLevel: m.newSession.effort.Peek()} {
+			if value = strings.TrimSpace(value); value != "" {
+				if req.Options == nil {
+					req.Options = map[string]string{}
+				}
+				req.Options[key] = value
+			}
+		}
+	}
 	m.newSession.err.Set("")
 	m.newSession.busy.Set(true)
 	m.opts.Async(func() {
@@ -1773,4 +1805,30 @@ func agentErrorNotice(err error, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+// A paired gateway may restrict live probes to the desktop. Offer only values
+// already visible in this project's default-account conversations, never infer
+// the identity of an unspecified agent or auto-select a historical value.
+func previousSessionOptions(sessions []client.Session, req app.SessionOptionsRequest) []app.SessionOption {
+	if req.Agent == "" || req.ProjectID == "" {
+		return nil
+	}
+	var options []app.SessionOption
+	for _, id := range []string{app.SessionOptionModel, app.SessionOptionThoughtLevel} {
+		option := app.SessionOption{ID: id, Category: id}
+		for _, session := range sessions {
+			if session.ProjectID != req.ProjectID || session.Agent != req.Agent || session.Account != "" || session.BotID != "" {
+				continue
+			}
+			v := strings.TrimSpace(session.Options[id])
+			if _, ok := option.Choice(v); v != "" && !ok {
+				option.Choices = append(option.Choices, app.SessionOptionChoice{Value: v, Name: v})
+			}
+		}
+		if len(option.Choices) > 0 {
+			options = append(options, option)
+		}
+	}
+	return options
 }

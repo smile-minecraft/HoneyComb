@@ -246,3 +246,58 @@ func TestNewSessionPageSaysWhenTheOptionsCouldNotBeRead(t *testing.T) {
 		t.Fatalf("options = %+v, want none: the broker offered nothing to pick", h.created[0].Options)
 	}
 }
+
+func TestNewSessionUsesProviderOptionIDs(t *testing.T) {
+	h := chatHarness(t)
+	h.offerOption = func(r app.SessionOptionsRequest) ([]app.SessionOption, error) {
+		o, e := modelAndEffort(r)
+		o[0].ID = "provider_model"
+		o[1].ID = "reasoning_effort"
+		return o, e
+	}
+	openNewSessionPage(t, h)
+	h.click("New session model GPT 5")
+	if got := h.optionRequests[len(h.optionRequests)-1].Options["provider_model"]; got != "gpt" {
+		t.Fatalf("model refresh = %q", got)
+	}
+	h.click("New session effort High")
+	fillPairingField(t, h.tt, AgentTitleLabel, "Test")
+	h.click(AgentCreateActionLabel)
+	h.tt.Advance(time.Second)
+	if len(h.created) != 1 || h.created[0].Options["provider_model"] != "gpt" || h.created[0].Options["reasoning_effort"] != "high" {
+		t.Fatalf("created = %+v", h.created)
+	}
+}
+
+func TestNewSessionHistoryScopedToProjectAndAgent(t *testing.T) {
+	rows := testSessions()
+	rows[0].Agent = "opencode"
+	rows[0].Options = map[string]string{"model": "local"}
+	rows[1].Agent = "opencode"
+	rows[1].ProjectID = "other"
+	rows[1].Options = map[string]string{"model": "wrong"}
+	req := app.SessionOptionsRequest{Agent: "opencode", ProjectID: rows[0].ProjectID}
+	opts := previousSessionOptions(rows, req)
+	if len(opts) != 1 || len(opts[0].Choices) != 1 || opts[0].Choices[0].Value != "local" || opts[0].Current != "" {
+		t.Fatalf("unexpected history %+v", opts)
+	}
+	req.Agent = "claude"
+	if len(previousSessionOptions(rows, req)) != 0 {
+		t.Fatal("leaked across agents")
+	}
+}
+
+func TestPairedSessionWithoutCatalogAcceptsExplicitIDs(t *testing.T) {
+	h := chatHarness(t)
+	h.optionErr = app.ErrAgentOptionsUnsupported
+	openNewSessionPage(t, h)
+	h.click("New session agent OpenCode")
+	fillPairingField(t, h.tt, "Model ID", "custom")
+	fillPairingField(t, h.tt, "Reasoning effort ID", "high")
+	fillPairingField(t, h.tt, AgentTitleLabel, "Test")
+	h.click(AgentCreateActionLabel)
+	h.tt.Advance(time.Second)
+	if len(h.created) != 1 || h.created[0].Options["model"] != "custom" || h.created[0].Options["thought_level"] != "high" {
+		t.Fatalf("created = %+v", h.created)
+	}
+}

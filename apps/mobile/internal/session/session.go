@@ -854,6 +854,9 @@ func pickedOptions(picks map[string]string) map[string]string {
 // such method answers ErrAgentOptionsUnsupported, which the new session page
 // says out loud instead of showing pickers nobody filled.
 func (s *Session) AgentOptions(ctx context.Context, request app.SessionOptionsRequest) ([]app.SessionOption, error) {
+	if strings.TrimSpace(request.Agent) == "" {
+		return nil, app.ErrAgentOptionsUnsupported
+	}
 	rctx, cancel := rpcContext(ctx)
 	defer cancel()
 	offered, err := s.rc.AgentOptions(rctx, client.AgentOptionsParams{

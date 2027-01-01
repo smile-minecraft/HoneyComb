@@ -93,6 +93,16 @@ func (m *Model) addProject() {
 // by its first message, which also names it, so a conversation nobody wrote in
 // never leaves a row behind.
 func (m *Model) startNewSession() error {
+	if !m.newConversationOpen() {
+		m.sessionReturn.project = m.shell.Rail().ActiveProjectID()
+		m.sessionReturn.row = m.shell.Sidebar().SelectedID()
+		m.sessionReturn.bot = m.shell.Rail().Mode() == rail.ModeBotDM
+	}
+	m.closeUsagePage()
+	return m.enterSessionDraft()
+}
+
+func (m *Model) enterSessionDraft() error {
 	if m.shell.Rail().Mode() != rail.ModeProject {
 		if _, err := m.shell.ToggleBotDM(); err != nil {
 			return err

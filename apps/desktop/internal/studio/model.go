@@ -127,7 +127,11 @@ type Model struct {
 	// closes the shell of another conversation.
 	terms map[string]*terminalSession
 	// worktree is the Own working copy switch and the check behind it.
-	worktree worktreeUI
+	worktree      worktreeUI
+	sessionReturn struct {
+		project, row string
+		bot          bool
+	}
 	// worktreeDelete is the question about the copy of a session being deleted.
 	worktreeDelete worktreeDeleteUI
 	// accounts is every agent account the daemon reported, what the settings

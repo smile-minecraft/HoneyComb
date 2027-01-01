@@ -357,12 +357,19 @@ func (m *Model) conversationStreamView() {
 		s.Position(s.Absolute), s.Left(0), s.Right(0),
 		s.Top(stage.HeaderHeight), s.Bottom(0),
 	).Children(func() {
-		m.conversationScrollView()
-		m.sessionRunView()
+		ui.DynamicOn(m.newConversationOpen, func(fresh bool) {
+			if fresh {
+				m.sessionStartView()
+				return
+			}
+			m.conversationScrollView()
+			m.sessionRunView()
+		})
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
 			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
 				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		ui.Show(func() bool { return !m.noBotOpen() }, m.conversationComposerView)
+		ui.Show(m.newConversationOpen, func() { ui.Box().Style(s.Grow(1)) })
 		m.typingView()
 		// The manual escalate form lies over the conversation while it is open.
 		m.botEscalationFormView()
