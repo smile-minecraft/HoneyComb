@@ -28,11 +28,14 @@ func TestDefaultConfigShipsAppearanceDefaults(t *testing.T) {
 	if settings.UIScale != 1.0 {
 		t.Fatalf("default ui scale = %v, want 1.0", settings.UIScale)
 	}
-	if settings.UIFontFamily != "system-ui" {
-		t.Fatalf("default ui font = %q, want %q", settings.UIFontFamily, "system-ui")
+	if settings.UIFontFamily != "Inter" {
+		t.Fatalf("default ui font = %q, want %q", settings.UIFontFamily, "Inter")
 	}
-	if settings.CodeFontFamily != "JetBrains Mono" || settings.TerminalFontFamily != "JetBrains Mono" {
+	if settings.CodeFontFamily != "Fira Code" || settings.TerminalFontFamily != "Fira Code" {
 		t.Fatalf("default code and terminal fonts = %q and %q", settings.CodeFontFamily, settings.TerminalFontFamily)
+	}
+	if !settings.CodeLigaturesEnabled() {
+		t.Fatal("default code ligatures must be enabled")
 	}
 	if settings.UIFontSize != 13 || settings.CodeFontSize != 12 || settings.TerminalFontSize != 12 {
 		t.Fatalf("default font sizes = %d, %d, %d", settings.UIFontSize, settings.CodeFontSize, settings.TerminalFontSize)
@@ -90,6 +93,9 @@ func TestLegacyConfigLoadsWithSafeAppearanceDefaults(t *testing.T) {
 	if !settings.BackgroundRunEnabled() {
 		t.Fatal("a legacy file must keep the menu bar residency the app ships with")
 	}
+	if !settings.CodeLigaturesEnabled() {
+		t.Fatal("a legacy file must default code ligatures to enabled")
+	}
 	if settings.OnboardingCompleted {
 		t.Fatal("a legacy file must still open the welcome wizard once")
 	}
@@ -145,6 +151,7 @@ func TestConfigRoundTripsAppearanceThroughJSON(t *testing.T) {
 	cfg.Settings.UIFontSize = 15
 	cfg.Settings.CodeFontSize = 14
 	cfg.Settings.TerminalFontSize = 16
+	cfg.Settings.CodeLigatures = boolPointer(false)
 	cfg.Settings.BackgroundRun = boolPointer(false)
 	cfg.Settings.OnboardingCompleted = true
 	if err := SaveConfig(path, cfg); err != nil {
@@ -162,7 +169,7 @@ func TestConfigRoundTripsAppearanceThroughJSON(t *testing.T) {
 	}
 	for _, field := range []string{
 		"uiScale", "uiFontFamily", "codeFontFamily", "terminalFontFamily",
-		"uiFontSize", "codeFontSize", "terminalFontSize", "backgroundRun", "onboardingCompleted",
+		"uiFontSize", "codeFontSize", "terminalFontSize", "codeLigatures", "backgroundRun", "onboardingCompleted",
 	} {
 		if _, ok := document.Settings[field]; !ok {
 			t.Fatalf("the saved config is missing the %q field", field)
@@ -177,6 +184,9 @@ func TestConfigRoundTripsAppearanceThroughJSON(t *testing.T) {
 	}
 	if loaded.Settings.BackgroundRunEnabled() {
 		t.Fatal("background running must stay off after a round trip")
+	}
+	if loaded.Settings.CodeLigaturesEnabled() {
+		t.Fatal("code ligatures must stay off after a round trip")
 	}
 	if !loaded.Settings.OnboardingCompleted {
 		t.Fatal("the onboarding flag must survive a round trip")

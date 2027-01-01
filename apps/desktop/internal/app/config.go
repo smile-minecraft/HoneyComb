@@ -63,10 +63,15 @@ const (
 	UIScaleStep = 0.10
 
 	// DefaultUIFontFamily, DefaultCodeFontFamily and DefaultTerminalFontFamily
-	// are the font families a fresh install starts from.
-	DefaultUIFontFamily       = "system-ui"
-	DefaultCodeFontFamily     = "JetBrains Mono"
-	DefaultTerminalFontFamily = "JetBrains Mono"
+	// are the font families a fresh install starts from. Studio bundles Latin
+	// subsets of Inter and Fira Code inside apps/desktop and falls back to OS
+	// CJK and Emoji faces at render time.
+	DefaultUIFontFamily       = "Inter"
+	DefaultCodeFontFamily     = "Fira Code"
+	DefaultTerminalFontFamily = "Fira Code"
+	// DefaultCodeLigatures turns programming ligatures on in code and diff
+	// views while the terminal always keeps them off for grid alignment.
+	DefaultCodeLigatures = true
 
 	// DefaultUIFontSize is the interface font size in points.
 	DefaultUIFontSize = 13
@@ -128,6 +133,10 @@ type SettingsConfig struct {
 	UIFontSize       int `json:"uiFontSize"`
 	CodeFontSize     int `json:"codeFontSize"`
 	TerminalFontSize int `json:"terminalFontSize"`
+	// CodeLigatures enables OpenType programming ligatures (calt/liga) in code
+	// and diff views. A nil pointer means the field was never written and
+	// normalizes to DefaultCodeLigatures.
+	CodeLigatures *bool `json:"codeLigatures,omitempty"`
 	// BackgroundRun keeps the app resident in the menu bar when the window
 	// closes. A nil pointer means the field was never written and normalizes to
 	// DefaultBackgroundRun.
@@ -155,6 +164,15 @@ func (s SettingsConfig) BackgroundRunEnabled() bool {
 	return *s.BackgroundRun
 }
 
+// CodeLigaturesEnabled reports whether programming ligatures are enabled in
+// code and diff views, treating an unset field as DefaultCodeLigatures.
+func (s SettingsConfig) CodeLigaturesEnabled() bool {
+	if s.CodeLigatures == nil {
+		return DefaultCodeLigatures
+	}
+	return *s.CodeLigatures
+}
+
 // normalize folds every settings field into its supported range so a
 // hand-edited, truncated or legacy settings file always yields usable values.
 func (s SettingsConfig) normalize() SettingsConfig {
@@ -168,6 +186,7 @@ func (s SettingsConfig) normalize() SettingsConfig {
 	s.UIFontSize = clampFontSize(s.UIFontSize, MinUIFontSize, MaxUIFontSize, DefaultUIFontSize)
 	s.CodeFontSize = clampFontSize(s.CodeFontSize, MinCodeFontSize, MaxCodeFontSize, DefaultCodeFontSize)
 	s.TerminalFontSize = clampFontSize(s.TerminalFontSize, MinTerminalFontSize, MaxTerminalFontSize, DefaultTerminalFontSize)
+	s.CodeLigatures = normalizeBoolDefault(s.CodeLigatures, DefaultCodeLigatures)
 	s.BackgroundRun = normalizeBackgroundRun(s.BackgroundRun)
 	s.Locale = normalizeLocale(s.Locale)
 	s.UserAvatar = normalizeUserAvatar(s.UserAvatar)
@@ -276,7 +295,13 @@ func clampFontSize(size, min, max, fallback int) int {
 // normalizeBackgroundRun returns an owned pointer to the background running
 // flag, defaulting an unset field to the shipped behaviour.
 func normalizeBackgroundRun(value *bool) *bool {
-	enabled := DefaultBackgroundRun
+	return normalizeBoolDefault(value, DefaultBackgroundRun)
+}
+
+// normalizeBoolDefault returns an owned pointer to a boolean setting, using
+// fallback when the field was not persisted.
+func normalizeBoolDefault(value *bool, fallback bool) *bool {
+	enabled := fallback
 	if value != nil {
 		enabled = *value
 	}
@@ -286,6 +311,7 @@ func normalizeBackgroundRun(value *bool) *bool {
 // defaultSettingsConfig is the settings block a fresh install starts from.
 func defaultSettingsConfig() SettingsConfig {
 	background := DefaultBackgroundRun
+	codeLigatures := DefaultCodeLigatures
 	return SettingsConfig{
 		UIScale:             DefaultUIScale,
 		UIFontFamily:        DefaultUIFontFamily,
@@ -294,6 +320,7 @@ func defaultSettingsConfig() SettingsConfig {
 		UIFontSize:          DefaultUIFontSize,
 		CodeFontSize:        DefaultCodeFontSize,
 		TerminalFontSize:    DefaultTerminalFontSize,
+		CodeLigatures:       &codeLigatures,
 		BackgroundRun:       &background,
 		OnboardingCompleted: false,
 		Locale:              DefaultLocale,

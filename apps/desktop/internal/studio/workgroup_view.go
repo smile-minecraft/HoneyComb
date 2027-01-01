@@ -139,7 +139,7 @@ func (m *Model) activityRow(step protocol.TurnWorkStep) {
 			if step.DurationMs < 1000 {
 				duration = fmt.Sprintf("%d ms", step.DurationMs)
 			}
-			ui.Text(duration).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			ui.Text(duration).Style(m.metaText(), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 		}
 	})
 }

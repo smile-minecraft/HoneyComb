@@ -220,17 +220,17 @@ func TestFontSizeStepperTakesTypedAndSteppedPoints(t *testing.T) {
 // fixed-column ones first for the code and terminal roles.
 func TestFontFamiliesOfferMonospacedFirstAndFilterBySearch(t *testing.T) {
 	installedTestFamilies(t)
-	if got := fontChoices(app.FontRoleUI, ""); !slices.Equal(got, []string{"Helvetica Neue", "Menlo", "Inter", "JetBrains Mono"}) {
-		t.Errorf("families for the interface text = %q, want them all in the order the system lists them", got)
+	if got := fontChoices(app.FontRoleUI, ""); !slices.Equal(got, []string{"Inter", "system-ui", "Helvetica Neue", "Menlo", "JetBrains Mono"}) {
+		t.Errorf("families for the interface text = %q, want bundled and system-ui first", got)
 	}
-	if got := fontChoices(app.FontRoleCode, ""); !slices.Equal(got, []string{"Menlo", "JetBrains Mono", "Helvetica Neue", "Inter"}) {
-		t.Errorf("families for the code = %q, want the monospaced ones first", got)
+	if got := fontChoices(app.FontRoleCode, ""); !slices.Equal(got, []string{"Fira Code", "monospace", "Menlo", "JetBrains Mono", "Helvetica Neue", "Inter"}) {
+		t.Errorf("families for the code = %q, want bundled, monospace, then monospaced ones first", got)
 	}
 	if got := fontChoices(app.FontRoleUI, " MeN "); !slices.Equal(got, []string{"Menlo"}) {
 		t.Errorf("families matching %q = %q, want only Menlo", " MeN ", got)
 	}
-	if got := fontChoices(app.FontRoleTerminal, "mono"); !slices.Equal(got, []string{"JetBrains Mono"}) {
-		t.Errorf("terminal families matching mono = %q, want only JetBrains Mono", got)
+	if got := fontChoices(app.FontRoleTerminal, "mono"); !slices.Equal(got, []string{"monospace", "JetBrains Mono"}) {
+		t.Errorf("terminal families matching mono = %q, want monospace then JetBrains Mono", got)
 	}
 	if got := fontChoices(app.FontRoleUI, "no such family"); len(got) != 0 {
 		t.Errorf("families matching nothing = %q, want none", got)
@@ -287,6 +287,26 @@ func TestFontFamilyMenuFiltersAndAppliesTheFamilyPressed(t *testing.T) {
 	tt.Frame()
 	if got := model.appearance().CodeFontFamily; got != app.DefaultCodeFontFamily {
 		t.Errorf("code family = %q, a query must not change the font", got)
+	}
+	// Close the menu before clicking other controls.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	// One-click revert to system default and back to bundled default.
+	reveal(t, tt, "Settings body", "Use system default for Interface text")
+	press(t, tt, "Use system default for Interface text")
+	if got := model.appearance().UIFontFamily; got != systemUIFallback {
+		t.Errorf("after system default button, ui family = %q, want %q", got, systemUIFallback)
+	}
+	reveal(t, tt, "Settings body", "Reset Interface text font to Inter")
+	press(t, tt, "Reset Interface text font to Inter")
+	if got := model.appearance().UIFontFamily; got != app.DefaultUIFontFamily {
+		t.Errorf("after reset button, ui family = %q, want %q", got, app.DefaultUIFontFamily)
+	}
+	// Programming ligatures switch toggles code ligatures.
+	reveal(t, tt, "Settings body", "Toggle code ligatures")
+	press(t, tt, "Toggle code ligatures")
+	if model.appearance().CodeLigatures {
+		t.Error("code ligatures stayed on after toggling switch")
 	}
 }
 

@@ -240,8 +240,8 @@ func TestZoomAndFontsSurviveASettingsRoundTrip(t *testing.T) {
 	}
 	reveal(t, tt, "Settings body", "Choose Search Code and diff fonts")
 	press(t, tt, "Choose Search Code and diff fonts")
-	if got := model.Shell().Appearance().CodeFontFamily; got != "JetBrains Mono" {
-		t.Errorf("code font default = %q, want JetBrains Mono", got)
+	if got := model.Shell().Appearance().CodeFontFamily; got != "Fira Code" {
+		t.Errorf("code font default = %q, want Fira Code", got)
 	}
 }
 
@@ -279,7 +279,8 @@ func TestTerminalAndCodeKeepTheirColumnsWithoutTheFont(t *testing.T) {
 func TestFontMissing(t *testing.T) {
 	installed := map[string]bool{"menlo": true}
 	for family, want := range map[string]bool{
-		"Menlo": false, " menlo ": false, "JetBrains Mono": true, "JetBrains Mono, Menlo": false,
+		"Menlo": false, " menlo ": false, "Inter": false, "Fira Code": false,
+		"JetBrains Mono": true, "JetBrains Mono, Menlo": false,
 		"system-ui": false, "monospace": false, "Fira Code, monospace": false,
 	} {
 		if got := fontMissing(installed, family); got != want {

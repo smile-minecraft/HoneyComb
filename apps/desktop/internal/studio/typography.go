@@ -2,6 +2,7 @@ package studio
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -10,6 +11,16 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
+)
+
+// OpenType feature sets for monospace views. The terminal always disables
+// contextual alternates and ligatures so characters align strictly with the
+// cursor grid; code and diff views follow the user's ligature setting.
+const (
+	terminalFontFeatures     = "calt=0,liga=0"
+	codeLigaturesOnFeatures  = "calt=1,liga=1"
+	codeLigaturesOffFeatures = "calt=0,liga=0"
 )
 
 // appearance reads the live appearance settings and tracks the shell revision,
@@ -50,12 +61,14 @@ func (m *Model) terminalFontSize(px float32) float32 {
 }
 
 // uiFontFamily reports the configured interface font family. When the user
-// keeps the default system-ui family, Studio resolves to the rounded Jelly
-// interface font stack while preserving explicit custom font selections.
+// keeps the bundled default Inter family, Studio appends OS-native CJK and
+// Emoji fallbacks ordered for the active locale. Selecting system-ui reverts
+// directly to the platform UI font; custom installed fonts win verbatim.
 func (m *Model) uiFontFamily() string {
-	family := m.appearance().UIFontFamily
-	if family == "" || family == app.DefaultUIFontFamily {
-		return jellyRoundedFontFamily
+	_ = registerBundledFonts()
+	family := strings.TrimSpace(m.appearance().UIFontFamily)
+	if family == "" || strings.EqualFold(family, assets.BundledUIFontFamily) {
+		return bundledFontStack(assets.BundledUIFontFamily, systemUIFallback, runtime.GOOS, string(m.locale()))
 	}
 	return family
 }
@@ -82,38 +95,54 @@ var installedFamilies = sync.OnceValue(func() map[string]bool {
 })
 
 // fontMissing reports whether installed, the families of the system, has none
-// of the comma-separated families. The generic families always exist.
+// of the comma-separated families. Bundled desktop fonts and the generic
+// families always exist.
 func fontMissing(installed map[string]bool, families string) bool {
 	if len(installed) == 0 {
 		return false
 	}
 	for family := range strings.SplitSeq(families, ",") {
 		family = strings.ToLower(strings.TrimSpace(family))
-		if installed[family] || family == app.DefaultUIFontFamily || family == monospaceFamily {
+		if installed[family] || isBundledFont(family) || family == systemUIFallback || family == monospaceFamily {
 			return false
 		}
 	}
 	return true
 }
 
+// monoFontFamily resolves a code or terminal family with bundled Fira Code
+// getting locale-ordered OS CJK and Emoji fallbacks, while system-default
+// monospace and custom installed fonts stay directly selectable.
+func (m *Model) monoFontFamily(family string) string {
+	_ = registerBundledFonts()
+	trimmed := strings.TrimSpace(family)
+	if trimmed == "" || strings.EqualFold(trimmed, assets.BundledMonoFontFamily) {
+		return bundledFontStack(assets.BundledMonoFontFamily, monospaceFamily, runtime.GOOS, string(m.locale()))
+	}
+	if strings.EqualFold(trimmed, monospaceFamily) {
+		return monospaceFamily
+	}
+	return withMonospace(trimmed)
+}
+
 // codeFontFamily reports the font families the editor draws with, the
 // configured one first.
 func (m *Model) codeFontFamily() string {
-	family := m.appearance().CodeFontFamily
-	if family == "" {
-		family = app.DefaultCodeFontFamily
+	return m.monoFontFamily(m.appearance().CodeFontFamily)
+}
+
+// codeFontFeatures returns the OpenType feature string for code and diff text.
+func (m *Model) codeFontFeatures() string {
+	if m.appearance().CodeLigatures {
+		return codeLigaturesOnFeatures
 	}
-	return withMonospace(family)
+	return codeLigaturesOffFeatures
 }
 
 // terminalFontFamily reports the font families the terminal draws with, the
 // configured one first.
 func (m *Model) terminalFontFamily() string {
-	family := m.appearance().TerminalFontFamily
-	if family == "" {
-		family = app.DefaultTerminalFontFamily
-	}
-	return withMonospace(family)
+	return m.monoFontFamily(m.appearance().TerminalFontFamily)
 }
 
 // uiText styles interface copy at px base size with the configured interface
@@ -127,11 +156,12 @@ func (m *Model) uiText(px float32, extra ...s.Attr) s.Attr {
 }
 
 // codeText styles code copy at px base size with the configured editor font
-// family, following the code font size.
+// family, following the code font size and ligature preference.
 func (m *Model) codeText(px float32, extra ...s.Attr) s.Attr {
 	attrs := []s.Attr{
 		s.Font(func() string { return m.codeFontFamily() }),
 		s.FontSize(func() float32 { return m.codeFontSize(px) }),
+		s.FontFeatures(func() string { return m.codeFontFeatures() }),
 	}
 	return s.Of(append(attrs, extra...)...)
 }
@@ -169,23 +199,26 @@ func (m *Model) uiConstText(px float32, extra ...s.Attr) s.Attr {
 }
 
 // terminalConstText is the constant twin of terminalText for the painter calls
-// that shape a terminal cell; the size and family are resolved eagerly because
-// a shape takes a fixed style.
+// that shape a terminal cell; ligatures are always disabled so wide glyphs and
+// cursor columns stay strictly aligned.
 func (m *Model) terminalConstText(px float32, extra ...s.Attr) s.Attr {
 	attrs := []s.Attr{
 		s.Font(m.terminalFontFamily()),
 		s.FontSize(m.terminalFontSize(px)),
+		s.FontFeatures(terminalFontFeatures),
 		s.SingleLine(true),
 	}
 	return s.Of(append(attrs, extra...)...)
 }
 
 // terminalText styles a terminal cell at px base size with the configured
-// terminal font family, following the terminal font size.
+// terminal font family, following the terminal font size and disabling
+// ligatures for strict column alignment.
 func (m *Model) terminalText(px float32, extra ...s.Attr) s.Attr {
 	attrs := []s.Attr{
 		s.Font(func() string { return m.terminalFontFamily() }),
 		s.FontSize(func() float32 { return m.terminalFontSize(px) }),
+		s.FontFeatures(terminalFontFeatures),
 		s.SingleLine(true),
 	}
 	return s.Of(append(attrs, extra...)...)
@@ -205,5 +238,9 @@ func (m *Model) titleText() s.Attr {
 // editorFont is the font the code editor and the diff view draw with.
 func (m *Model) editorFont() editor.Font {
 	size := m.codeFontSize(app.DefaultCodeFontSize)
-	return editor.Font{Family: m.codeFontFamily(), Size: size}
+	return editor.Font{
+		Family:   m.codeFontFamily(),
+		Size:     size,
+		Features: m.codeFontFeatures(),
+	}
 }
