@@ -720,53 +720,144 @@ func clampFontSize(size, low, high int) int {
 	return size
 }
 
-// fontRoleCard draws one text role inside a clear bordered card: title and
-// size stepper at top, a single searchable font menu in the middle, and a
-// live sample box at the bottom.
+// fontRoleCard draws one text role matching modern editor typography settings:
+// title and short description on the left, compact font picker and size stepper
+// on the right, and a realistic live preview container below.
 func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size func() int, current func() string) {
+	desc := "Everything outside code blocks and the terminal."
+	switch role {
+	case app.FontRoleCode:
+		desc = "Code blocks, diffs, and file previews."
+	case app.FontRoleTerminal:
+		desc = "Integrated shell output and prompts."
+	}
 	ui.Column().Label(title+" font").Style(
-		s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.Radius(12),
+		s.Width(s.Fill), s.Padding(14, 16), s.Gap(12), s.Radius(12),
 		s.Background(m.tok("bgSurface")),
 		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
 				ui.Text(m.tDyn(title)).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-				ui.Show(func() bool { return fontMissing(installedFamilies(), current()) }, func() {
-					ui.Text(func() string {
+				ui.Text(func() string {
+					if fontMissing(installedFamilies(), current()) {
 						return m.tf("%s is not installed, using system font", current())
-					}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					}
+					return desc
+				}).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			})
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Box().Style(s.Width(168), s.NoShrink(true)).Children(func() {
+					m.fontFamilyMenu(title, role, field, current)
+				})
+				low, high := fontSizeRange(role)
+				m.numberStepper(settingsStepper{
+					field:   m.numbers.fontSize(role),
+					label:   title + " font size in points",
+					unit:    "pt",
+					smaller: func() string { return "Smaller " + title + " font" },
+					larger:  func() string { return "Larger " + title + " font" },
+					low:     low,
+					high:    high,
+					value:   size,
+					step:    func(direction int) { m.stepFontSize(role, direction) },
+					commit:  func(points int) { m.setFontSize(role, points) },
 				})
 			})
-			low, high := fontSizeRange(role)
-			m.numberStepper(settingsStepper{
-				field:   m.numbers.fontSize(role),
-				label:   title + " font size in points",
-				unit:    "pt",
-				smaller: func() string { return "Smaller " + title + " font" },
-				larger:  func() string { return "Larger " + title + " font" },
-				low:     low,
-				high:    high,
-				value:   size,
-				step:    func(direction int) { m.stepFontSize(role, direction) },
-				commit:  func(points int) { m.setFontSize(role, points) },
+		})
+		switch role {
+		case app.FontRoleCode:
+			m.codeDiffSampleCard(title, size, current)
+		case app.FontRoleTerminal:
+			m.terminalSampleCard(title, size, current)
+		default:
+			m.interfaceSampleCard(title, size)
+		}
+	})
+}
+
+func (m *Model) interfaceSampleCard(title string, size func() int) {
+	ui.Column().Label(title+" sample").Style(
+		s.Width(s.Fill), s.Padding(12, 14), s.Radius(10),
+		s.Background(m.tok("bgCanvas")),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.Text("Fix the flaky test in surface_test.go and align the header spacing in settingspanel.go before shipping.  蜂巢任務 01").Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.Font(m.uiFontFamily()), s.FontSize(float32(size())), s.LineHeight(1.45), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+		}))
+	})
+}
+
+func (m *Model) codeDiffSampleCard(title string, size func() int, current func() string) {
+	fontAttr := func() s.Attr {
+		return s.Of(s.Font(withMonospace(current())), s.FontSize(float32(size())))
+	}
+	ui.Column().Label(title+" sample").Style(
+		s.Width(s.Fill), s.Radius(10), s.Overflow(s.Clip),
+		s.Background(m.tok("bgCanvas")),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(8, 12), s.Align(s.Center), s.Justify(s.SpaceBetween),
+			s.Background(m.tok("bgElevated")),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			ui.Text("src/formatUser.go").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("textPrimary")))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Text("-1").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("signalRed")))
+				ui.Text("+1").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("statusSuccess")))
 			})
 		})
-		m.fontFamilyMenu(title, role, field, current)
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(10, 12), s.Radius(8),
-			s.Background(m.tok("bgCanvas")),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		).Children(func() {
-			ui.Text("蜂巢任務 01  ·  I l 1  O 0  ·  go test ./...").Label(title + " sample").Style(s.Dynamic(func() s.Attr {
-				family := current()
-				if role == app.FontRoleUI {
-					family = m.uiFontFamily()
-				} else {
-					family = withMonospace(family)
-				}
-				return s.Of(s.Font(family), s.FontSize(float32(size())), s.TextColor(m.tok("textPrimary")))
-			}))
+		line := func(num, code string, bg func() s.Color) {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(2, 12), s.Gap(12), s.Align(s.Center),
+				s.Background(bg),
+			).Children(func() {
+				ui.Text(num).Style(s.Dynamic(fontAttr), s.Width(18), s.TextColor(m.tok("textMuted")))
+				ui.Text(code).Style(s.Dynamic(fontAttr), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textPrimary")))
+			})
+		}
+		transparent := func() s.Color { return s.Transparent }
+		removedBg := func() s.Color { return m.pal.Get().Danger.Alpha(0.14) }
+		addedBg := func() s.Color { return m.pal.Get().Success.Alpha(0.14) }
+		ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0)).Children(func() {
+			line("1", "func formatUser(u User) string {", transparent)
+			line("2", "    return strings.ToUpper(u.Name)", removedBg)
+			line("2", "    return u.Name + \" <\" + u.Email + \">\" // 0O 1lI", addedBg)
+			line("3", "}", transparent)
+		})
+	})
+}
+
+func (m *Model) terminalSampleCard(title string, size func() int, current func() string) {
+	fontAttr := func() s.Attr {
+		return s.Of(s.Font(withMonospace(current())), s.FontSize(float32(size())))
+	}
+	ui.Column().Label(title+" sample").Style(
+		s.Width(s.Fill), s.Padding(12, 14), s.Gap(6), s.Radius(10),
+		s.Background(m.tok("bgCanvas")),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text("→").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("statusSuccess")))
+			ui.Text("honeycomb").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("accentHoney")))
+			ui.Text("git:(main)").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("textMuted")))
+			ui.Text("go test ./...").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("textPrimary")))
+		})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text("ok").Style(s.Dynamic(fontAttr), s.FontWeight(s.Semibold), s.TextColor(m.tok("statusSuccess")))
+			ui.Text("apps/desktop/internal/studio").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("textSecondary")))
+			ui.Text("1.24s").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("textMuted")))
+		})
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text("85 passed").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("statusSuccess")))
+			ui.Text("2 warnings").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("accentHoney")))
+			ui.Text("0 failed").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("textMuted")))
+		})
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text("→").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("statusSuccess")))
+			ui.Text("honeycomb").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("accentHoney")))
+			ui.Box().Style(s.Width(7), s.Height(14), s.Radius(1), s.Background(m.tok("textSecondary")))
 		})
 	})
 }
