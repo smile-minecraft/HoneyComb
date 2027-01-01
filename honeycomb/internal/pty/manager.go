@@ -232,7 +232,7 @@ func (s *Session) deliver(ev Event) bool {
 func (s *Session) pump() {
 	defer close(s.events)
 	for {
-		ev, dropped, ok := s.queue.take()
+		ev, dropped, ok, sealed := s.queue.take()
 		if dropped > 0 {
 			if !s.deliver(Event{Kind: EventTruncated, Dropped: dropped}) {
 				s.dropped.Add(s.queue.discard())
@@ -240,7 +240,7 @@ func (s *Session) pump() {
 			}
 		}
 		if !ok {
-			if s.queue.isSealed() {
+			if sealed {
 				return
 			}
 			<-s.queue.ready

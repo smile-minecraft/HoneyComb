@@ -269,6 +269,9 @@ func (s *Shell) dispatchAction(action string) (KeyResult, error) {
 	case ActionZoomReset:
 		update, err := s.ZoomReset()
 		return KeyResult{Handled: true, Action: action, Scale: update.UIScale}, err
+	case ActionAppearanceEmergencyReset:
+		update, err := s.EmergencyAppearanceReset()
+		return KeyResult{Handled: true, Action: action, Scale: update.UIScale}, err
 	case ActionOpenOnboarding:
 		s.OpenOnboarding()
 		return KeyResult{Handled: true, Action: action}, nil

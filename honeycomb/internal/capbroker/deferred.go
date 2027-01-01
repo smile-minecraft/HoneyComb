@@ -214,6 +214,12 @@ func (f *Firewall) catalog(ctx context.Context, sess SessionContext) (builtins [
 		if readOnlyRole && !tool.ReadOnly {
 			continue
 		}
+		// The ade_* surface belongs to the lead agent of a project, so it is not
+		// even a candidate for any other session: a worker, a bot or a reviewer
+		// cannot find it with honeycomb_tool_search either.
+		if IsADETool(tool.Name) && !adeSessionAllowed(sess) {
+			continue
+		}
 		builtins = append(builtins, exposedTool(tool.Name, tool.Description, tool.InputSchema, tool.ReadOnly))
 	}
 	if f.pool == nil {
@@ -254,11 +260,21 @@ func (f *Firewall) catalog(ctx context.Context, sess SessionContext) (builtins [
 // hiddenTools is the set of upstream tool names deferred exposure withholds from
 // a session right now, so a search can tell an unlock that changed the list from
 // one that did not.
-func (f *Firewall) hiddenTools(sess SessionContext, upstream []catalogTool, deferredServer bool) map[string]struct{} {
-	if !f.deferredExposure(sess, len(upstream), deferredServer) {
-		return nil
-	}
+func (f *Firewall) hiddenTools(sess SessionContext, builtins []ExposedTool, upstream []catalogTool, deferredServer bool) map[string]struct{} {
+	// The ade_* tools are deferred whatever the exposure mode of the session is,
+	// so an unlock of one of them always changes the tool list of a lead agent.
 	hidden := make(map[string]struct{}, len(upstream))
+	for _, tool := range builtins {
+		if IsADETool(tool.Name) {
+			hidden[tool.Name] = struct{}{}
+		}
+	}
+	if !f.deferredExposure(sess, len(upstream), deferredServer) {
+		if len(hidden) == 0 {
+			return nil
+		}
+		return hidden
+	}
 	for _, entry := range upstream {
 		if entry.eager {
 			continue
@@ -393,7 +409,7 @@ func (f *Firewall) toolSearchHandler(ctx context.Context, sess SessionContext, a
 	}
 
 	digest := sessionDigest(sess)
-	hidden := f.hiddenTools(sess, upstream, deferredServer)
+	hidden := f.hiddenTools(sess, builtins, upstream, deferredServer)
 	added := f.deferred.unlock(digest, names)
 	result.Unlocked = added
 	changed := false

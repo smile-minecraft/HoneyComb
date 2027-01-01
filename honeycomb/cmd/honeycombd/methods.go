@@ -184,6 +184,12 @@ func (d *Daemon) registerMethods() error {
 	if err := d.registerSteerMethods(); err != nil {
 		return err
 	}
+	// The unified config of this computer: the four config.* methods any client
+	// reads and writes through the caller scope it was resolved to, and the
+	// ade_* surface the guard rails of the lead agent are wrapped in.
+	if err := d.registerConfigMethods(); err != nil {
+		return err
+	}
 	if err := d.registerMergeTrainMethods(); err != nil {
 		return err
 	}
@@ -239,6 +245,9 @@ func (d *Daemon) handleHealth(_ context.Context, _ json.RawMessage) (any, error)
 // does: closing waits for the requests that run.
 func (d *Daemon) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
 	d.logger.Info("daemon asked to stop")
+	// The config watcher and the plugin hot reload scan stop with the daemon, so
+	// a stopped daemon leaves nothing reading its files.
+	d.closeConfigService()
 	d.stopOnce.Do(func() { close(d.stopAsked) })
 	return map[string]bool{"ok": true}, nil
 }
