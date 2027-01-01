@@ -61,6 +61,10 @@ type Options struct {
 	Process ProcessLimits
 	// HostCall services host.call requests that passed the firewall.
 	HostCall HostCallFunc
+	// Approvals records the binding of each workspace plugin the person at this
+	// computer approved. A nil store means no workspace plugin is approved, so a
+	// reload of one needs a confirmation instead of running unapproved.
+	Approvals *ApprovalStore
 }
 
 // LoadReport summarizes one LoadAll pass.
@@ -121,6 +125,12 @@ type Host struct {
 	plugins map[string]*pluginEntry
 	order   []string
 	closed  bool
+	// generations maps a plugin id to the generation that is serving it, so an
+	// invocation is always tied to the generation it belongs to and a retired
+	// generation stops instead of writing into the one that replaced it.
+	generations map[string]*generation
+	// generationSeq counts up across every reload of the whole host.
+	generationSeq uint64
 }
 
 // NewHost returns a host for the configured roots. The returned host has no
@@ -145,7 +155,8 @@ func NewHost(opts Options) (*Host, error) {
 			Trust:       opts.Trust,
 			Auditor:     auditor,
 		},
-		plugins: make(map[string]*pluginEntry),
+		plugins:     make(map[string]*pluginEntry),
+		generations: make(map[string]*generation),
 	}, nil
 }
 
@@ -261,6 +272,9 @@ func (h *Host) load(ctx context.Context, candidate Candidate) error {
 		state:     StateLoaded,
 		runtime:   runtime,
 	}
+	// Every loaded runtime serves as one generation with its own context, so a
+	// reload replaces a generation instead of sharing one.
+	h.assignGenerationLocked(candidate, runtime)
 	for _, id := range h.order {
 		if id == candidate.ID {
 			return nil
@@ -297,6 +311,12 @@ func (h *Host) prepareRuntime(candidate Candidate) (Runtime, error) {
 func (h *Host) Enable(ctx context.Context, id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.enableLocked(ctx, id)
+}
+
+// enableLocked grants a plugin its permissions, registers its contributions, and
+// starts its runtime. Callers must hold h.mu.
+func (h *Host) enableLocked(ctx context.Context, id string) error {
 	if h.closed {
 		return ErrHostClosed
 	}
@@ -318,6 +338,7 @@ func (h *Host) Enable(ctx context.Context, id string) error {
 			return err
 		}
 		entry.runtime = runtime
+		h.assignGenerationLocked(entry.candidate, runtime)
 	}
 	manifest := entry.candidate.Manifest
 	h.firewall.Grant(id, manifest.Permissions)
@@ -490,11 +511,16 @@ func (h *Host) DispatchEvent(ctx context.Context, kind string, payload json.RawM
 			results = append(results, result)
 			continue
 		}
-		output, err := runtime.Invoke(ctx, Invocation{
+		// The invocation is tied to the generation that is serving the plugin:
+		// a hook that is still running when the plugin is reloaded stops with
+		// the generation it belongs to.
+		callCtx, release := h.invocationContext(ctx, hook.PluginID)
+		output, err := runtime.Invoke(callCtx, Invocation{
 			Kind:    InvocationEvent,
 			Name:    hook.Contribution.Handler,
 			Payload: payload,
 		})
+		release()
 		if err != nil {
 			result.Error = err.Error()
 			results = append(results, result)
@@ -519,7 +545,9 @@ func (h *Host) InvokeCommand(ctx context.Context, commandID string, payload json
 	if err != nil {
 		return nil, err
 	}
-	return runtime.Invoke(ctx, Invocation{
+	callCtx, release := h.invocationContext(ctx, command.PluginID)
+	defer release()
+	return runtime.Invoke(callCtx, Invocation{
 		Kind:    InvocationCommand,
 		Name:    strings.TrimSpace(commandID),
 		Payload: payload,
