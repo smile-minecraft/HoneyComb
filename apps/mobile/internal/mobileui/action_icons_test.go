@@ -13,34 +13,12 @@ import (
 // Studio: the arrow that leaves a conversation and the plus of a new session.
 var companionActionIcons = []string{"arrow-left", "plus"}
 
-// TestCompanionActionIconsAreWhiteStrokesOnADisc proves the companion ships the
-// same white line art on a coloured disc as Studio, so the glyphs hold their
-// contrast on a light phone theme.
-func TestCompanionActionIconsAreWhiteStrokesOnADisc(t *testing.T) {
+func TestCompanionActionIconsUseTransparentLines(t *testing.T) {
 	for _, name := range companionActionIcons {
-		name := name
-		t.Run(name, func(t *testing.T) {
-			data, err := iconAssets.ReadFile("assets/icons/" + name + ".svg")
-			if err != nil {
-				t.Fatalf("companion icon %q is missing: %v", name, err)
-			}
-			svg := string(data)
-			if !strings.Contains(svg, `<circle cx="0" cy="0" r="10.5" fill="#339CFF"/>`) {
-				t.Errorf("icon %q has no coloured disc behind its strokes: %s", name, svg)
-			}
-			if !strings.Contains(svg, `stroke="white"`) {
-				t.Errorf("icon %q is not drawn with white line strokes: %s", name, svg)
-			}
-			if strings.Contains(svg, `stroke="#`) {
-				t.Errorf("icon %q strokes its glyph in colour: %s", name, svg)
-			}
-			if got := strings.Count(svg, `fill="#`); got != 1 {
-				t.Errorf("icon %q has %d coloured fills, want the single disc behind the strokes: %s", name, got, svg)
-			}
-			if loadIconSVG(name) == nil {
-				t.Errorf("icon %q no longer parses as a vector asset", name)
-			}
-		})
+		data, err := iconAssets.ReadFile("assets/icons/" + name + ".svg")
+		if err != nil || loadIconSVG(name) == nil || !strings.Contains(string(data), `stroke="white"`) || strings.Contains(string(data), `fill="#`) {
+			t.Errorf("invalid line icon %s: %v", name, err)
+		}
 	}
 }
 

@@ -15,43 +15,16 @@ import (
 // and the arrows of the browser toolbar.
 var actionIconKeys = []string{"plus", "minus", "multiply", "divide", "arrow-left", "arrow-right"}
 
-// actionIconDisc is the jelly disc every operation glyph is painted on. The
-// disc carries the contrast the white strokes need on a light theme.
-const actionIconDisc = "#339CFF"
-
-// TestActionIconsAreWhiteStrokesOnAColouredDisc proves each operation glyph is
-// minimal white line art over one coloured disc, with no coloured stroke left in
-// the glyph itself, so the lines stay legible on a light ground.
-func TestActionIconsAreWhiteStrokesOnAColouredDisc(t *testing.T) {
+func TestActionIconKeysResolve(t *testing.T) {
 	for _, key := range actionIconKeys {
-		key := key
-		t.Run(key, func(t *testing.T) {
-			if iconSVG(key) == nil {
-				t.Fatalf("icon %q has no embedded asset", key)
-			}
-			data, err := app.ResolveIconSVG(key)
-			if err != nil {
-				t.Fatalf("ResolveIconSVG(%q): %v", key, err)
-			}
-			svg := string(data)
-			if !strings.Contains(svg, `stroke="white"`) {
-				t.Errorf("icon %q does not paint white line strokes: %s", key, svg)
-			}
-			if strings.Contains(svg, `stroke="#`) {
-				t.Errorf("icon %q still strokes its glyph in colour: %s", key, svg)
-			}
-			if got := strings.Count(svg, `fill="#`); got != 1 {
-				t.Errorf("icon %q has %d coloured fills, want the single disc behind the strokes: %s", key, got, svg)
-			}
-			if !strings.Contains(svg, `fill="`+actionIconDisc+`"`) {
-				t.Errorf("icon %q lost its %s disc: %s", key, actionIconDisc, svg)
-			}
-		})
+		if iconSVG(key) == nil || themedIcon(key, "#282633") == nil {
+			t.Errorf("missing icon %s", key)
+		}
 	}
 }
 
 // TestBrowserIconCarriesAWhiteRim proves the browser badge keeps its blue globe
-// and gains the white circular rim the operation glyphs carry.
+// and gains a white circular rim.
 func TestBrowserIconCarriesAWhiteRim(t *testing.T) {
 	data, err := app.ResolveIconSVG("browser")
 	if err != nil {
@@ -91,54 +64,22 @@ func TestColourIconsKeepTheirPalette(t *testing.T) {
 	}
 }
 
-// actionIconLooks measures one disc button in a rendered frame: how many pixels
-// belong to the coloured disc, and how many pixels inside that disc the white
-// strokes lightened.
-func actionIconLooks(picture *image.RGBA, area ui.Rect) (disc, strokes int) {
-	left, top := int(area.X), int(area.Y)
-	right, bottom := int(area.X+area.W), int(area.Y+area.H)
-	minX, minY, maxX, maxY := right, bottom, left, top
-	for y := top; y < bottom; y++ {
-		for x := left; x < right; x++ {
-			if !companionNearHex(picture.RGBAAt(x, y), actionIconDisc, 60) {
-				continue
+// Count high-contrast neutral strokes and reject blue backgrounds.
+func actionIconLooks(picture *image.RGBA, area ui.Rect, dark bool) (blue, ink int) {
+	for y := int(area.Y) + 4; y < int(area.Y+area.H)-4; y++ {
+		for x := int(area.X) + 4; x < int(area.X+area.W)-4; x++ {
+			c := picture.RGBAAt(x, y)
+			if int(c.B)-int(c.R) > 75 {
+				blue++
 			}
-			disc++
-			if x < minX {
-				minX = x
-			}
-			if x > maxX {
-				maxX = x
-			}
-			if y < minY {
-				minY = y
-			}
-			if y > maxY {
-				maxY = y
+			if (dark && c.R > 190 && c.G > 190 && c.B > 190) || (!dark && c.R < 100 && c.G < 100 && c.B < 110) {
+				ink++
 			}
 		}
 	}
-	if disc == 0 {
-		return 0, 0
-	}
-	// The strokes live inside the disc, so the count stays a margin in from the
-	// disc edge where the ground around it could bleed in.
-	inset := (maxX - minX) / 6
-	for y := minY + inset; y <= maxY-inset; y++ {
-		for x := minX + inset; x <= maxX-inset; x++ {
-			pixel := picture.RGBAAt(x, y)
-			if pixel.R >= 190 && pixel.G >= 190 && pixel.B >= 190 {
-				strokes++
-			}
-		}
-	}
-	return disc, strokes
+	return
 }
 
-// TestActionIconsRenderOnBothThemes renders the buttons that show the operation
-// glyphs in the dark and in the light theme and counts what they paint: a
-// coloured disc, and white strokes inside it that keep their contrast instead of
-// dissolving into the light ground.
 func TestActionIconsRenderOnBothThemes(t *testing.T) {
 	model, tt, host := openBrowserPanel(t)
 	model.browserSubmit("example.com")
@@ -163,14 +104,9 @@ func TestActionIconsRenderOnBothThemes(t *testing.T) {
 			picture := tt.Image()
 			for _, name := range []string{"Open a surface", "Back", "Forward"} {
 				area := box(t, tt, name)
-				disc, strokes := actionIconLooks(picture, area)
-				if disc == 0 {
-					t.Errorf("%q paints no coloured disc behind its glyph", name)
-					continue
-				}
-				if strokes == 0 {
-					t.Errorf("%q paints no white line strokes on its disc", name)
-					continue
+				blue, strokes := actionIconLooks(picture, area, tc.dark)
+				if blue != 0 || strokes < 4 {
+					t.Errorf("%s: %d blue pixels, %d contrasting stroke pixels", name, blue, strokes)
 				}
 				if inner := (int(area.W) * 2 / 3) * (int(area.H) * 2 / 3); strokes > inner/2 {
 					t.Errorf("%q paints %d light pixels of %d inside the button: the glyph is a blob rather than a line", name, strokes, inner)

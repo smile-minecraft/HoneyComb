@@ -451,13 +451,7 @@ func TestAgentLogoAliasesAndUnknownIDs(t *testing.T) {
 	}
 }
 
-// actionIconNames are the operation glyphs: the arithmetic symbols and the
-// arrows. They are drawn as minimal white line art over one coloured disc, and
-// it is that disc which holds their contrast on a light theme.
-var actionIconNames = []string{"arrow-left", "arrow-right", "divide", "minus", "multiply", "plus"}
-
-// actionIconDisc is the jelly disc of the operation glyphs.
-const actionIconDisc = `<circle cx="0" cy="0" r="10.5" fill="#339CFF"/>`
+var actionIconNames = []string{"arrow-left", "arrow-right", "divide", "minus", "multiply", "plus", "chevron-up", "chevron-down", "chevron-right"}
 
 // mustIconSVG returns the embedded bytes of one icon, failing the test when the
 // asset is missing.
@@ -470,27 +464,25 @@ func mustIconSVG(t *testing.T, name string) string {
 	return string(data)
 }
 
-// TestActionIconsAreWhiteStrokesOnAColouredDisc proves every operation glyph is
-// white line art on a single coloured disc: no coloured stroke is left inside
-// the glyph, so the lines read against the disc in both themes.
-func TestActionIconsAreWhiteStrokesOnAColouredDisc(t *testing.T) {
-	for _, name := range actionIconNames {
-		name := name
-		t.Run(name, func(t *testing.T) {
-			svg := mustIconSVG(t, name)
-			if !strings.Contains(svg, actionIconDisc) {
-				t.Errorf("icon %q has no coloured disc behind its strokes: %s", name, svg)
+func TestActionIconsUseOriginalLineArt(t *testing.T) {
+	for _, key := range actionIconNames {
+		svg := mustIconSVG(t, key)
+		if !strings.Contains(svg, `stroke="white"`) || !strings.Contains(svg, `fill="none"`) || strings.Contains(svg, `fill="#`) {
+			t.Errorf("%s must have transparent white line art", key)
+		}
+		source := key
+		if key == "chevron-up" {
+			source = "chevron-down"
+		}
+		data, err := svgFS.ReadFile(iconDir + "/source/" + source + ".svg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "<path") && !strings.Contains(svg, strings.TrimSpace(line)) {
+				t.Errorf("%s lost original path %s", key, line)
 			}
-			if !strings.Contains(svg, `stroke="white"`) {
-				t.Errorf("icon %q is not drawn with white line strokes: %s", name, svg)
-			}
-			if strings.Contains(svg, `stroke="#`) {
-				t.Errorf("icon %q strokes its glyph in colour: %s", name, svg)
-			}
-			if got := strings.Count(svg, `fill="#`); got != 1 {
-				t.Errorf("icon %q has %d coloured fills, want the single disc behind the strokes: %s", name, got, svg)
-			}
-		})
+		}
 	}
 }
 
@@ -515,15 +507,15 @@ func TestBrowserIconCarriesAWhiteRim(t *testing.T) {
 // glyphs: the remaining icons keep their full-colour Jelly drawing.
 func TestColourIconsKeepTheirPalette(t *testing.T) {
 	cases := map[string]string{
-		"bell":         "#FFC544",
-		"chevron-down": "#339CFF",
-		"check":        "#22CA91",
-		"close":        "#FF4769",
-		"folder":       "#FFC544",
-		"kanban":       "#FFC544",
-		"search":       "#977AFF",
-		"send":         "#339CFF",
-		"stop":         "#FF4769",
+		"bell": "#FFC544",
+
+		"check":  "#22CA91",
+		"close":  "#FF4769",
+		"folder": "#FFC544",
+		"kanban": "#FFC544",
+		"search": "#977AFF",
+		"send":   "#339CFF",
+		"stop":   "#FF4769",
 	}
 	for name, ink := range cases {
 		name, ink := name, ink
