@@ -306,6 +306,16 @@ func (d *Daemon) acpAgentInfo(state *acpState, entry acp.RegistryEntry) client.A
 		info.SupportsModelSelection = caps.SupportsModelSelection
 		info.SupportsThoughtLevel = caps.SupportsThoughtLevel
 	}
+	// The read model publishes the protocol range the entry declares and the
+	// environment it may set, with every sensitive value masked: the host
+	// negotiates against the first and gates the second, and both are decided
+	// by the declaration instead of by a guessed default.
+	if spec := entry.EffectiveProtocol(); !spec.IsZero() {
+		info.Protocol = spec
+	}
+	if overrides := entry.EffectiveEnvOverrides(); len(overrides) > 0 {
+		info.EnvOverrides = overrides.Redacted()
+	}
 	if entry.Connector != nil {
 		d.connectorInfo(&info, entry)
 	}

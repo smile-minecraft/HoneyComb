@@ -107,6 +107,10 @@ func (d *Daemon) agentFor(id string) (acp.ProviderCapabilities, error) {
 func (d *Daemon) installedAgent(id string, caps acp.ProviderCapabilities) (acp.ProviderCapabilities, error) {
 	entry, err := d.acp.registry.Lookup(id)
 	if err == nil {
+		if override := connectorExecutable(d.cfg.DataDir, id); override != "" {
+			caps.Command, caps.Args = launchCommand(override), append([]string(nil), entry.Args...)
+			return caps, nil
+		}
 		if command, args, ok := entry.ResolveCommand(d.lookPath); ok {
 			caps.Command, caps.Args = launchCommand(command), args
 			return caps, nil

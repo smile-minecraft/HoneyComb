@@ -193,6 +193,53 @@ var verifiedAccountIsolations = map[string]agentAccountIsolation{
 		Source:           "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/config.ts",
 		CredentialSource: "https://github.com/earendil-works/pi/blob/main/packages/ai/src/env-api-keys.ts",
 	},
+	// Qwen Code reads QWEN_HOME as its whole home: settings, credentials and
+	// session history live under it, so one folder is one sign-in. The token
+	// plan variables and the provider keys of the host would answer ahead of
+	// the sign-in stored in the folder, so they are removed.
+	"qwen": {
+		ConfigEnv: "QWEN_HOME",
+		CredentialEnvs: []string{
+			"QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY",
+			"QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY",
+			"QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+			"OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+			"GEMINI_API_KEY",
+		},
+		LoginCommand:     "qwen",
+		LoginHint:        "Run /login, sign in to this account, and close the terminal.",
+		Source:           "https://github.com/QwenLM/qwen-code",
+		CredentialSource: "https://github.com/QwenLM/qwen-code",
+	},
+	// Kimi Code reads KIMI_CODE_HOME for its configuration and credentials.
+	// The key variables of the host would stand in for the sign-in stored in
+	// the folder, so they are removed.
+	"kimi": {
+		ConfigEnv: "KIMI_CODE_HOME",
+		CredentialEnvs: []string{
+			"KIMI_API_KEY", "MOONSHOT_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+			"ANTHROPIC_AUTH_TOKEN",
+		},
+		LoginCommand:     "kimi",
+		LoginHint:        "Run kimi, sign in to this account, and close the terminal.",
+		Source:           "https://github.com/MoonshotAI/kimi-code",
+		CredentialSource: "https://github.com/MoonshotAI/kimi-code",
+	},
+	// Cline keeps its settings under CLINE_DIR and its task data under
+	// CLINE_DATA_DIR, so both point inside the settings folder of the account.
+	// Provider keys of the host would answer ahead of the account sign-in.
+	"cline": {
+		ConfigEnv: "CLINE_DIR",
+		ExtraDirs: []accountDirEnv{{Env: "CLINE_DATA_DIR", Folder: "data"}},
+		CredentialEnvs: []string{
+			"CLINE_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+			"OPENAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY",
+		},
+		LoginCommand:     "cline",
+		LoginHint:        "Run cline, sign in to this account, and close the terminal.",
+		Source:           "https://github.com/cline/cline",
+		CredentialSource: "https://github.com/cline/cline",
+	},
 }
 
 // accountRefusals say why an agent that was checked against its own sources
@@ -868,6 +915,18 @@ func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage
 	// The probes of the agent options are cancelled and waited for, and the
 	// sign-in terminals are closed, before the folder goes.
 	stopping = errors.Join(stopping, store.stopUses(ctx, account.ID), d.closeAccountTerminals(ctx, account.ID))
+	if len(inUse) > 0 {
+		// The notification center keeps one entry about the stop, so a person
+		// who was not looking at the conversation learns why it ended.
+		in := client.NotificationPush{
+			Title: fmt.Sprintf("The account %q was removed", account.Name),
+			Body:  fmt.Sprintf("%d conversation(s) stopped and kept their transcript.", len(inUse)),
+			Level: client.NotificationWarning,
+		}
+		if _, err := d.notify(in); err != nil {
+			d.logger.Warn("could not note the removal of an account in the notification center", daemonlog.ErrorKey, err)
+		}
+	}
 	result := client.AccountRemoveResult{Removed: true, ID: account.ID, Sessions: inUse, Folder: folder}
 	switch {
 	case p.DeleteFolder && stopping != nil:

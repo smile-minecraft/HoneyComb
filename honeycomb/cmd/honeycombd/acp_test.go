@@ -435,3 +435,39 @@ func TestACPClientOptionsIsolateConfigBelowTheDataDir(t *testing.T) {
 		t.Errorf("isolated config %q is not one isolation directory below the temp root", configPath)
 	}
 }
+
+// TestACPReadModelPublishesProtocolRangeAndMaskedEnvOverrides pins that the ACP
+// read model carries the protocol range an agent declares and the environment it
+// may set, with a sensitive value masked and a secret reference kept so the
+// caller knows where the credential lives without reading it.
+func TestACPReadModelPublishesProtocolRangeAndMaskedEnvOverrides(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	state := started.daemon.acp
+	entry := acp.RegistryEntry{
+		ID:          "claude",
+		DisplayName: "Claude Code",
+		Command:     "claude-agent-acp",
+		Protocol:    protocol.ACPProtocolSpec{Min: 1, Max: 2, Preferred: 2},
+		EnvOverrides: protocol.EnvOverrides{
+			"CLAUDE_CONFIG_DIR": {Value: "/tmp/claude"},
+			"ANTHROPIC_API_KEY": {SecretRef: "anthropic.apiKey"},
+		},
+	}
+	info := started.daemon.acpAgentInfo(state, entry)
+	if info.Protocol != entry.Protocol {
+		t.Errorf("Protocol = %+v, want %+v", info.Protocol, entry.Protocol)
+	}
+	if got := info.EnvOverrides["CLAUDE_CONFIG_DIR"].Value; got != protocol.MaskedEnvValue {
+		t.Errorf("CLAUDE_CONFIG_DIR value = %q, want %q", got, protocol.MaskedEnvValue)
+	}
+	credential, ok := info.EnvOverrides["ANTHROPIC_API_KEY"]
+	if !ok {
+		t.Fatal("ANTHROPIC_API_KEY is missing from the read model")
+	}
+	if credential.Value != "" {
+		t.Errorf("ANTHROPIC_API_KEY value = %q, want an empty value", credential.Value)
+	}
+	if credential.SecretRef != "anthropic.apiKey" {
+		t.Errorf("ANTHROPIC_API_KEY secretRef = %q, want %q", credential.SecretRef, "anthropic.apiKey")
+	}
+}
