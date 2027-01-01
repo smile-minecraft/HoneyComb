@@ -172,7 +172,7 @@ func (m *Model) promptPreviewRow(state promptSettingsState) {
 					m.monoText(), s.SingleLine(false), s.Width(s.Fill), s.TextColor(m.tok("textSecondary")),
 				)
 				ui.Text(m.tf("Estimated %d tokens", state.preview.EstimatedTokens)).Style(
-					m.metaText(), s.TextColor(m.tok("textMuted")),
+					m.metaText(), s.FontFeatures("tnum"), s.TextColor(m.tok("textMuted")),
 				)
 			})
 		}

@@ -233,3 +233,10 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 - [貢獻規範與架構標準（CONTRIBUTING.md）](./CONTRIBUTING.md)：純 Go 單向依賴規則、測試與 UI 標準及提交流程。
 - [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)：各版本的發布說明。
 - [授權條款（MIT）](./LICENSE)
+
+## 第三方字體
+
+`HoneyComb Studio`（僅限 `apps/desktop`）內嵌拉丁子集的可變 TTF 字體：**Inter**（介面文字）與 **Fira Code**（程式碼、差異檢視與終端機），繁中、簡中、日文與 Emoji 則回退至作業系統原生字體。兩套字體皆採用 SIL Open Font License 1.1 授權：
+
+- [Inter（SIL OFL 1.1）](./THIRD_PARTY_LICENSES/Inter-OFL.txt)
+- [Fira Code（SIL OFL 1.1）](./THIRD_PARTY_LICENSES/FiraCode-OFL.txt)

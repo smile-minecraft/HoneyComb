@@ -825,7 +825,7 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 					s.TextColor(m.tok("textPrimary"))),
 			)
 			if result.DurationMs > 0 {
-				ui.Text(stage.FormatDuration(result.DurationMs)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(stage.FormatDuration(result.DurationMs)).Style(m.metaText(), s.FontFeatures("tnum"), s.TextColor(m.tok("textMuted")))
 			}
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {

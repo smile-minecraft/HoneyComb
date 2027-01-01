@@ -58,7 +58,7 @@ func (m *Model) magpieStatusSection() {
 				m.settingsHint(m.tf("and %d more cached quota entries.", len(quotas.Quotas)-shown))
 				break
 			}
-			ui.Text(func() string { return m.magpieQuotaSummary(entry) }).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.magpieQuotaSummary(entry) }).Style(m.metaText(), s.FontFeatures("tnum"), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			shown++
 		}
 	})

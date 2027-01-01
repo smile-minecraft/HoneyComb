@@ -1140,6 +1140,10 @@ func (s *Shell) UIScale() float64 { return s.settings.UIScale() }
 // window closes.
 func (s *Shell) BackgroundRun() bool { return s.settings.BackgroundRun() }
 
+// CodeLigatures reports whether programming ligatures are enabled in code and
+// diff views.
+func (s *Shell) CodeLigatures() bool { return s.settings.CodeLigatures() }
+
 // UserAvatar returns the stored avatar reference inside the settings folder,
 // empty while the window shows the default letter avatar.
 func (s *Shell) UserAvatar() string { return s.settings.UserAvatar() }
@@ -1177,6 +1181,12 @@ func (s *Shell) ZoomReset() (AppearanceUpdate, error) {
 // SetFonts replaces the interface, code and terminal fonts and persists them.
 func (s *Shell) SetFonts(fonts FontSettings) (AppearanceUpdate, error) {
 	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetFonts(fonts) })
+}
+
+// SetCodeLigatures toggles programming ligatures in code and diff views and
+// persists the change.
+func (s *Shell) SetCodeLigatures(enabled bool) (AppearanceUpdate, error) {
+	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetCodeLigatures(enabled) })
 }
 
 // SetBackgroundRun turns menu bar residency on or off and persists it.

@@ -488,8 +488,7 @@ func (m *Model) botsEditorView() {
 		ui.TextInput(form.name).Placeholder(m.tDyn("Name")).Label("Bot name").Style(s.MinWidth(0))
 		ui.TextInput(form.description).Placeholder(m.tDyn("One sentence about what the bot is for")).
 			Label("Bot description").Style(s.MinWidth(0))
-		ui.TextInput(form.agent).Placeholder(m.tDyn("Agent id, for example opencode")).
-			Label("Bot agent").Style(s.MinWidth(0))
+		m.botAgentPicker(form)
 		ui.Dynamic(func() {
 			ui.Checkbox(form.enabled, m.t("Enabled"))
 		})
@@ -501,6 +500,47 @@ func (m *Model) botsEditorView() {
 			m.textButtonDyn(m.tDyn("Cancel"), never, m.closeBotEditor).Label("Cancel editing the bot")
 		})
 	})
+}
+
+// botAgentPicker draws the agent a bot runs with: a searchable menu of the
+// agents this computer reported, the installed ones first. The field is the id
+// itself, so an agent the daemon never listed can still be typed in.
+func (m *Model) botAgentPicker(form *botEditor) {
+	if len(m.botAgentOptions("")) == 0 {
+		ui.TextInput(form.agent).Label("Bot agent").Placeholder(m.tDyn("Agent id, for example opencode")).Style(s.MinWidth(0))
+		return
+	}
+	m.settingsPicker(settingsPicker{
+		label:       "Bot agent",
+		placeholder: m.tDyn("Search the agent registry"),
+		empty:       "No matches",
+		options:     m.botAgentOptions,
+		current:     func() string { return strings.TrimSpace(form.agent.Get()) },
+		apply:       func(id string) { form.agent.Set(id) },
+	})
+}
+
+// botAgentOptions are the agents a bot can run with, the installed ones first,
+// matching a search on the id or on the title of the agent.
+func (m *Model) botAgentOptions(search string) []string {
+	needle := strings.ToLower(strings.TrimSpace(search))
+	agents := m.registry.agents.Get()
+	seen := make(map[string]bool, len(agents))
+	options := make([]string, 0, len(agents))
+	for _, installed := range []bool{true, false} {
+		for _, agent := range agents {
+			id := strings.TrimSpace(agent.ID)
+			if agent.Installed != installed || id == "" || seen[id] {
+				continue
+			}
+			if needle != "" && !strings.Contains(strings.ToLower(id+" "+agent.Title()), needle) {
+				continue
+			}
+			seen[id] = true
+			options = append(options, id)
+		}
+	}
+	return options
 }
 
 // botsDeleteConfirmView draws the second answer a deletion waits for: a dialog

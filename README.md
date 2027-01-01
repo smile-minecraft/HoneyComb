@@ -233,3 +233,10 @@ More documentation:
 - [Contributing and Architecture Standards](./CONTRIBUTING.md): Pure-Go multi-module dependency rules, UI standards, and contributor workflow.
 - [Changelog](./CHANGELOG.md): Release notes for every version.
 - [License (MIT)](./LICENSE)
+
+## Third-Party Fonts
+
+`HoneyComb Studio` (`apps/desktop` only) embeds Latin-subset variable TTF versions of **Inter** (UI) and **Fira Code** (code, diffs, and terminal), falling back to operating system CJK and Emoji fonts for Traditional Chinese, Simplified Chinese, Japanese, and emoji glyphs. Both fonts are licensed under the SIL Open Font License 1.1:
+
+- [Inter (SIL OFL 1.1)](./THIRD_PARTY_LICENSES/Inter-OFL.txt)
+- [Fira Code (SIL OFL 1.1)](./THIRD_PARTY_LICENSES/FiraCode-OFL.txt)

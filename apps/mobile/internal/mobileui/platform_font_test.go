@@ -9,7 +9,7 @@ import (
 // appleRoundedStack is the companion stack Apple platforms resolve: the system
 // rounded face for Latin copy, then the Traditional Chinese face, then the
 // generic system fallback.
-const appleRoundedStack = "SF Pro Rounded, PingFang TC, system-ui"
+const appleRoundedStack = "SF Pro Text, PingFang TC, system-ui"
 
 // TestRoundedFontFamiliesPickPlatformBuiltIns pins the stack each platform
 // resolves: Apple hosts use their built-in rounded face, every other host ships
@@ -50,7 +50,7 @@ func TestRoundedFontFamiliesNeedNoFontInstall(t *testing.T) {
 			}
 		}
 		if goos == "darwin" || goos == "ios" {
-			if families[0] != "SF Pro Rounded" {
+			if families[0] != "SF Pro Text" {
 				t.Errorf("roundedFontFamilies(%q) starts with %q, want the built-in rounded face", goos, families[0])
 			}
 			if !strings.Contains(stack, "PingFang TC") {
