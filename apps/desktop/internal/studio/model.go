@@ -273,8 +273,11 @@ type Model struct {
 	// options holds the model and thought level menus below the composer: the
 	// answer of the agent in use, and the values the user picked for it.
 	options optionPicker
-	// fonts holds the custom family fields of the three text roles.
+	// fonts holds the family fields of the three text roles.
 	fonts typographyState
+	// numbers holds the text of the numeric fields of the settings panel: the
+	// three font sizes and the interface zoom.
+	numbers settingsNumbers
 	// daemon records the local honeycombd the Services page reports.
 	daemon daemonState
 	// wizardOpen mirrors the onboarding controller, so the setup wizard can be
@@ -347,6 +350,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		accounts:              newAccountsState(),
 		capabilities:          newCapabilitiesState(),
 		fonts:                 newTypographyState(),
+		numbers:               newSettingsNumbers(),
 		daemon:                newDaemonState(),
 		wizardOpen:            ui.NewSignal(false),
 		inspectorWorkID:       ui.NewSignal(""),

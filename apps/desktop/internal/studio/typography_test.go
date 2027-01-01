@@ -116,7 +116,7 @@ func TestZoomStopsWhereTheWindowHasNoRoom(t *testing.T) {
 	if layout := model.Shell().Layout(); math.Abs(layout.WindowWidth-app.ZoomMinContentWidth) > 1 {
 		t.Errorf("the panes share %.1f px, want the %d they need", layout.WindowWidth, app.ZoomMinContentWidth)
 	}
-	if !tt.HasText("150%") || !hasTextWith(tt, "This window has no room for more.") {
+	if zoomFieldText(t, tt) != "150" || !hasTextWith(tt, "This window has no room for more.") {
 		t.Errorf("the settings do not say the zoom is held (texts %q)", tt.Texts())
 	}
 	if _, ok := tt.Find("Close settings"); !ok {

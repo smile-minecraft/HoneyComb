@@ -623,11 +623,8 @@ func (m *Model) botEditorDialogBody() {
 					Label("Bot system prompt").Style(s.Width(s.Fill), s.MinWidth(0))
 			})
 			m.botEditorField("Domain", "Bot domain", "Optional domain label", form.domain)
-			m.botEditorField("Agent", "Bot agent", "Agent id, for example opencode", form.agent)
 			ui.Dynamic(func() { m.botEditorAgentChoices(form) })
-			m.botEditorField("Account", "Agent account", "Default account", form.account)
 			ui.Dynamic(func() { m.botEditorAccountChoices(form) })
-			m.botEditorField("Model", "Bot model", "Model", form.model)
 			ui.Dynamic(func() { m.botEditorModelChoices(form) })
 			ui.Checkbox(form.enabled, m.t("Enabled")).Label("Bot enabled")
 			if form.editing != "" {
@@ -729,6 +726,10 @@ func (m *Model) botEditorChoices(note string, value *ui.Signal[string], choices 
 					return m.jellySoftBorder()()
 				}),
 			).OnClick(func() {
+				if value == m.botEditorState().agent && picked != value.Peek() {
+					m.botEditorState().account.Set("")
+					m.botEditorState().model.Set("")
+				}
 				value.Set(picked)
 			})
 			m.hoverFill(el, cornerPill)
@@ -746,7 +747,7 @@ func (m *Model) botEditorChoices(note string, value *ui.Signal[string], choices 
 // ones first, as the agent a bot can run with.
 func (m *Model) botEditorAgentChoices(form *botEditorForm) {
 	agents := m.registry.agents.Get()
-	choices := make([]botEditorChoice, 0, len(agents))
+	choices := []botEditorChoice{{Label: botEditorDefaultChoice}}
 	for _, installed := range []bool{true, false} {
 		for _, agent := range agents {
 			if agent.Installed != installed {
@@ -755,6 +756,11 @@ func (m *Model) botEditorAgentChoices(form *botEditorForm) {
 			choices = append(choices, botEditorChoice{Label: agent.Title(), Value: agent.ID, Disabled: !agent.Installed})
 		}
 	}
+	if len(choices) < 2 {
+		m.botEditorField("Agent", "Bot agent", "Agent id, for example opencode", form.agent)
+		return
+	}
+	ui.Text(m.tDyn("Agent")).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 	m.botEditorChoices(botEditorAgentChoicesNote, form.agent, choices)
 }
 
@@ -780,8 +786,10 @@ func (m *Model) botEditorAccountChoices(form *botEditorForm) {
 		}
 	}
 	if len(choices) < 2 {
+		m.botEditorField("Account", "Agent account", "Default account", form.account)
 		return
 	}
+	ui.Text(m.tDyn("Account")).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 	m.botEditorChoices(botEditorAccountChoicesNote, form.account, choices)
 }
 
@@ -795,8 +803,10 @@ func (m *Model) botEditorModelChoices(form *botEditorForm) {
 		choices = append(choices, botEditorChoice{Label: model.Title(), Value: model.ID})
 	}
 	if len(choices) < 2 {
+		m.botEditorField("Model", "Bot model", "Model", form.model)
 		return
 	}
+	ui.Text(m.tDyn("Model")).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 	m.botEditorChoices(botEditorModelChoicesNote, form.model, choices)
 }
 

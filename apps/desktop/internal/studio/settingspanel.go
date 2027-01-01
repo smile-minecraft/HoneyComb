@@ -1,7 +1,7 @@
 package studio
 
 import (
-	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -93,8 +93,9 @@ func settingsPageTitle(id string) string {
 	return "General"
 }
 
-// typographyState holds the custom family fields of the three text roles, so a
-// family typed into a field is applied when its row submits it.
+// typographyState holds the family fields of the three text roles: each searches
+// the installed families and applies the one pressed or the name typed into
+// it.
 type typographyState struct {
 	ui   *ui.Signal[string]
 	code *ui.Signal[string]
@@ -523,17 +524,38 @@ func (m *Model) themeControls() {
 		})
 	})
 }
-func (m *Model) zoomControls() {
 
+// zoomPercent is the interface zoom as the whole percent the settings panel
+// shows: 1.25 is 125.
+func zoomPercent(scale float64) int {
+	return int(math.Round(scale * 100))
+}
+
+// setZoomPercent stores the interface zoom a person typed, as a percentage of
+// the shipped zoom: 125 is 1.25.
+func (m *Model) setZoomPercent(percent int) {
+	m.act(func() error {
+		_, err := m.shell.SetUIScale(float64(percent) / 100)
+		return err
+	})
+}
+
+func (m *Model) zoomControls() {
 	m.settingsCard("Zoom controls", func() {
 		ui.Row().Tooltip(m.tDyn("Shortcuts: Cmd +, Cmd -, Cmd 0")).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(m.tDyn("Interface zoom")).Style(m.uiText(13, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
-			m.textButtonDyn(m.tDyn("Zoom out"), never, func() { m.adjustZoom(-1) }).Label(m.tDyn("Zoom out"))
-			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
-				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
-				s.TextColor(m.tok("textPrimary")),
-			)
-			m.textButtonDyn(m.tDyn("Zoom in"), never, func() { m.adjustZoom(1) }).Label(m.tDyn("Zoom in"))
+			m.numberStepper(settingsStepper{
+				field:   m.numbers.zoom,
+				label:   "Interface zoom percent",
+				unit:    "%",
+				smaller: m.tDyn("Zoom out"),
+				larger:  m.tDyn("Zoom in"),
+				low:     zoomPercent(app.MinUIScale),
+				high:    zoomPercent(app.MaxUIScale),
+				value:   func() int { return zoomPercent(m.read().Zoom()) },
+				step:    m.adjustZoom,
+				commit:  m.setZoomPercent,
+			})
 			m.textButtonDyn(m.tDyn("Reset"), never, func() {
 				m.act(func() error {
 					_, err := m.shell.ZoomReset()
@@ -640,18 +662,51 @@ func (m *Model) setFontFamily(role, family string) {
 	})
 }
 
-// stepFontSize nudges one text role's font size by one point.
-func (m *Model) stepFontSize(role string, direction int) {
+// fontSizeRange is the smallest and the largest size one text role takes, in
+// points.
+func fontSizeRange(role string) (low, high int) {
+	switch role {
+	case app.FontRoleCode:
+		return app.MinCodeFontSize, app.MaxCodeFontSize
+	case app.FontRoleTerminal:
+		return app.MinTerminalFontSize, app.MaxTerminalFontSize
+	default:
+		return app.MinUIFontSize, app.MaxUIFontSize
+	}
+}
+
+// fontSizePoints is the size one text role is set in, in points.
+func fontSizePoints(role string, fonts app.FontSettings) int {
+	switch role {
+	case app.FontRoleCode:
+		return fonts.CodeFontSize
+	case app.FontRoleTerminal:
+		return fonts.TerminalFontSize
+	default:
+		return fonts.UIFontSize
+	}
+}
+
+// setFontSize stores one text role's size in points, held to the range the role
+// takes.
+func (m *Model) setFontSize(role string, points int) {
+	low, high := fontSizeRange(role)
+	points = clampFontSize(points, low, high)
 	m.applyFonts(func(fonts *app.FontSettings) {
 		switch role {
-		case app.FontRoleUI:
-			fonts.UIFontSize = clampFontSize(fonts.UIFontSize+direction, app.MinUIFontSize, app.MaxUIFontSize)
 		case app.FontRoleCode:
-			fonts.CodeFontSize = clampFontSize(fonts.CodeFontSize+direction, app.MinCodeFontSize, app.MaxCodeFontSize)
+			fonts.CodeFontSize = points
 		case app.FontRoleTerminal:
-			fonts.TerminalFontSize = clampFontSize(fonts.TerminalFontSize+direction, app.MinTerminalFontSize, app.MaxTerminalFontSize)
+			fonts.TerminalFontSize = points
+		default:
+			fonts.UIFontSize = points
 		}
 	})
+}
+
+// stepFontSize nudges one text role's font size by one point.
+func (m *Model) stepFontSize(role string, direction int) {
+	m.setFontSize(role, fontSizePoints(role, m.currentFonts())+direction)
 }
 
 // clampFontSize keeps one font size inside its role's range.
@@ -688,11 +743,19 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 					return current()
 				}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
-			m.textButtonDyn(m.tDyn("Smaller"), never, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
-			ui.Text(func() string { return m.tf("%d pt", size()) }).Style(
-				m.metaText(), s.MinWidth(44), s.Justify(s.Center), s.TextColor(m.tok("textSecondary")),
-			)
-			m.textButtonDyn(m.tDyn("Larger"), never, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
+			low, high := fontSizeRange(role)
+			m.numberStepper(settingsStepper{
+				field:   m.numbers.fontSize(role),
+				label:   title + " font size in points",
+				unit:    "pt",
+				smaller: func() string { return "Smaller " + title + " font" },
+				larger:  func() string { return "Larger " + title + " font" },
+				low:     low,
+				high:    high,
+				value:   size,
+				step:    func(direction int) { m.stepFontSize(role, direction) },
+				commit:  func(points int) { m.setFontSize(role, points) },
+			})
 		})
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, option := range m.shell.Settings().FontPresets() {
@@ -705,6 +768,16 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 				}).Label("Use " + option.Label)
 			}
 		})
+		m.fontFamilyMenu(title, role, field, current)
+	})
+}
+
+// fontFamilyMenu draws the family picker of one text role: a field that
+// searches the installed families and applies the one pressed.
+// A system that reports no family keeps the plain field it always had,
+// so the name of a family can still be typed.
+func (m *Model) fontFamilyMenu(title, role string, field *ui.Signal[string], current func() string) {
+	if len(systemFontFamilies()) == 0 {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.TextInput(field).Placeholder(m.tDyn("Custom family name")).
 				OnSubmit(func() { m.setFontFamily(role, field.Peek()) }).
@@ -713,6 +786,18 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 				m.setFontFamily(role, field.Peek())
 			}).Label("Apply the custom " + title + " family")
 		})
+		return
+	}
+	m.settingsPicker(settingsPicker{
+		label:       m.tf("Search %s fonts", m.t(title)),
+		placeholder: m.tDyn("Search fonts"),
+		empty:       "No installed font matches",
+		options:     func(search string) []string { return fontChoices(role, search) },
+		current:     current,
+		apply: func(family string) {
+			m.setFontFamily(role, family)
+			field.Set("")
+		},
 	})
 }
 
