@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -67,6 +68,12 @@ func TestResolveExecutablePrefersNativeBinaryBesideScript(t *testing.T) {
 	shim := filepath.Join(dir, "codex")
 	script := filepath.Join(dir, "node_modules", "@openai", "codex", "bin", "codex.js")
 	native := filepath.Join(dir, "node_modules", "@openai", "codex", "bin", "codex")
+	if runtime.GOOS == "windows" {
+		// Windows starts a program by its extension: the native binary beside
+		// the entry point is codex.exe there, not an extensionless file.
+		shim += ".cmd"
+		native += ".exe"
+	}
 	writeExecutable(t, script, "#!/usr/bin/env node")
 	writeExecutable(t, native, "")
 	writeExecutable(t, shim, "#!/bin/sh\nbasedir=$(dirname $0)\nexec node $basedir/node_modules/@openai/codex/bin/codex.js $@\n")
