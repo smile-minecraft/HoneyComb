@@ -52,6 +52,7 @@ func (w *studioWindow) install() error {
 	if err := w.installTray(); err != nil {
 		return err
 	}
+	w.watchLifecycle()
 	w.window.OnClose(func(e *mygo.CloseEvent) {
 		if e.Quitting {
 			return
@@ -133,6 +134,10 @@ func (w *studioWindow) refreshStatus() {
 			return
 		case <-ticker.C:
 			mygo.RunOnMain(func() {
+				// The window's timer runs whether or not the window is on
+				// screen, which is what lets a page nothing looks at any more
+				// give its web view back while the app sits in the menu bar.
+				w.model.SweepIdle()
 				if state := w.model.ServiceState(); state != last && w.status != nil {
 					last = state
 					w.status.SetLabel(daemonMenuLabel(state))
