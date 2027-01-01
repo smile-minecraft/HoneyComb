@@ -758,12 +758,12 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 					ui.Show(func() bool { return !strings.EqualFold(strings.TrimSpace(current()), systemDefault) }, func() {
 						m.textButtonDyn(m.tDyn("System default"), never, func() {
 							m.setFontFamily(role, systemDefault)
-						}).Label("Use system default for " + title).Style(s.Height(22), s.Padding(0, 8), m.uiText(11, s.FontWeight(s.Medium)))
+						}).Label("Use system default for "+title).Style(s.Height(22), s.Padding(0, 8), m.uiText(11, s.FontWeight(s.Medium)))
 					})
 					ui.Show(func() bool { return !strings.EqualFold(strings.TrimSpace(current()), bundledDefault) }, func() {
 						m.textButtonDyn(func() string { return m.tf("Reset to %s", bundledDefault) }, never, func() {
 							m.setFontFamily(role, bundledDefault)
-						}).Label("Reset " + title + " font to " + bundledDefault).Style(s.Height(22), s.Padding(0, 8), m.uiText(11, s.FontWeight(s.Medium)))
+						}).Label("Reset "+title+" font to "+bundledDefault).Style(s.Height(22), s.Padding(0, 8), m.uiText(11, s.FontWeight(s.Medium)))
 					})
 				})
 				ui.Text(func() string {
