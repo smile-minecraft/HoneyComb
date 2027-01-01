@@ -274,6 +274,49 @@ func TestNaturalExitForgetsSessionAndRunsOnExit(t *testing.T) {
 	}
 }
 
+// TestNaturalExitRaceKeepsExitEvent repeats natural exits for a fixed span so
+// the pump is caught ending while it sits between queue operations. A pump
+// that reads the queue and then asks separately whether it is sealed can miss
+// the exit event pushed just before the seal: its empty take sees nothing, the
+// seal lands before its check, and it closes events without the exit. The loop
+// runs by time rather than by a fixed count so a slow CI host still finishes
+// quickly, while every single exit has to deliver its exit event right away.
+func TestNaturalExitRaceKeepsExitEvent(t *testing.T) {
+	const span = time.Second
+	stop := time.Now().Add(span)
+	guard := time.NewTimer(30 * time.Second)
+	defer guard.Stop()
+	for i := 0; i == 0 || time.Now().Before(stop); i++ {
+		term := newFakeTerminal(7)
+		m := NewManager()
+		m.start = func(*exec.Cmd, uint16, uint16) (ptyHandle, func() (int, error), error) {
+			return term, term.wait, nil
+		}
+		s, err := m.Start(StartRequest{Command: "fake-shell"})
+		if err != nil {
+			t.Fatalf("iteration %d: start: %v", i, err)
+		}
+		term.exit()
+		var exit Event
+		for got := false; !got; {
+			select {
+			case ev, ok := <-s.Events():
+				if !ok {
+					t.Fatalf("iteration %d: events closed without an exit event", i)
+				}
+				if ev.Kind == EventExit {
+					exit, got = ev, true
+				}
+			case <-guard.C:
+				t.Fatalf("iteration %d: timed out waiting for the exit event", i)
+			}
+		}
+		if exit.ExitCode != 7 {
+			t.Fatalf("iteration %d: exit event code = %d, want 7", i, exit.ExitCode)
+		}
+	}
+}
+
 // TestReapClosesIdleSessionsOnly proves that Reap collects quiet sessions past
 // IdleTimeout and leaves a freshly active one alone.
 func TestReapClosesIdleSessionsOnly(t *testing.T) {
