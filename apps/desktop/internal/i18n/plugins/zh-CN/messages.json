@@ -331,6 +331,7 @@
   "Demo mode": "演示模式",
   "Describe the change": "描述这次更改",
   "Describe what you want changed": "描述你想修改的内容",
+  "Describe what you want changed.": "描述你想修改的内容。",
   "Describe what you want changed. The agent works in this project, and asks you first when its own settings say so.": "描述你想修改的内容。代理会在此项目中作业，并依其权限设置在需要时先询问你。",
   "Description": "说明",
   "Detected tools": "检测到的工具",

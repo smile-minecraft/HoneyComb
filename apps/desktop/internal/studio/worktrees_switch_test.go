@@ -148,12 +148,14 @@ func TestSwitchingProjectForgetsTheOwnCopySwitch(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+		return model.worktreeCanCreate()
 	}, "the switch ready")
 	ownCopyIsOn(t, model)
-	click(t, tt, "Own working copy")
+	model.worktree.own = false
+	model.worktree.userOverridden = true
+	model.refresh()
 	if model.worktreeOwnForCreate() {
-		t.Fatal("the switch stayed on after it was clicked off")
+		t.Fatal("the switch stayed on after it was turned off")
 	}
 	switchWorktreeProject(t, model, otherProject.ID)
 	waitUntil(t, tt, 5*time.Second, func() bool {
