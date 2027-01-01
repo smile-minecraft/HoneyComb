@@ -11,16 +11,16 @@ const roundedFontFallback = "system-ui"
 // are absent on purpose, so the default interface draws on a fresh phone or
 // desktop with nothing installed.
 //
-// Apple platforms ship SF Pro Rounded, which gives Latin copy and digits the
-// rounded Jelly character. PingFang TC follows it as the Traditional Chinese
-// face so Han characters keep their regional glyphs; no Japanese face such as
-// Hiragino Maru Gothic is named ahead of it, because that would shape 繁中 text
-// with Japanese forms. Android, Windows and Linux ship no reliable rounded face
-// by family name and fall back to system-ui.
+// Apple platforms ship SF Pro Text, which keeps Latin copy and digits crisp
+// and aligned with native developer tools. PingFang TC follows it as the
+// Traditional Chinese face so Han characters keep their regional glyphs; no
+// Japanese face such as Hiragino Maru Gothic is named ahead of it, because
+// that would shape 繁中 text with Japanese forms. Android, Windows and Linux
+// fall back to system-ui.
 func roundedFontFamilies(goos string) string {
 	switch goos {
 	case "darwin", "ios":
-		return "SF Pro Rounded, PingFang TC, " + roundedFontFallback
+		return "SF Pro Text, PingFang TC, " + roundedFontFallback
 	default:
 		return roundedFontFallback
 	}

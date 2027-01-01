@@ -782,7 +782,7 @@ func (m *Model) interfaceSampleCard(title string, size func() int) {
 		s.Background(m.tok("bgCanvas")),
 		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text("Fix the flaky test in surface_test.go and align the header spacing in settingspanel.go before shipping.  蜂巢任務 01").Style(s.Dynamic(func() s.Attr {
+		ui.Text("Fix the flaky test in surface_test.go and align header spacing before shipping.\n蜂巢任務 01 · 清晰的介面文字預覽").Style(s.Dynamic(func() s.Attr {
 			return s.Of(s.Font(m.uiFontFamily()), s.FontSize(float32(size())), s.LineHeight(1.45), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 		}))
 	})

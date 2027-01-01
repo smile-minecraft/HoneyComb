@@ -148,7 +148,7 @@ func (m *Model) bodyText() s.Attr {
 
 // metaText styles secondary interface copy.
 func (m *Model) metaText() s.Attr {
-	return m.uiText(11, s.SingleLine(true))
+	return m.uiText(12, s.SingleLine(true))
 }
 
 // monoText styles a line of code or a path.
