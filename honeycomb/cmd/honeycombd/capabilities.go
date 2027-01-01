@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capimport"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -36,10 +38,11 @@ const mcpSecretPrefix = "mcp/"
 // ManagedMCPServer is one MCP server of the unified store.
 //
 // Its credentials never reach capabilities.json. The values of its sensitive
-// environment variables and of every HTTP header live in the encrypted secret
-// store under mcp/<id>; the file names them through SecretEnvKeys and
-// SecretHeaderKeys only, so a reader of the file learns which keys a server
-// needs and never what they hold.
+// environment variables, of every HTTP header, of the arguments a credential
+// flag carries and of a URL carrying a token all live in the encrypted secret
+// store under mcp/<id>; the file names them through SecretEnvKeys,
+// SecretHeaderKeys, SecretArgIndexes and SecretURL only, so a reader of the file
+// learns which keys a server needs and never what they hold.
 type ManagedMCPServer struct {
 	// ID is the name the pool, the policy layers and the secret store know the
 	// server by.
@@ -67,6 +70,12 @@ type ManagedMCPServer struct {
 	// SecretHeaderKeys names the headers of Headers whose values live in the
 	// secret store.
 	SecretHeaderKeys []string `json:"secretHeaderKeys,omitempty"`
+	// SecretArgIndexes names the positions of Args whose values live in the
+	// secret store. Args holds the masked preview at those positions.
+	SecretArgIndexes []int `json:"secretArgIndexes,omitempty"`
+	// SecretURL marks a URL whose value carries a credential: URL holds the
+	// masked preview and the secret store holds the endpoint itself.
+	SecretURL bool `json:"secretURL,omitempty"`
 }
 
 // spec returns the broker spec of the server. The credentials of the server are
@@ -95,6 +104,7 @@ func (m ManagedMCPServer) clone() ManagedMCPServer {
 	out.Headers = maps.Clone(m.Headers)
 	out.SecretEnvKeys = slices.Clone(m.SecretEnvKeys)
 	out.SecretHeaderKeys = slices.Clone(m.SecretHeaderKeys)
+	out.SecretArgIndexes = slices.Clone(m.SecretArgIndexes)
 	return out
 }
 
@@ -317,6 +327,11 @@ func names(list []string, name string) bool {
 type mcpSecretPayload struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// Args holds the raw argument of every masked position, keyed by the
+	// decimal index of that position.
+	Args map[string]string `json:"args,omitempty"`
+	// URL holds the raw endpoint when the URL carries a credential.
+	URL string `json:"url,omitempty"`
 }
 
 // capabilitiesStore owns capabilities.json and the credentials of the servers
@@ -395,7 +410,8 @@ func loadCapabilities(path string, options ...capabilitiesOption) (*capabilities
 // keys the file names are taken, so an entry of the store can never add a
 // variable the file never declared.
 func (s *capabilitiesStore) readSecrets(server *ManagedMCPServer) {
-	if s.secrets == nil || (len(server.SecretEnvKeys) == 0 && len(server.SecretHeaderKeys) == 0) {
+	if s.secrets == nil || (len(server.SecretEnvKeys) == 0 && len(server.SecretHeaderKeys) == 0 &&
+		len(server.SecretArgIndexes) == 0 && !server.SecretURL) {
 		return
 	}
 	raw, err := s.secrets.Get(mcpSecretPrefix + server.ID)
@@ -424,6 +440,20 @@ func (s *capabilitiesStore) readSecrets(server *ManagedMCPServer) {
 			server.Headers[name] = value
 		}
 	}
+	// The file holds the masked preview of a credential argument and of a
+	// credential URL, so the position it names takes the raw value the store
+	// captured; a position the store does not know stays as the file holds it.
+	for _, index := range server.SecretArgIndexes {
+		if index < 0 || index >= len(server.Args) {
+			continue
+		}
+		if value, ok := payload.Args[strconv.Itoa(index)]; ok {
+			server.Args[index] = value
+		}
+	}
+	if server.SecretURL && payload.URL != "" {
+		server.URL = payload.URL
+	}
 }
 
 // migratePlaintextSecrets moves credentials a hand edit or an older file left in
@@ -451,6 +481,15 @@ func (c CapabilitiesConfig) hasPlaintextSecrets() bool {
 			if value != "" {
 				return true
 			}
+		}
+		// A file written before the arguments and the URL were masked still
+		// carries their credentials in the clear: a credential argument or a
+		// credential URL in the document is one that has to move into the store.
+		if len(capimport.MaskArgs(server.Args).SecretIndexes) > 0 {
+			return true
+		}
+		if capimport.MaskURL(server.URL).Masked {
+			return true
 		}
 	}
 	return false
@@ -499,6 +538,13 @@ func (c CapabilitiesConfig) splitSecrets() (CapabilitiesConfig, map[string]strin
 			secret.Headers[name] = value
 			headerKeys = append(headerKeys, name)
 		}
+		// An argument and an endpoint URL carry a credential the same way a
+		// variable and a header do: the file keeps the masked preview named by
+		// the metadata and the raw value goes to the store.
+		maskedArgs := capimport.MaskArgs(server.Args)
+		maskedURL := capimport.MaskURL(server.URL)
+		secret.Args = maskedArgs.Secrets
+		secret.URL = maskedURL.Secret
 		slices.Sort(envKeys)
 		slices.Sort(headerKeys)
 		one := server.clone()
@@ -518,8 +564,18 @@ func (c CapabilitiesConfig) splitSecrets() (CapabilitiesConfig, map[string]strin
 		if len(headerKeys) == 0 {
 			one.SecretHeaderKeys = nil
 		}
+		one.Args = maskedArgs.Preview
+		if len(one.Args) == 0 {
+			one.Args = nil
+		}
+		one.SecretArgIndexes = slices.Clone(maskedArgs.SecretIndexes)
+		if len(one.SecretArgIndexes) == 0 {
+			one.SecretArgIndexes = nil
+		}
+		one.URL = maskedURL.Preview
+		one.SecretURL = maskedURL.Masked
 		clean.Servers = append(clean.Servers, one)
-		if len(envKeys) > 0 || len(headerKeys) > 0 {
+		if len(envKeys) > 0 || len(headerKeys) > 0 || len(secret.Args) > 0 || secret.URL != "" {
 			raw, err := json.Marshal(secret)
 			if err != nil {
 				return CapabilitiesConfig{}, nil, fmt.Errorf("honeycombd: capabilities: encode the keys of %q: %w", id, err)

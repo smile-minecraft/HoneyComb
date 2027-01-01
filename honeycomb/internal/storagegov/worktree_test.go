@@ -3,8 +3,11 @@ package storagegov
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 func TestWorktreePolicyConditions(t *testing.T) {
@@ -132,5 +135,40 @@ func TestHooksPathNoHooksIsReadFromGitConfig(t *testing.T) {
 	}
 	if HooksPathNoHooks(other) {
 		t.Fatal("a repository with a custom hooks path must not be reported as protected")
+	}
+}
+
+// TestWorktreePolicyKeepsALiveProtectedCopy pins that Evaluate reads the
+// protection set of the governor: a copy another subsystem protected through
+// Governor.Protect is never collected, however old and untouched it is.
+func TestWorktreePolicyKeepsALiveProtectedCopy(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	copyPath := filepath.Join(root, "worktrees", "copy")
+	if err := os.MkdirAll(copyPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := newTestGovernor(t, root, now)
+	if err := g.Protect(protocol.StorageProtectedEntry{
+		Path: copyPath, Kind: protocol.StorageProtectionActiveWorktree, WorkID: "work-1", Reason: "a session works in it",
+	}); err != nil {
+		t.Fatalf("Protect() = %v", err)
+	}
+
+	old := now.Add(-30 * 24 * time.Hour)
+	policy := WorktreePolicy{AfterDays: 1, OnMerge: true, OnDelete: true, Protection: g.Protection()}
+	verdict := policy.Evaluate(now, WorktreeCandidate{Path: copyPath, Merged: true, LastUsed: old})
+	if verdict.Reclaim {
+		t.Fatalf("live protected copy %s must be kept, got %+v", copyPath, verdict)
+	}
+	if !strings.Contains(verdict.Reason, "protected") {
+		t.Fatalf("reason = %q, want the live protection named", verdict.Reason)
+	}
+
+	// The same copy without the protection set of the governor is collected, so
+	// the verdict above is the live entry and not the path itself.
+	bare := WorktreePolicy{AfterDays: 1, OnMerge: true, OnDelete: true}
+	if got := bare.Evaluate(now, WorktreeCandidate{Path: copyPath, Merged: true, LastUsed: old}); !got.Reclaim {
+		t.Fatalf("unprotected copy verdict = %+v, want reclaimed on merge", got)
 	}
 }

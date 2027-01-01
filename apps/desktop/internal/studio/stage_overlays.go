@@ -290,7 +290,7 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 		return
 	}
 	var panel ui.Element
-	ui.Column().Ref(&panel).Label("Hex card popover").Style(
+	ui.Column().Ref(&panel).Label(m.t("Hex card popover")).Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.MaxHeight(float32(rect.Height)),
 		s.Padding(16), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),

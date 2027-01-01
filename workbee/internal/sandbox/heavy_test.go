@@ -302,3 +302,54 @@ func TestSetProcessHeavyExecGuardRestoresOnlyItsOwnGuard(t *testing.T) {
 		t.Fatal("the restore of the newer install did not put the previous guard back")
 	}
 }
+
+// TestIsHeavyPresetSkipsTheValueOfAFlag pins that the scan for the subcommand
+// steps over the value of a flag that takes one, so a directory or a manifest
+// path is never mistaken for the subcommand and never hides a heavy command from
+// the execution slot.
+func TestIsHeavyPresetSkipsTheValueOfAFlag(t *testing.T) {
+	cases := []struct {
+		args  []string
+		heavy bool
+	}{
+		{[]string{"go", "-C", "sub", "test", "./..."}, true},
+		{[]string{"go", "-C", "sub", "version"}, false},
+		{[]string{"npm", "--prefix", "web", "test"}, true},
+		{[]string{"npm", "--prefix=web", "test"}, true},
+		{[]string{"npm", "--prefix", "web", "install"}, true},
+		{[]string{"npm", "--prefix", "web", "outdated"}, false},
+		{[]string{"pnpm", "--dir", "web", "test"}, true},
+		{[]string{"pnpm", "-C", "web", "test"}, true},
+		{[]string{"pnpm", "--prefix=web", "run", "build"}, true},
+		{[]string{"yarn", "--cwd", "web", "build"}, true},
+		{[]string{"bun", "--cwd", "web", "test"}, true},
+		{[]string{"cargo", "--manifest-path", "x/Cargo.toml", "test"}, true},
+		{[]string{"cargo", "--manifest-path=x/Cargo.toml", "build"}, true},
+		{[]string{"cargo", "--manifest-path", "x/Cargo.toml", "fmt"}, false},
+		{[]string{"go", "version"}, false},
+		{[]string{"npm", "outdated"}, false},
+	}
+	for _, tc := range cases {
+		if got := IsHeavyPreset(tc.args); got != tc.heavy {
+			t.Errorf("IsHeavyPreset(%q) = %t, want %t", tc.args, got, tc.heavy)
+		}
+	}
+}
+
+// TestHeavyExecLabelNamesTheSubcommandBehindAFlag pins the label of a command
+// that names its directory before its subcommand.
+func TestHeavyExecLabelNamesTheSubcommandBehindAFlag(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"go", "-C", "sub", "test", "./..."}, "preset go test"},
+		{[]string{"npm", "--prefix=web", "test"}, "preset npm test"},
+		{[]string{"cargo", "--manifest-path", "x/Cargo.toml", "clippy"}, "preset cargo clippy"},
+	}
+	for _, tc := range cases {
+		if got := HeavyExecLabel(tc.args); got != tc.want {
+			t.Errorf("HeavyExecLabel(%q) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
