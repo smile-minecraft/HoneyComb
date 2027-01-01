@@ -13,11 +13,12 @@ import (
 
 // expectedIcons is the minimum icon set HoneyComb Studio's shell requires.
 var expectedIcons = []string{
-	"attach", "bell", "bot", "branch", "browser", "check", "chevron-down", "chevron-right", "chevron-up",
-	"close", "copy", "device", "diff", "editor", "files", "folder", "hex-map", "kanban",
-	"link", "pause", "plus", "pull-request", "retry", "scorecard", "search", "session",
-	"settings", "shield-check", "side-chat", "sliders", "sparkles", "stop", "terminal",
-	"trash", "warning",
+	"arrow-left", "arrow-right", "attach", "bell", "bot", "branch", "browser", "check",
+	"chevron-down", "chevron-right", "chevron-up", "close", "copy", "device", "diff",
+	"divide", "editor", "files", "folder", "hex-map", "kanban", "link", "minus",
+	"multiply", "pause", "plus", "pull-request", "retry", "scorecard", "search",
+	"session", "settings", "shield-check", "side-chat", "sliders", "sparkles", "stop",
+	"terminal", "trash", "warning",
 }
 
 func TestIconSVGIsValidVectorArt(t *testing.T) {
@@ -446,6 +447,106 @@ func TestAgentLogoAliasesAndUnknownIDs(t *testing.T) {
 	for _, bad := range []string{"", "   ", "custom-agent", "unknown", "omp", "openclaw", "../workbee-worker", "svg/agents/claude", "claude.svg"} {
 		if data, ok := AgentLogoSVG(bad); ok || len(data) != 0 {
 			t.Errorf("AgentLogoSVG(%q) = (%d bytes, %v), want (nil, false)", bad, len(data), ok)
+		}
+	}
+}
+
+// actionIconNames are the operation glyphs: the arithmetic symbols and the
+// arrows. They are drawn as minimal white line art over one coloured disc, and
+// it is that disc which holds their contrast on a light theme.
+var actionIconNames = []string{"arrow-left", "arrow-right", "divide", "minus", "multiply", "plus"}
+
+// actionIconDisc is the jelly disc of the operation glyphs.
+const actionIconDisc = `<circle cx="0" cy="0" r="10.5" fill="#339CFF"/>`
+
+// mustIconSVG returns the embedded bytes of one icon, failing the test when the
+// asset is missing.
+func mustIconSVG(t *testing.T, name string) string {
+	t.Helper()
+	data, err := IconSVG(name)
+	if err != nil {
+		t.Fatalf("IconSVG(%q) returned error: %v", name, err)
+	}
+	return string(data)
+}
+
+// TestActionIconsAreWhiteStrokesOnAColouredDisc proves every operation glyph is
+// white line art on a single coloured disc: no coloured stroke is left inside
+// the glyph, so the lines read against the disc in both themes.
+func TestActionIconsAreWhiteStrokesOnAColouredDisc(t *testing.T) {
+	for _, name := range actionIconNames {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			svg := mustIconSVG(t, name)
+			if !strings.Contains(svg, actionIconDisc) {
+				t.Errorf("icon %q has no coloured disc behind its strokes: %s", name, svg)
+			}
+			if !strings.Contains(svg, `stroke="white"`) {
+				t.Errorf("icon %q is not drawn with white line strokes: %s", name, svg)
+			}
+			if strings.Contains(svg, `stroke="#`) {
+				t.Errorf("icon %q strokes its glyph in colour: %s", name, svg)
+			}
+			if got := strings.Count(svg, `fill="#`); got != 1 {
+				t.Errorf("icon %q has %d coloured fills, want the single disc behind the strokes: %s", name, got, svg)
+			}
+		})
+	}
+}
+
+// TestBrowserIconCarriesAWhiteRim proves the browser badge keeps its blue globe
+// drawing and gains a white circular rim inside the disc edge.
+func TestBrowserIconCarriesAWhiteRim(t *testing.T) {
+	svg := mustIconSVG(t, "browser")
+	if !strings.Contains(svg, `<circle cx="0" cy="0" r="8.3" fill="none" stroke="white"`) {
+		t.Errorf("browser icon has no white circular rim: %s", svg)
+	}
+	if !strings.Contains(svg, `<circle cx="0" cy="0" r="10.5" fill="#48B5FF"/>`) {
+		t.Errorf("browser icon lost its blue disc: %s", svg)
+	}
+	for _, stroke := range []string{"M-7.3 0H7.3", "M0-7.3C-4.2-3.6-4.2 3.6 0 7.3", "M0-7.3C4.2-3.6 4.2 3.6 0 7.3"} {
+		if !strings.Contains(svg, stroke) {
+			t.Errorf("browser icon lost the globe stroke %q: %s", stroke, svg)
+		}
+	}
+}
+
+// TestColourIconsKeepTheirPalette proves the restyle reached only the operation
+// glyphs: the remaining icons keep their full-colour Jelly drawing.
+func TestColourIconsKeepTheirPalette(t *testing.T) {
+	cases := map[string]string{
+		"bell":         "#FFC544",
+		"chevron-down": "#339CFF",
+		"check":        "#22CA91",
+		"close":        "#FF4769",
+		"folder":       "#FFC544",
+		"kanban":       "#FFC544",
+		"search":       "#977AFF",
+		"send":         "#339CFF",
+		"stop":         "#FF4769",
+	}
+	for name, ink := range cases {
+		name, ink := name, ink
+		t.Run(name, func(t *testing.T) {
+			if svg := mustIconSVG(t, name); !strings.Contains(svg, ink) {
+				t.Errorf("icon %q lost its %s drawing: %s", name, ink, svg)
+			}
+		})
+	}
+}
+
+// TestOperationIconSourcesShipAnOutlineMaster keeps an outline source beside
+// every operation glyph, so the arithmetic set is documented the same way as
+// the rest of the Jelly icons.
+func TestOperationIconSourcesShipAnOutlineMaster(t *testing.T) {
+	for _, name := range []string{"divide", "minus", "multiply", "plus"} {
+		data, err := svgFS.ReadFile(iconDir + "/source/" + name + ".svg")
+		if err != nil {
+			t.Errorf("icon %q has no outline source: %v", name, err)
+			continue
+		}
+		if !strings.Contains(string(data), "data-aliases=") {
+			t.Errorf("outline source of %q names no alias: %s", name, data)
 		}
 	}
 }
