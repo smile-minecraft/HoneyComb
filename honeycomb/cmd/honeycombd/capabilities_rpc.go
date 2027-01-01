@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capimport"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -196,8 +197,10 @@ func (d *Daemon) mcpServerViews(ctx context.Context) ([]client.ManagedMCPServerV
 // maskedServerView turns one managed server into the view the daemon shows. The
 // keys the secret store holds are named and their values stay in the daemon: an
 // environment value whose key is a credential, and every header, is left out.
-// The rule is the one the store applies when it splits a server, so a view can
-// never show a value the file does not hold either.
+// A credential argument and a credential URL keep their place in the view as the
+// mask, because a client edits a server by sending the view back. The rule is
+// the one the store applies when it splits a server, so a view can never show a
+// value the file does not hold either.
 func maskedServerView(server ManagedMCPServer, meta capabilityServerMeta) client.ManagedMCPServerView {
 	public := make(map[string]string, len(server.Env))
 	declared := keySet(server.SecretEnvKeys)
@@ -224,13 +227,24 @@ func maskedServerView(server ManagedMCPServer, meta capabilityServerMeta) client
 	if len(secretHeaderKeys) == 0 {
 		secretHeaderKeys = nil
 	}
+	args := slices.Clone(server.Args)
+	for _, index := range server.SecretArgIndexes {
+		if index < 0 || index >= len(args) {
+			continue
+		}
+		args[index] = capimport.MaskedValue
+	}
+	url := server.URL
+	if server.SecretURL {
+		url = capimport.MaskURL(server.URL).Preview
+	}
 	return client.ManagedMCPServerView{
 		ID:               server.ID,
 		DisplayName:      meta.DisplayName,
 		Enabled:          server.Enabled,
 		Command:          server.Command,
-		Args:             slices.Clone(server.Args),
-		URL:              server.URL,
+		Args:             args,
+		URL:              url,
 		Env:              public,
 		SecretEnvKeys:    secretEnvKeys,
 		SecretHeaderKeys: secretHeaderKeys,
@@ -396,14 +410,52 @@ func mergeMCPServer(existing ManagedMCPServer, found bool, p client.MCPServerUps
 	server.ID = id
 	server.Enabled = p.Enabled
 	server.Command = strings.TrimSpace(p.Command)
-	server.Args = slices.Clone(p.Args)
-	server.URL = strings.TrimSpace(p.URL)
+	server.Args, server.SecretArgIndexes = mergeMCPServerArgs(existing, found, p)
+	server.URL, server.SecretURL = mergeMCPServerURL(existing, found, p)
 	server.Scopes = slices.Clone(p.Scopes)
 	server.ReadOnly = p.ReadOnly
 	server.Exposure = exposure
 	server.Env, server.SecretEnvKeys = mergeMCPServerEnv(existing, found, p)
 	server.Headers = mergeMCPServerHeaders(existing, found, p)
 	return server
+}
+
+// mergeMCPServerArgs builds the argument list of a server from what the caller
+// sent and what the store already holds. A client never reads a credential
+// argument back, so it can only send the mask of a position it saw masked:
+// sending the mask back must not replace the credential with the mask itself.
+// The result also names the positions that hold a credential, recomputed from
+// the arguments the store is about to hold.
+func mergeMCPServerArgs(existing ManagedMCPServer, found bool, p client.MCPServerUpsert) ([]string, []int) {
+	args := slices.Clone(p.Args)
+	if found {
+		stored := make(map[int]bool, len(existing.SecretArgIndexes))
+		for _, index := range existing.SecretArgIndexes {
+			stored[index] = true
+		}
+		for index := range args {
+			if !stored[index] || strings.TrimSpace(args[index]) != capimport.MaskedValue {
+				continue
+			}
+			if index < len(existing.Args) {
+				args[index] = existing.Args[index]
+			}
+		}
+	}
+	masked := capimport.MaskArgs(args)
+	return args, masked.SecretIndexes
+}
+
+// mergeMCPServerURL keeps the stored endpoint when the caller sends the masked
+// preview of it back: the client never saw the credential in the URL, so the
+// preview is the only value it can echo. The second result marks a URL that
+// carries a credential, which is what the store keeps out of the file.
+func mergeMCPServerURL(existing ManagedMCPServer, found bool, p client.MCPServerUpsert) (string, bool) {
+	raw := strings.TrimSpace(p.URL)
+	if found && existing.SecretURL && raw != "" && raw == capimport.MaskURL(existing.URL).Preview {
+		raw = existing.URL
+	}
+	return raw, capimport.MaskURL(raw).Masked
 }
 
 // mergeMCPServerEnv builds the environment of a server from what the caller sent

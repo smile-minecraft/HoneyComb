@@ -417,7 +417,8 @@ func (g *resourceGovernor) worktreeVerdict(candidate worktreeCleanupCandidate) s
 		OnDelete:    true,
 		Unchanged:   true,
 		IdleSeconds: int(ttl.Seconds()),
-		SleepSafe:   storagegov.DefaultSleepSafePaths("", g.d.cfg.DataDir),
+		SleepSafe:   worktreeSleepSafePaths(g.d.cfg.DataDir),
+		Protection:  g.storageProtection(),
 	}
 	return policy.Evaluate(g.clock(), storagegov.WorktreeCandidate{
 		Path:          candidate.stored.Path,
@@ -429,6 +430,35 @@ func (g *resourceGovernor) worktreeVerdict(candidate worktreeCleanupCandidate) s
 		HasTerminals:  candidate.terminals,
 		LastUsed:      candidate.updatedAt,
 	})
+}
+
+// worktreeSleepSafePaths is the sleep safe list of the worktree cleanup: the
+// private folders of the home directory of this machine and the secret stores
+// of the data directory, so a reclamation never walks into a path the operator
+// keeps out of reach.
+func worktreeSleepSafePaths(dataDir string) []string {
+	return storagegov.DefaultSleepSafePaths(governorHomeDir(), dataDir)
+}
+
+// governorHomeDir is the home directory the sleep safe list is built from. A
+// machine whose home can not be read falls back to an empty one, which leaves
+// the data directory entries as the only protected paths.
+func governorHomeDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return home
+}
+
+// storageProtection is the live protection set of the storage governor: the
+// entries another subsystem protected through Governor.Protect, so worktree
+// cleanup sees the same protections the rest of the storage schedule does.
+func (g *resourceGovernor) storageProtection() protocol.StorageProtection {
+	if g.storage == nil {
+		return protocol.StorageProtection{}
+	}
+	return g.storage.Protection()
 }
 
 // memoryLow reports whether the free memory of this machine sits below the ratio

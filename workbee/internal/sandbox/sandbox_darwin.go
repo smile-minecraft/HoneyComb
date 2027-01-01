@@ -246,7 +246,9 @@ var seatbeltHomeReadPaths = []string{
 var seatbeltSensitiveHomePaths = []string{
 	".ssh", ".aws", ".gnupg", ".kube", ".docker", ".netrc", ".git-credentials",
 	".npmrc", ".pypirc", ".local/share/keyrings",
-	".config/gcloud", ".config/gh", ".config/hub", ".config/op",
+	".cargo/credentials", ".cargo/credentials.toml",
+	".m2/settings.xml", ".gradle/gradle.properties",
+	".config/gcloud", ".config/gh", ".config/hub", ".config/op", ".config/git/credentials",
 	".claude", ".codex", ".anthropic", "Library/Keychains",
 }
 
