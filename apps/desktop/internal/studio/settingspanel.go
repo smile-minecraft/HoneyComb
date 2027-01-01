@@ -808,23 +808,61 @@ func (m *Model) codeDiffSampleCard(title string, size func() int, current func()
 				ui.Text("+1").Style(s.Dynamic(fontAttr), s.TextColor(m.tok("statusSuccess")))
 			})
 		})
-		line := func(num, code string, bg func() s.Color) {
+		type codeTok struct {
+			text  string
+			color string
+		}
+		line := func(num string, bar string, bg func() s.Color, toks ...codeTok) {
 			ui.Row().Style(
-				s.Width(s.Fill), s.Padding(2, 12), s.Gap(12), s.Align(s.Center),
+				s.Width(s.Fill), s.Padding(2, 12, 2, 0), s.Gap(0), s.Align(s.Center),
 				s.Background(bg),
 			).Children(func() {
-				ui.Text(num).Style(s.Dynamic(fontAttr), s.Width(18), s.TextColor(m.tok("textMuted")))
-				ui.Text(code).Style(s.Dynamic(fontAttr), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textPrimary")))
+				barBg := func() s.Color {
+					if bar == "" {
+						return s.Transparent
+					}
+					return m.tok(bar)()
+				}
+				ui.Box().Style(s.Width(3), s.Height(18), s.NoShrink(true), s.Background(barBg))
+				ui.Text(num).Style(s.Dynamic(fontAttr), s.Width(26), s.Padding(0, 0, 0, 9), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Overflow(s.ClipX)).Children(func() {
+					for _, tok := range toks {
+						ui.Text(tok.text).Style(s.Dynamic(fontAttr), s.SingleLine(true), s.TextColor(m.tok(tok.color)))
+					}
+				})
 			})
 		}
 		transparent := func() s.Color { return s.Transparent }
 		removedBg := func() s.Color { return m.pal.Get().Danger.Alpha(0.14) }
 		addedBg := func() s.Color { return m.pal.Get().Success.Alpha(0.14) }
 		ui.Column().Style(s.Width(s.Fill), s.Padding(6, 0)).Children(func() {
-			line("1", "func formatUser(u User) string {", transparent)
-			line("2", "    return strings.ToUpper(u.Name)", removedBg)
-			line("2", "    return u.Name + \" <\" + u.Email + \">\" // 0O 1lI", addedBg)
-			line("3", "}", transparent)
+			line("1", "", transparent,
+				codeTok{"func ", "accentBot"},
+				codeTok{"formatUser", "statusReview"},
+				codeTok{"(u ", "textPrimary"},
+				codeTok{"User", "accentHoney"},
+				codeTok{") ", "textPrimary"},
+				codeTok{"string", "accentHoney"},
+				codeTok{" {", "textPrimary"},
+			)
+			line("2", "signalRed", removedBg,
+				codeTok{"    ", "textPrimary"},
+				codeTok{"return ", "accentBot"},
+				codeTok{"strings", "textSecondary"},
+				codeTok{".", "textPrimary"},
+				codeTok{"ToUpper", "statusReview"},
+				codeTok{"(u.Name)", "textPrimary"},
+			)
+			line("2", "statusSuccess", addedBg,
+				codeTok{"    ", "textPrimary"},
+				codeTok{"return ", "accentBot"},
+				codeTok{"u.Name + ", "textPrimary"},
+				codeTok{`" <"`, "statusSuccess"},
+				codeTok{" + u.Email + ", "textPrimary"},
+				codeTok{`">"`, "statusSuccess"},
+				codeTok{"  // 0O 1lI", "textMuted"},
+			)
+			line("3", "", transparent, codeTok{"}", "textPrimary"})
 		})
 	})
 }

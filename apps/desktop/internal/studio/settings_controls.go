@@ -81,17 +81,40 @@ func (m *Model) numberStepper(cfg settingsStepper) {
 		cfg.step(direction)
 		show()
 	}
+	stepBtn := func(plus bool, label string, onClick func()) {
+		btn := asButton(ui.Row()).Label(label).Tooltip(label).Style(
+			s.Width(30), s.Height(30), s.NoShrink(true), s.Radius(cornerControl),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Background(m.tok("bgCanvas")),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.Cursor(s.CursorPointer),
+		).OnClick(onClick)
+		m.hoverFill(btn, cornerControl)
+		btn.Children(func() {
+			ui.Box().Style(s.Width(12), s.Height(12)).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx := r.X + r.W/2
+				cy := r.Y + r.H/2
+				half := float32(4.2)
+				var path ui.Path
+				path.MoveTo(cx-half, cy)
+				path.LineTo(cx+half, cy)
+				if plus {
+					path.MoveTo(cx, cy-half)
+					path.LineTo(cx, cy+half)
+				}
+				p.StrokePath(&path, 1.5, m.tok("textPrimary")())
+			})
+		})
+	}
 	ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		smaller := m.textButtonDyn(func() string { return "−" }, never, func() { press(-1) })
-		smaller.Label(cfg.smaller()).Tooltip(cfg.smaller())
+		stepBtn(false, cfg.smaller(), func() { press(-1) })
 		in := ui.TextInput(cfg.field)
 		in.Label(cfg.label)
 		in.OnSubmit(commit)
 		in.OnFocusLeave(commit)
-		in.Style(m.uiText(13, s.FontWeight(s.Semibold)), s.Width(56), s.Height(30), s.MinWidth(0), s.Radius(cornerControl))
-		ui.Text(cfg.unit).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
-		larger := m.textButtonDyn(func() string { return "+" }, never, func() { press(1) })
-		larger.Label(cfg.larger()).Tooltip(cfg.larger())
+		in.Style(m.uiText(13, s.FontWeight(s.Semibold)), s.Width(48), s.Height(30), s.MinWidth(0), s.Radius(cornerControl), s.TextAlign(s.Center))
+		ui.Text(cfg.unit).Style(m.metaText(), s.Padding(0, 2), s.TextColor(m.tok("textSecondary")))
+		stepBtn(true, cfg.larger(), func() { press(1) })
 	})
 }
 
