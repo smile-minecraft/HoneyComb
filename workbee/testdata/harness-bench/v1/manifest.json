@@ -1,0 +1,14 @@
+{
+  "set": "v1",
+  "formatVersion": 1,
+  "description": "Held-out harness benchmark, archived so the auditor reads one fixed set instead of generating questions. Every file of the set is hashed by the manifest and the fingerprint covers those hashes.",
+  "questionCount": 10,
+  "questions": "questions.jsonl",
+  "files": [
+    {
+      "name": "questions.jsonl",
+      "sha256": "5045ca4220d213034d15cdaa682166bf16a9a6d1119a519c36b260fccf05b9a0"
+    }
+  ],
+  "fingerprint": "6faa9fcec1040e0a57ecfe7dd49717ad5c2c834b7d10d7ce50d1625607927607"
+}

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/debugprof"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
 )
 
@@ -76,6 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	agent := fs.String("agent", AgentAuto, "coding agent of a session that names none: an agent id, auto for the first installed one, or none")
 	credentialKey := fs.String("credential-key", credentialKeyKeychain, "where the key of the stored credentials lives: keychain, or file for a host without one")
 	managed := fs.Bool("managed", false, "the desktop shell that starts this daemon also ends it")
+	debugProfile := fs.Bool("debug-profile", false, "serve the Go runtime profiles on demand on <data-dir>/debug/pprof.sock; off by default")
+	debugProfileSocket := fs.String("debug-profile-socket", "", "unix domain socket the on-demand profiles are served on instead of the default; empty keeps the profiler off")
 	showVersion := fs.Bool("version", false, "print the build version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -89,6 +92,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *showVersion {
 		fmt.Fprintf(stdout, "honeycombd %s\n", version)
 		return 0
+	}
+	// The profiling socket is a unix domain socket of this machine and never a
+	// TCP listener, so a mistyped address is refused here with the usage exit
+	// code instead of failing the boot later.
+	profileSocket := strings.TrimSpace(*debugProfileSocket)
+	if profileSocket != "" {
+		if err := debugprof.ValidateSocketPath(profileSocket); err != nil {
+			fmt.Fprintf(stderr, "honeycombd: -debug-profile-socket: %v\n", err)
+			return 2
+		}
+	} else if *debugProfile {
+		dir, err := filepath.Abs(*dataDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "honeycombd: -data-dir: %v\n", err)
+			return 2
+		}
+		profileSocket = debugprof.DefaultSocketPath(dir)
 	}
 	// The hint is checked here, at startup, so a daemon given a wildcard or a
 	// URL refuses to run instead of showing a phone an address it can not dial.
@@ -123,6 +143,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		DefaultAgent: *agent,
 		SecretStore:  secrets,
 		Managed:      *managed,
+
+		DebugProfileSocket: profileSocket,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycombd: %v\n", err)
