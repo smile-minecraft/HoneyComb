@@ -55,9 +55,13 @@ func ValidateSocketPath(path string) error {
 	}
 	// A host:port pair is what someone writes when they expect a TCP listener,
 	// which this package never opens. A path that starts with the separator is
-	// a path even when it holds a colon, so only the other forms are refused.
-	if _, port, err := net.SplitHostPort(trimmed); err == nil && port != "" && !strings.HasPrefix(trimmed, string(os.PathSeparator)) && !strings.HasPrefix(trimmed, "/") {
-		return fmt.Errorf("debugprof: %q is a TCP address, not a unix socket path: the profiler never listens on TCP", path)
+	// a path even when it holds a colon, and a Windows path starts with a drive
+	// letter and a colon that SplitHostPort would read as host:port, so only
+	// the other forms are refused.
+	if filepath.VolumeName(trimmed) == "" {
+		if _, port, err := net.SplitHostPort(trimmed); err == nil && port != "" && !strings.HasPrefix(trimmed, string(os.PathSeparator)) && !strings.HasPrefix(trimmed, "/") {
+			return fmt.Errorf("debugprof: %q is a TCP address, not a unix socket path: the profiler never listens on TCP", path)
+		}
 	}
 	if !filepath.IsAbs(trimmed) {
 		return fmt.Errorf("debugprof: %q must be an absolute path to a unix socket", path)
