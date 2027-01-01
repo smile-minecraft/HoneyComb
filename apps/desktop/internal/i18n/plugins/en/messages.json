@@ -331,6 +331,7 @@
   "Demo mode": "Demo mode",
   "Describe the change": "Describe the change",
   "Describe what you want changed": "Describe what you want changed",
+  "Describe what you want changed.": "Describe what you want changed.",
   "Describe what you want changed. The agent works in this project, and asks you first when its own settings say so.": "Describe what you want changed. The agent works in this project, and asks you first when its own settings say so.",
   "Description": "Description",
   "Detected tools": "Detected tools",

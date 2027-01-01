@@ -51,8 +51,12 @@ type Options struct {
 	// Stop asks the daemon to stop the running turn of one session.
 	Stop func(ctx context.Context, req app.StopRequest) error
 	// CreateSession opens a new agent session through the host and returns it
-	// as the broker stored it. Nil hides the new session sheet.
+	// as the broker stored it. Nil hides the new session page.
 	CreateSession func(ctx context.Context, req app.CreateRequest) (client.Session, error)
+	// AgentOptions asks the broker which models and which reasoning effort an
+	// agent offers in a project. Nil says no broker can be asked, and the new
+	// session page says so instead of drawing a picker nobody filled.
+	AgentOptions func(ctx context.Context, req app.SessionOptionsRequest) ([]app.SessionOption, error)
 	// SendMessage posts one plain text message of the operator to a session.
 	// Nil hides the composer of the Agent tab.
 	SendMessage func(ctx context.Context, req app.SendRequest) error
@@ -449,15 +453,23 @@ func (m *Model) View() {
 		})
 		m.noticeView()
 		ui.DynamicOn(isTablet, func(tablet bool) {
-			if tablet {
-				m.tabletWorkspace()
-				return
-			}
-			m.phoneWorkspace()
+			ui.Dynamic(func() {
+				// The new session page stands where the conversation stands, so
+				// the conversation someone was reading never shows through the
+				// form, on a phone and on a tablet alike.
+				if m.newSession.open.Get() && m.opts.CreateSession != nil {
+					m.newSessionPage()
+					return
+				}
+				if tablet {
+					m.tabletWorkspace()
+					return
+				}
+				m.phoneWorkspace()
+			})
 		})
 	})
 	m.pairingSheet()
-	m.newSessionSheet()
 	m.settingsSheet()
 	m.phoneSidebarDrawer()
 	m.mountWorkspace(isTablet)

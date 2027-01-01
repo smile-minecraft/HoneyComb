@@ -57,6 +57,10 @@ type gateway struct {
 	cancels []string
 	// creates is every session.create the gateway served.
 	creates []client.SessionCreate
+	// sessionOptions are the options agent.options answers with, and
+	// optionAsks is every question the companion put to it.
+	sessionOptions []client.AgentOption
+	optionAsks     []client.AgentOptionsParams
 	// sends is every session.send the gateway served.
 	sends []client.SessionMessage
 	// escalations is the escalation list the gateway serves.
@@ -277,6 +281,16 @@ func (g *gateway) answer(method string, params json.RawMessage, auth string) (an
 			return []client.ACPAgentInfo{}, nil
 		}
 		return g.agents, nil
+	case client.MethodAgentOptions:
+		var in client.AgentOptionsParams
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, rpcError(client.CodeInvalidParams, err.Error())
+		}
+		g.optionAsks = append(g.optionAsks, in)
+		if g.sessionOptions == nil {
+			return []client.AgentOption{}, nil
+		}
+		return g.sessionOptions, nil
 	case client.MethodSessionCreate:
 		var in client.SessionCreate
 		if err := json.Unmarshal(params, &in); err != nil {
@@ -662,6 +676,20 @@ func (g *gateway) setAgents(agents ...client.ACPAgentInfo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.agents = agents
+}
+
+// setAgentOptions makes the gateway answer agent.options with these options.
+func (g *gateway) setAgentOptions(options ...client.AgentOption) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.sessionOptions = options
+}
+
+// recordedOptionAsks returns every agent.options question the gateway served.
+func (g *gateway) recordedOptionAsks() []client.AgentOptionsParams {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]client.AgentOptionsParams(nil), g.optionAsks...)
 }
 
 // recordedCreates returns every session.create the gateway served.

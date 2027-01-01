@@ -331,6 +331,7 @@
   "Demo mode": "デモモード",
   "Describe the change": "変更内容を説明してください",
   "Describe what you want changed": "変更したい内容を説明してください",
+  "Describe what you want changed.": "変更したい内容を説明してください。",
   "Describe what you want changed. The agent works in this project, and asks you first when its own settings say so.": "変更したい内容を説明してください。エージェントはこのプロジェクトで作業し、権限設定に応じて必要なときに先に確認します。",
   "Description": "説明",
   "Detected tools": "検出されたツール",

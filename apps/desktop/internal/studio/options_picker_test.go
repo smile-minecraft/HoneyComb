@@ -912,7 +912,7 @@ func TestTheComposerKeepsItsMenusReadableBesideTheDeck(t *testing.T) {
 		t.Fatalf("the composer is gone: %q", tt.Texts())
 	}
 	edge := composer.X + composer.W - conversationComposerInset
-	for _, name := range []string{"Agent: Claude Code", "Model: Claude Sonnet 4.5", "Effort: Default", "Own working copy", "Attach images", "Send message"} {
+	for _, name := range []string{"Agent: Claude Code", "Model: Claude Sonnet 4.5", "Effort: Default", "Attach images", "Send message"} {
 		control, found := tt.Find(name)
 		if !found {
 			t.Errorf("%q is gone: %q", name, tt.Texts())
@@ -922,11 +922,11 @@ func TestTheComposerKeepsItsMenusReadableBesideTheDeck(t *testing.T) {
 			t.Errorf("%q ends at %v, past the composer at %v", name, control.X+control.W, edge)
 		}
 	}
-	// The lines grow upwards: the buttons stay at the bottom.
+	// The lines grow upwards: the menus stay level with or above the buttons.
 	agent, _ := tt.Find("Agent: Claude Code")
 	send, _ := tt.Find("Send message")
-	if agent.Y > send.Y {
-		t.Errorf("the menus start at %v, below the buttons at %v", agent.Y, send.Y)
+	if (agent.Y + agent.H/2) > (send.Y + send.H/2 + 1) {
+		t.Errorf("the menus center at %v, below the buttons at %v", agent.Y+agent.H/2, send.Y+send.H/2)
 	}
 	for button, value := range map[string]string{"Model: Claude Sonnet 4.5": "Claude Sonnet 4.5", "Effort: Default": "Default"} {
 		menu, _ := tt.Find(button)
@@ -1358,9 +1358,9 @@ func TestComposerMenusReadInTheActiveLanguage(t *testing.T) {
 		t.Errorf("the model menu is still named in English in a zh-TW window: %q", tt.Texts())
 	}
 
-	// The name of the menu is the part that says what the value belongs to, so
-	// it never shrinks away; the value beside it gives way instead.
-	for _, title := range []string{i18n.T(i18n.LocaleZhTW, "Model"), i18n.T(i18n.LocaleZhTW, "Thought level")} {
+	// The streamlined picker labels keep their translated accessible name
+	// ("模型: ..." / "思考層級: ...") without repeating verbose prefixes inline.
+	for _, title := range []string{modelName, levelName} {
 		name, ok := tt.Find(title)
 		if !ok {
 			t.Fatalf("the menu is not named %q: %q", title, tt.Texts())

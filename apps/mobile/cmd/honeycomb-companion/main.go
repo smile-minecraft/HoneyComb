@@ -324,6 +324,7 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 		Answer:         c.answer,
 		Stop:           c.stopSession,
 		CreateSession:  c.createSession,
+		AgentOptions:   c.agentOptions,
 		SendMessage:    c.sendMessage,
 		Steer:          c.steer,
 		ListFiles:      c.listFiles,
@@ -588,6 +589,16 @@ func (c *companion) createSession(ctx context.Context, req app.CreateRequest) (c
 		return client.Session{}, errNotPaired
 	}
 	return s.CreateSession(ctx, req)
+}
+
+// agentOptions asks the broker which models and which reasoning effort an
+// agent offers in a project, for the new session page.
+func (c *companion) agentOptions(ctx context.Context, req app.SessionOptionsRequest) ([]app.SessionOption, error) {
+	s := c.currentSession()
+	if s == nil {
+		return nil, errNotPaired
+	}
+	return s.AgentOptions(ctx, req)
 }
 
 // steer hands one steering message to the running turn of a session, without

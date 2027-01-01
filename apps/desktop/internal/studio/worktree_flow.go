@@ -142,7 +142,7 @@ func (m *Model) worktreeCanCreate() bool {
 func (m *Model) worktreeUnavailableReason() string {
 	switch {
 	case m.worktree.checking:
-		return m.t("Checking whether this project can keep a working copy...")
+		return ""
 	case !m.worktree.checkReady:
 		return ""
 	case m.worktree.checkProject != m.shell.Rail().ActiveProjectID():

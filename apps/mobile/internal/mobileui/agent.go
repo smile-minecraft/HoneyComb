@@ -9,7 +9,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
@@ -59,6 +58,20 @@ const (
 	AgentTitleFieldLabel = "Title field"
 	// AgentTitlePlaceholder is the placeholder of the title field.
 	AgentTitlePlaceholder = "What should the agent do?"
+	// AgentModelLabel labels the model picker of the new session page.
+	AgentModelLabel = "Model"
+	// AgentEffortLabel labels the reasoning effort picker of that page.
+	AgentEffortLabel = "Reasoning effort"
+	// AgentOptionsLoadingNotice is shown while the broker is asked which models
+	// and which effort the agent offers.
+	AgentOptionsLoadingNotice = "Reading the models of this agent..."
+	// AgentOptionsUnsupportedNotice explains a broker that offers no model and
+	// no effort to pick.
+	AgentOptionsUnsupportedNotice = "Live options are unavailable. Leave blank to use agent defaults."
+	// AgentModelAbsentNotice explains an agent that offers no model to pick.
+	AgentModelAbsentNotice = "This agent offers no model to pick."
+	// AgentEffortAbsentNotice explains an agent that offers no reasoning effort.
+	AgentEffortAbsentNotice = "This agent offers no reasoning effort to pick."
 	// AgentDefaultAgentLabel names the choice that takes the default agent of
 	// the broker.
 	AgentDefaultAgentLabel = "Default agent"
@@ -130,6 +143,9 @@ const (
 	AgentMissingTitleNotice = "Enter a title for the new session."
 	// AgentCreateFailedNotice is shown when a new session could not be opened.
 	AgentCreateFailedNotice = "Could not open the new session."
+	// AgentOptionsFailedNotice is shown when the broker could not say which
+	// models and which effort an agent offers.
+	AgentOptionsFailedNotice = "Could not read the choices of this agent."
 	// AgentEmptyMessageNotice asks for the words to send.
 	AgentEmptyMessageNotice = "Write a message first."
 	// AgentSendFailedNotice is shown when a message could not be sent.
@@ -147,25 +163,52 @@ const (
 	tabletComposerWidth = 720
 )
 
-// newSessionForm holds the fields of the new session sheet.
+// newSessionForm holds the fields of the new session page and the options the
+// broker listed for the agent and the project the page names.
 type newSessionForm struct {
 	open    *ui.Signal[bool]
 	project *ui.Signal[string]
 	agent   *ui.Signal[string]
+	model   *ui.Signal[string]
+	effort  *ui.Signal[string]
 	title   *ui.Signal[string]
 	err     *ui.Signal[string]
 	busy    *ui.Signal[bool]
+
+	// offered are the options the broker listed for the project and the agent
+	// the page names: the models the agent runs with, the effort it thinks at.
+	offered []app.SessionOption
+	// asked numbers the questions put about those options, so an answer about a
+	// project, an agent or a pick that changed while it was out is dropped.
+	asked int
+	// loading says a question is still out, and unsupported says the broker has
+	// no options to offer at all.
+	loading     bool
+	unsupported bool
+	history     bool
+	// openMenu holds which compact picker menu is expanded ("", "project", "agent", "model", "effort").
+	openMenu *ui.Signal[string]
+	// before is what the page showed when it opened, which Cancel puts back.
+	before newSessionPicks
 }
 
-// newSessionFormState returns a closed new session sheet with nothing picked.
+// newSessionPicks is what the operator picked on the new session page.
+type newSessionPicks struct {
+	project, agent, model, effort, title string
+}
+
+// newSessionFormState returns a closed new session page with nothing picked.
 func newSessionFormState() *newSessionForm {
 	return &newSessionForm{
-		open:    ui.NewSignal(false),
-		project: ui.NewSignal(""),
-		agent:   ui.NewSignal(""),
-		title:   ui.NewSignal(""),
-		err:     ui.NewSignal(""),
-		busy:    ui.NewSignal(false),
+		open:     ui.NewSignal(false),
+		project:  ui.NewSignal(""),
+		agent:    ui.NewSignal(""),
+		model:    ui.NewSignal(""),
+		effort:   ui.NewSignal(""),
+		title:    ui.NewSignal(""),
+		err:      ui.NewSignal(""),
+		busy:     ui.NewSignal(false),
+		openMenu: ui.NewSignal(""),
 	}
 }
 
@@ -947,9 +990,10 @@ func (m *Model) newSessionButton() {
 	})
 }
 
-// openNewSession presents the new session sheet with the pickers as the broker
-// last described them: a project that is still registered and an agent the
-// computer still has, so the sheet opens ready to take a title.
+// openNewSession opens the new session page with the pickers as the broker last
+// described them: a project that is still registered and an agent the computer
+// still has, so the page opens ready to take a title. What the page showed
+// before it opened is kept, so Cancel puts it back.
 func (m *Model) openNewSession() {
 	if m.opts.CreateSession == nil {
 		return
@@ -966,58 +1010,672 @@ func (m *Model) openNewSession() {
 	if picked := m.newSession.agent.Peek(); picked != "" && !agentInstalled(m.ctl.Agent().InstalledAgents(), picked) {
 		m.newSession.agent.Set("")
 	}
+	// What the page shows as it opens is what Cancel puts back: the operator
+	// who opened it by mistake finds the picks they had before.
+	m.newSession.before = newSessionPicks{
+		project: m.newSession.project.Peek(),
+		agent:   m.newSession.agent.Peek(),
+		model:   m.newSession.model.Peek(),
+		effort:  m.newSession.effort.Peek(),
+		title:   m.newSession.title.Peek(),
+	}
+	// The page stands in place of the conversation, so the drawer that opened
+	// it steps aside.
+	m.drawerOpen.Set(false)
+	m.newSession.openMenu.Set("")
 	m.newSession.open.Set(true)
+	m.loadSessionOptions()
+	m.bump()
 }
 
-// newSessionSheet is the bottom sheet that opens a new agent session: the
-// project, the agent and the title, and nothing the operator could not pick
-// from what the broker listed.
-func (m *Model) newSessionSheet() {
-	if m.opts.CreateSession == nil {
-		return
+// newSessionPage renders a calm, centered draft canvas matching modern coding
+// workspaces: a single heading, quiet inline project and agent pills hugging
+// the top edge of one rounded prompt card, model/effort pills and Start inside
+// the bottom bar of that card, and at most one expanded picker menu at a time.
+func (m *Model) newSessionPage() {
+	tablet := isTabletWidth()
+	ui.Column().Label(AgentNewSessionSheetLabel).Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(m.tok(app.TokenBgCanvas)),
+		s.Position(s.Relative),
+	).Children(func() {
+		// Top-right monochrome close button pinned outside the scroll container.
+		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 14, 0, 14), s.Justify(s.End)).Children(func() {
+			closeBtn := ui.Button("").Label("Cancel new session").Style(
+				s.Width(38), s.Height(38), s.Padding(0), s.Radius(19),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(m.tok(app.TokenBgSurface)),
+				s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+				s.Cursor(s.CursorPointer),
+			).Disabled(m.newSession.busy.Get).OnClick(m.cancelNewSession)
+			closeBtn.Children(func() {
+				m.minimalCloseGlyph(14, app.TokenTextSecondary)
+			})
+		})
+
+		if tablet {
+			ui.ScrollView().Label("New session page").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(s.Fill),
+					s.Align(s.Center), s.Justify(s.Center), s.Padding(8, 20, 24, 20),
+				).Children(func() {
+					ui.Column().Style(
+						s.Width(s.Fill), s.MaxWidth(640), s.Gap(12), s.Align(s.Center),
+					).Children(func() {
+						m.newSessionHeading()
+						ui.Box().Style(s.Height(6))
+						m.newSessionStatusArea()
+						m.newSessionContextPills()
+						m.newSessionComposerCard()
+					})
+				})
+			})
+			m.newSessionBottomSheet()
+			return
+		}
+
+		// Phone layout: greeting floats in open center while pills and composer
+		// dock right at the bottom thumb zone.
+		ui.Column().Label("New session page").Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+				s.Align(s.Center), s.Justify(s.Center), s.Padding(8, 24, 8, 24),
+			).Children(func() {
+				m.newSessionHeading()
+			})
+			ui.Column().Style(
+				s.Width(s.Fill), s.NoShrink(true),
+				s.Padding(0, 14, 16, 14), s.Gap(10),
+			).Children(func() {
+				m.newSessionStatusArea()
+				m.newSessionContextPills()
+				m.newSessionComposerCard()
+			})
+		})
+		m.newSessionBottomSheet()
+	})
+}
+
+func (m *Model) minimalCloseGlyph(size float32, token app.Token) {
+	m.genuiGlyph(size, token, func(p *ui.Painter, r ui.Rect, color s.Color) {
+		pad := float32(2)
+		var path ui.Path
+		path.MoveTo(r.X+pad, r.Y+pad)
+		path.LineTo(r.X+r.W-pad, r.Y+r.H-pad)
+		path.MoveTo(r.X+r.W-pad, r.Y+pad)
+		path.LineTo(r.X+pad, r.Y+r.H-pad)
+		p.StrokePath(&path, 1.75, color)
+	})
+}
+
+func (m *Model) minimalChevronDownGlyph(size float32, token app.Token) {
+	m.genuiGlyph(size, token, func(p *ui.Painter, r ui.Rect, color s.Color) {
+		cx := r.X + r.W/2
+		cy := r.Y + r.H/2
+		hw := r.W * 0.30
+		hh := r.H * 0.16
+		var path ui.Path
+		path.MoveTo(cx-hw, cy-hh)
+		path.LineTo(cx, cy+hh)
+		path.LineTo(cx+hw, cy-hh)
+		p.StrokePath(&path, 1.6, color)
+	})
+}
+
+func (m *Model) minimalUpArrowGlyph(size float32, token app.Token) {
+	m.genuiGlyph(size, token, func(p *ui.Painter, r ui.Rect, color s.Color) {
+		cx := r.X + r.W/2
+		top := r.Y + r.H*0.20
+		bot := r.Y + r.H*0.80
+		hw := r.W * 0.28
+		var path ui.Path
+		path.MoveTo(cx, bot)
+		path.LineTo(cx, top)
+		path.MoveTo(cx-hw, top+r.H*0.26)
+		path.LineTo(cx, top)
+		path.LineTo(cx+hw, top+r.H*0.26)
+		p.StrokePath(&path, 2.0, color)
+	})
+}
+
+func (m *Model) newSessionHeading() {
+	headingSize := float32(26)
+	if isTabletWidth() {
+		headingSize = 28
 	}
-	size := ui.Current().Size()
-	mobile.Sheet(m.newSession.open, mobile.SheetOptions{
-		DetentsFunc: func() []float32 {
-			if size.Get().Width >= tabletMinWidth {
-				return []float32{0.6}
+	ui.Column().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Text(AgentNewSessionTitle).Style(
+			s.FontSize(headingSize), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextPrimary)),
+		)
+		ui.Text(AgentNewSessionHelp).Style(
+			s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)),
+		)
+	})
+}
+
+func (m *Model) newSessionContextPills() {
+	tablet := isTabletWidth()
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		ui.Dynamic(func() {
+			m.rev.Get()
+			if tablet {
+				m.newSessionInlineTrigger("project", "folder", m.activeProjectName(), "Choose project")
+				return
 			}
-			return []float32{0.85}
-		},
-		Label: AgentNewSessionSheetLabel,
-	}, func() {
-		// The fields scroll and the buttons do not: the keyboard takes about
-		// half of the sheet, and Start has to stay in reach.
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(m.newSessionFields)
-			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 16, 16, 16), s.Gap(8)).
-				KeepFocus().Children(m.newSessionActions)
+			m.newSessionChip("project", "folder", m.activeProjectName(), "Choose project")
+			m.newSessionChip("agent", "bot", m.activeAgentName(), "Choose agent")
 		})
 	})
 }
 
-// newSessionFields are the texts, the pickers and the title of the sheet.
-func (m *Model) newSessionFields() {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 16, 8, 16), s.Gap(10)).Children(func() {
-		ui.Text(AgentNewSessionTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
-		ui.Text(AgentNewSessionHelp).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
-		m.sectionLabel(AgentProjectLabel)
-		ui.Dynamic(func() {
-			m.rev.Get()
-			m.projectChoices()
-		})
-		m.sectionLabel(AgentAgentLabel)
-		ui.Dynamic(func() {
-			m.rev.Get()
-			m.agentChoices()
-		})
-		m.sectionLabel(AgentTitleLabel)
+func (m *Model) newSessionInlineTrigger(menu, icon, text, label string) {
+	chip := ui.Row().Role(ui.RoleButton).Label(label).Style(
+		s.MinHeight(28), s.Padding(0, 6, 0, 0), s.Gap(6), s.Radius(mobileCornerControl),
+		s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+	).OnClick(func() {
+		if m.newSession.busy.Peek() {
+			return
+		}
+		if m.newSession.openMenu.Peek() == menu {
+			m.newSession.openMenu.Set("")
+		} else {
+			m.newSession.openMenu.Set(menu)
+		}
+		m.bump()
+	})
+	chip.Children(func() {
+		if menu == "agent" {
+			m.agentLogoView(m.newSession.agent.Peek(), 14, app.TokenTextSecondary)
+		} else if icon != "" {
+			m.jellyIconView(icon, 14)
+		}
+		ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)))
+		m.minimalChevronDownGlyph(11, app.TokenTextMuted)
+	})
+}
+
+func (m *Model) newSessionComposerCard() {
+	tablet := isTabletWidth()
+	minFieldH := float32(44)
+	if tablet {
+		minFieldH = 56
+	}
+	ui.Column().Style(
+		s.Width(s.Fill), s.Padding(12, 16, 10, 16), s.Gap(8),
+		s.Radius(20),
+		s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
 		ui.TextInput(m.newSession.title).
 			Placeholder(AgentTitlePlaceholder).
-			Style(s.Width(s.Fill), s.MinHeight(44), s.Radius(mobileCornerPill)).
+			Style(
+				s.Width(s.Fill), s.MinHeight(minFieldH),
+				s.Background(s.Transparent), s.BorderWidth(0),
+				s.FontSize(15), s.TextColor(m.tok(app.TokenTextPrimary)),
+			).
 			Label(AgentTitleFieldLabel)
-		ui.Show(func() bool { return m.newSession.err.Get() == AgentMissingTitleNotice }, func() { ui.Text(AgentMissingTitleNotice).Style(s.FontSize(14), s.TextColor(m.dangerInk)) })
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Dynamic(func() {
+					m.rev.Get()
+					if tablet {
+						m.newSessionInlineTrigger("agent", "bot", m.activeAgentName(), "Choose agent")
+						m.newSessionTabletOptionTriggers()
+						return
+					}
+					m.newSessionOptionChips()
+				})
+			})
+			disabled := func() bool {
+				m.rev.Get()
+				return m.newSession.loading || m.newSession.busy.Get() || !projectListed(m.ctl.Agent().Projects(), m.newSession.project.Get())
+			}
+			labelFn := func() string {
+				if m.newSession.busy.Get() {
+					return AgentCreatingLabel
+				}
+				return AgentCreateActionLabel
+			}
+			btn := ui.Button("").
+				Label(labelFn).
+				Disabled(disabled).
+				Style(
+					s.Width(32), s.Height(32), s.Padding(0), s.Radius(16), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(m.tok(app.TokenAccentHoney)),
+					s.BorderWidth(0), s.Cursor(s.CursorPointer),
+				).
+				OnClick(m.createSession)
+			btn.Children(func() {
+				m.minimalUpArrowGlyph(15, app.TokenBgRail)
+			})
+		})
 	})
+}
+
+func (m *Model) newSessionTabletOptionTriggers() {
+	if m.newSession.loading || m.newSession.unsupported {
+		return
+	}
+	if model, ok := m.sessionOption(app.SessionOptionModel); ok {
+		m.newSessionInlineTrigger("model", "", choiceDisplayName(model, m.newSession.model.Peek(), AgentModelLabel), "Choose model")
+	}
+	if effort, ok := m.sessionOption(app.SessionOptionThoughtLevel); ok {
+		m.newSessionInlineTrigger("effort", "", choiceDisplayName(effort, m.newSession.effort.Peek(), AgentEffortLabel), "Choose reasoning effort")
+	}
+}
+
+func (m *Model) newSessionChip(menu, icon, text, label string) {
+	open := m.newSession.openMenu.Get() == menu
+	chip := ui.Row().Role(ui.RoleButton).Label(label).Style(
+		s.MinHeight(32), s.Padding(0, 9), s.Gap(5), s.Radius(mobileCornerPill),
+		s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if open {
+				return m.selectionFill()
+			}
+			return m.tok(app.TokenBgSurface)()
+		}),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).OnClick(func() {
+		if m.newSession.busy.Peek() {
+			return
+		}
+		if m.newSession.openMenu.Peek() == menu {
+			m.newSession.openMenu.Set("")
+		} else {
+			m.newSession.openMenu.Set(menu)
+		}
+		m.bump()
+	})
+	chip.Children(func() {
+		if menu == "agent" {
+			m.agentLogoView(m.newSession.agent.Peek(), 13, app.TokenTextSecondary)
+		} else if icon != "" {
+			m.jellyIconView(icon, 13)
+		}
+		ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)))
+		m.minimalChevronDownGlyph(11, app.TokenTextMuted)
+	})
+}
+
+func (m *Model) newSessionOptionChips() {
+	if m.newSession.loading || m.newSession.unsupported {
+		return
+	}
+	model, hasModel := m.sessionOption(app.SessionOptionModel)
+	effort, hasEffort := m.sessionOption(app.SessionOptionThoughtLevel)
+	if !hasModel && !hasEffort {
+		return
+	}
+	if hasModel {
+		text := choiceDisplayName(model, m.newSession.model.Peek(), AgentModelLabel)
+		if hasEffort {
+			text += " · " + choiceDisplayName(effort, m.newSession.effort.Peek(), AgentEffortLabel)
+		}
+		m.newSessionChip("model", "sparkles", text, "Choose model")
+		return
+	}
+	m.newSessionChip("effort", "", choiceDisplayName(effort, m.newSession.effort.Peek(), AgentEffortLabel), "Choose reasoning effort")
+}
+
+func choiceDisplayName(option app.SessionOption, value, fallback string) string {
+	if choice, ok := option.Choice(value); ok {
+		return choice.Name
+	}
+	if choice, ok := option.Choice(option.Current); ok {
+		return choice.Name
+	}
+	return fallback
+}
+
+func (m *Model) activeProjectName() string {
+	picked := m.newSession.project.Peek()
+	for _, project := range m.ctl.Agent().Projects() {
+		if project.ID == picked {
+			return project.Name
+		}
+	}
+	return AgentProjectLabel
+}
+
+func (m *Model) activeAgentName() string {
+	picked := m.newSession.agent.Peek()
+	if picked == "" {
+		return AgentDefaultAgentLabel
+	}
+	for _, agent := range m.ctl.Agent().InstalledAgents() {
+		if agent.ID == picked {
+			return agent.Name
+		}
+	}
+	return picked
+}
+
+func (m *Model) newSessionBottomSheet() {
+	ui.Dynamic(func() {
+		m.rev.Get()
+		menu := m.newSession.openMenu.Get()
+		if menu == "" {
+			return
+		}
+		title := "Select model"
+		switch menu {
+		case "project":
+			title = AgentProjectLabel
+		case "agent":
+			title = AgentAgentLabel
+		case "effort":
+			title = AgentEffortLabel
+		}
+		tablet := isTabletWidth()
+		// Full-screen dimmed backdrop so the sheet floats cleanly over the
+		// draft page without shifting the heading or composer behind it.
+		ui.Column().Label("Session option menu").Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+			s.Background(s.Hex("#08060D").Alpha(0.58)),
+			s.Justify(s.End), s.Align(s.Center),
+		).Children(func() {
+			// Tapping the scrim dismisses the sheet.
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(40)).OnClick(func() {
+				m.newSession.openMenu.Set("")
+				m.bump()
+			})
+			maxW := s.Length(s.Fill)
+			radius := float32(26)
+			if tablet {
+				maxW = 460
+			}
+			ui.Column().Style(
+				s.Width(s.Fill), s.MaxWidth(maxW), s.NoShrink(true),
+				s.Padding(10, 16, 20, 16), s.Gap(14),
+				s.Radius(radius, radius, 0, 0),
+				s.Background(m.tok(app.TokenBgElevated)),
+				s.BorderWidth(1, 1, 0, 1), s.BorderColor(m.tok(app.TokenBorderDefault)),
+				m.mobileCardShadow(),
+			).Children(func() {
+				// Grabber pill.
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(38), s.Height(4), s.Radius(2), s.Background(m.tok(app.TokenBorderDefault)))
+				})
+				// Header row: round monochrome close button + centered title.
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					closeSheet := ui.Button("").Label("Close option menu").Style(
+						s.Width(34), s.Height(34), s.Padding(0), s.Radius(17),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Background(m.tok(app.TokenBgSurface)),
+						s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+						s.Cursor(s.CursorPointer),
+					).OnClick(func() {
+						m.newSession.openMenu.Set("")
+						m.bump()
+					})
+					closeSheet.Children(func() {
+						m.minimalCloseGlyph(13, app.TokenTextPrimary)
+					})
+					ui.Text(title).Style(
+						s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextPrimary)),
+					)
+					ui.Box().Style(s.Width(34), s.Height(34))
+				})
+				// Scrollable grouped list card.
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(300)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+						ui.Column().Style(
+							s.Width(s.Fill), s.Radius(16), s.Overflow(s.Clip),
+							s.Background(m.tok(app.TokenBgSurface)),
+							s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+						).Children(func() {
+							switch menu {
+							case "project":
+								m.projectChoices()
+							case "agent":
+								m.agentChoices()
+							case "model":
+								if model, ok := m.sessionOption(app.SessionOptionModel); ok {
+									m.newSessionOptionChoices(model, "New session model ", m.newSession.model)
+								}
+							case "effort":
+								if effort, ok := m.sessionOption(app.SessionOptionThoughtLevel); ok {
+									m.newSessionOptionChoices(effort, "New session effort ", m.newSession.effort)
+								}
+							}
+						})
+						if menu == "model" {
+							if effort, ok := m.sessionOption(app.SessionOptionThoughtLevel); ok {
+								m.newSessionEffortRow(effort)
+							}
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+func (m *Model) newSessionEffortRow(effort app.SessionOption) {
+	ui.Column().Style(
+		s.Width(s.Fill), s.Padding(10, 14), s.Gap(8), s.Radius(16),
+		s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Text(AgentEffortLabel).Style(
+				s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextPrimary)),
+			)
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				for _, choice := range effort.Choices {
+					value := choice.Value
+					name := choice.Name
+					selected := m.newSession.effort.Peek() == value
+					pill := ui.Row().Role(ui.RoleButton).Label("New session effort "+name).Style(
+						s.MinHeight(30), s.Padding(0, 12), s.Radius(mobileCornerPill),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						s.Background(func() s.Color {
+							if selected {
+								return m.selectionFill()
+							}
+							return m.tok(app.TokenBgElevated)()
+						}),
+						s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+					).OnClick(func() {
+						if m.newSession.busy.Peek() {
+							return
+						}
+						m.newSession.effort.Set(value)
+						m.bump()
+					})
+					pill.Checked(selected)
+					pill.Children(func() {
+						ink := app.TokenTextSecondary
+						if selected {
+							ink = app.TokenTextPrimary
+						}
+						ui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(ink)))
+					})
+				}
+			})
+		})
+	})
+}
+
+func (m *Model) newSessionStatusArea() {
+	ui.Dynamic(func() {
+		m.rev.Get()
+		if len(m.ctl.Agent().Projects()) == 0 {
+			ui.Text(AgentNoProjectsHint).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		}
+		if errText := m.newSession.err.Get(); errText != "" {
+			ui.Text(errText).Style(s.FontSize(13), s.MaxLines(3), s.TextColor(m.dangerInk))
+		}
+		if m.newSession.loading {
+			ui.Text(AgentOptionsLoadingNotice).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			return
+		}
+		if m.newSession.history {
+			ui.Text("Previously used in this project").Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		}
+		if m.newSession.unsupported {
+			ui.Text(AgentOptionsUnsupportedNotice).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			if m.newSession.agent.Get() != "" {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+					m.manualSessionOption("Model ID", m.newSession.model)
+					m.manualSessionOption("Reasoning effort ID", m.newSession.effort)
+				})
+			}
+			return
+		}
+		_, hasModel := m.sessionOption(app.SessionOptionModel)
+		_, hasEffort := m.sessionOption(app.SessionOptionThoughtLevel)
+		if !hasModel && !hasEffort {
+			ui.Text(AgentOptionsUnsupportedNotice).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			return
+		}
+		if !hasModel {
+			ui.Text(AgentModelAbsentNotice).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		}
+		if !hasEffort {
+			ui.Text(AgentEffortAbsentNotice).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		}
+	})
+}
+
+// Manual values are opt-in and only for brokers without an option catalog.
+func (m *Model) manualSessionOption(label string, field *ui.Signal[string]) {
+	ui.TextInput(field).Placeholder(label).Label(label+" field").Style(
+		s.Grow(1), s.MinWidth(140), s.MinHeight(40), s.Radius(mobileCornerPill),
+	)
+}
+
+// newSessionOptionChoices draws every value one option takes, as the broker
+// listed them.
+func (m *Model) newSessionOptionChoices(option app.SessionOption, prefix string, target *ui.Signal[string]) {
+	for _, choice := range option.Choices {
+		var after func()
+		if option.Category == app.SessionOptionModel && !m.newSession.history {
+			after = func() { m.newSession.effort.Set(""); m.loadSessionOptions() }
+		}
+		m.newSessionChoiceWith(prefix+choice.Name, choice.Name, choice.Value, target, after)
+	}
+}
+
+// sessionOption finds one option the broker listed for the page.
+func (m *Model) sessionOption(category string) (app.SessionOption, bool) {
+	for _, option := range m.newSession.offered {
+		if option.Category == category && len(option.Choices) > 0 {
+			return option, true
+		}
+	}
+	return app.SessionOption{}, false
+}
+
+// sessionOptionPicks are the values the page picked for the options of a
+// session, by option id.
+func (m *Model) sessionOptionPicks() map[string]string {
+	picks := map[string]string{}
+	if model := strings.TrimSpace(m.newSession.model.Peek()); model != "" {
+		if opt, ok := m.sessionOption(app.SessionOptionModel); ok {
+			picks[opt.ID] = model
+		}
+	}
+	if effort := strings.TrimSpace(m.newSession.effort.Peek()); effort != "" {
+		if opt, ok := m.sessionOption(app.SessionOptionThoughtLevel); ok {
+			picks[opt.ID] = effort
+		}
+	}
+	return picks
+}
+
+// loadSessionOptions asks the broker what the agent offers in the project the
+// page names. Only the answer to the last question shows: a slow answer about a
+// project or an agent that was picked before is dropped with the number it was
+// asked with.
+func (m *Model) loadSessionOptions() {
+	asked := m.newSession.asked + 1
+	m.newSession.asked = asked
+	m.newSession.history = false
+	m.newSession.err.Set("")
+	run := m.opts.AgentOptions
+	project := strings.TrimSpace(m.newSession.project.Peek())
+	if run == nil || project == "" {
+		m.newSession.loading = false
+		m.newSession.unsupported = true
+		m.newSession.offered = nil
+		return
+	}
+	m.newSession.unsupported = false
+	m.newSession.loading = true
+	req := app.SessionOptionsRequest{
+		Agent:     strings.TrimSpace(m.newSession.agent.Peek()),
+		ProjectID: project,
+		Options:   m.sessionOptionPicks(),
+	}
+	m.opts.Async(func() {
+		offered, err := run(context.Background(), req)
+		m.onUI(func() {
+			if m.newSession.asked != asked {
+				// A newer question is out, or the page was closed and opened
+				// again: this answer belongs to a page nobody is looking at.
+				return
+			}
+			m.newSession.loading = false
+			switch {
+			case err == nil:
+				m.newSession.unsupported = false
+				m.takeSessionOptions(offered)
+			case errors.Is(err, app.ErrAgentOptionsUnsupported) || isMethodNotFound(err):
+				prior := previousSessionOptions(m.ctl.Agent().Sessions(), req)
+				m.newSession.history = len(prior) > 0
+				m.newSession.unsupported = len(prior) == 0
+				m.takeSessionOptions(prior)
+			default:
+				m.newSession.offered = nil
+				m.newSession.err.Set(AgentOptionsFailedNotice)
+			}
+			m.bump()
+		})
+	})
+}
+
+// takeSessionOptions shows what the broker listed, keeps a pick the agent still
+// offers and drops one it no longer does, so a model this project does not have
+// never reaches session.create.
+func (m *Model) takeSessionOptions(offered []app.SessionOption) {
+	m.newSession.offered = offered
+	for _, pick := range []struct {
+		category string
+		target   *ui.Signal[string]
+	}{
+		{app.SessionOptionModel, m.newSession.model},
+		{app.SessionOptionThoughtLevel, m.newSession.effort},
+	} {
+		option, ok := m.sessionOption(pick.category)
+		if !ok {
+			pick.target.Set("")
+			continue
+		}
+		if picked := pick.target.Peek(); picked != "" {
+			if _, has := option.Choice(picked); !has {
+				pick.target.Set("")
+			}
+			continue
+		}
+		// The agent says which value it uses now: the page shows that one
+		// picked, so what the operator confirms is what the broker listed.
+		if current, has := option.Choice(option.Current); has {
+			pick.target.Set(current.Value)
+		}
+	}
+}
+
+// refreshSessionOptions drops the picks that belong to the project or the agent
+// that was picked before, and asks about the one picked now.
+func (m *Model) refreshSessionOptions() {
+	m.newSession.model.Set("")
+	m.newSession.effort.Set("")
+	m.newSession.offered = nil
+	m.loadSessionOptions()
 }
 
 // projectChoices are the projects registered on the computer the broker runs
@@ -1029,7 +1687,7 @@ func (m *Model) projectChoices() {
 		return
 	}
 	for _, project := range projects {
-		m.newSessionChoice("New session project "+project.Name, project.Name, project.ID, m.newSession.project)
+		m.newSessionChoiceWith("New session project "+project.Name, project.Name, project.ID, m.newSession.project, m.refreshSessionOptions)
 	}
 }
 
@@ -1037,19 +1695,24 @@ func (m *Model) projectChoices() {
 // default agent of the broker first. A phone can not install one, so an agent
 // the computer does not have is not offered.
 func (m *Model) agentChoices() {
-	m.newSessionChoice("New session agent "+AgentDefaultAgentLabel, AgentDefaultAgentLabel, "", m.newSession.agent)
+	m.newSessionChoiceWithIcon("New session agent "+AgentDefaultAgentLabel, AgentDefaultAgentLabel, "", "", m.newSession.agent, m.refreshSessionOptions)
 	for _, agent := range m.ctl.Agent().InstalledAgents() {
-		m.newSessionChoice("New session agent "+agent.Name, agent.Name, agent.ID, m.newSession.agent)
+		logoID := inferMobileAgentLogoID(agent.ID, agent.Name)
+		m.newSessionChoiceWithIcon("New session agent "+agent.Name, agent.Name, logoID, agent.ID, m.newSession.agent, m.refreshSessionOptions)
 	}
 }
 
-// newSessionChoice draws one option of a picker in the new session sheet. The
-// chosen one carries a filled ring, so the operator reads the pick without a
-// system control.
-func (m *Model) newSessionChoice(label, text, value string, target *ui.Signal[string]) {
+// newSessionChoiceWith draws one option inside the active dropdown panel,
+// collapses the menu once picked, and runs after when a pick updates dependent options.
+func (m *Model) newSessionChoiceWith(label, text, value string, target *ui.Signal[string], after func()) {
+	m.newSessionChoiceWithIcon(label, text, "", value, target, after)
+}
+
+func (m *Model) newSessionChoiceWithIcon(label, text, logoID, value string, target *ui.Signal[string], after func()) {
 	selected := target.Peek() == value
 	row := ui.Row().Style(
-		s.Width(s.Fill), s.MinHeight(44), s.Padding(8, 10), s.Gap(10), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Width(s.Fill), s.MinHeight(46), s.Padding(10, 14), s.Gap(10), s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		s.Background(func() s.Color {
 			if selected {
 				return m.selectionFill()
@@ -1060,57 +1723,56 @@ func (m *Model) newSessionChoice(label, text, value string, target *ui.Signal[st
 	).Label(label)
 	row.Checked(selected)
 	row.Children(func() {
-		m.genuiGlyph(16, app.TokenTextSecondary, func(p *ui.Painter, r ui.Rect, color s.Color) {
-			radioGlyph(p, r, color, selected)
-		})
+		if target == m.newSession.agent {
+			m.agentLogoView(logoID, 18, app.TokenTextPrimary)
+		}
 		ui.Text(text).Style(s.FontSize(14), s.TextColor(m.tok(app.TokenTextPrimary)), s.MaxLines(2), s.Grow(1))
+		if selected {
+			m.jellyIconView("check", 14)
+		}
 	})
 	row.OnClick(func() {
+		if m.newSession.busy.Peek() {
+			return
+		}
 		target.Set(value)
+		m.newSession.openMenu.Set("")
+		if after != nil {
+			after()
+		}
 		m.bump()
 	})
 }
 
-// newSessionActions are the last error and the buttons of the sheet.
-func (m *Model) newSessionActions() {
-	ui.Show(func() bool { return m.newSession.err.Get() != "" && m.newSession.err.Get() != AgentMissingTitleNotice }, func() {
-		ui.Text(m.newSession.err).Style(
-			s.FontSize(13), s.MaxLines(3), s.TextColor(m.tok(app.TokenSignalRed)),
-		)
-	})
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Button("Cancel").
-			Label("Cancel new session").
-			Style(s.MinHeight(44)).
-			OnClick(func() { m.newSession.open.Set(false) })
-		ui.Box().Style(s.Grow(1))
-		ui.Button(func() string {
-			if m.newSession.busy.Get() {
-				return AgentCreatingLabel
-			}
-			return AgentCreateLabel
-		}).
-			Label(func() string {
-				if m.newSession.busy.Get() {
-					return AgentCreatingLabel
-				}
-				return AgentCreateActionLabel
-			}).
-			Disabled(func() bool {
-				m.rev.Get()
-				return m.newSession.busy.Get() || !projectListed(m.ctl.Agent().Projects(), m.newSession.project.Get())
-			}).
-			Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
-			OnClick(m.createSession)
-	})
+// cancelNewSession leaves the page without opening anything: what was picked
+// before it opened comes back, and a question that is still out is dropped.
+func (m *Model) cancelNewSession() {
+	if m.newSession.busy.Peek() {
+		return
+	}
+	m.newSession.asked++
+	before := m.newSession.before
+	m.newSession.openMenu.Set("")
+	m.newSession.open.Set(false)
+	m.newSession.loading = false
+	m.newSession.unsupported = false
+	m.newSession.offered = nil
+	m.newSession.err.Set("")
+	m.newSession.busy.Set(false)
+	m.newSession.project.Set(before.project)
+	m.newSession.agent.Set(before.agent)
+	m.newSession.model.Set(before.model)
+	m.newSession.effort.Set(before.effort)
+	m.newSession.title.Set(before.title)
+	m.bump()
 }
 
-// createSession asks the host to open the session the sheet describes. The
-// sheet keeps the operator's title and says why when the broker refuses, and
-// the conversation that was opened is shown once it stands.
+// createSession asks the host to open the session the page describes. The page
+// keeps the operator's title and says why when the broker refuses, and the
+// conversation that was opened is shown once it stands.
 func (m *Model) createSession() {
 	run := m.opts.CreateSession
-	if run == nil || m.newSession.busy.Peek() {
+	if run == nil || m.newSession.loading || m.newSession.busy.Peek() {
 		return
 	}
 	req := app.CreateRequest{
@@ -1126,6 +1788,19 @@ func (m *Model) createSession() {
 		m.newSession.err.Set(agentErrorNotice(err, AgentCreateFailedNotice))
 		return
 	}
+	// Only the values the agent offered go with the session: a pick it does
+	// not list any more never reaches the broker.
+	req.Options = app.PickedOptions(m.newSession.offered, m.sessionOptionPicks())
+	if m.newSession.unsupported && req.Agent != "" {
+		for key, value := range map[string]string{app.SessionOptionModel: m.newSession.model.Peek(), app.SessionOptionThoughtLevel: m.newSession.effort.Peek()} {
+			if value = strings.TrimSpace(value); value != "" {
+				if req.Options == nil {
+					req.Options = map[string]string{}
+				}
+				req.Options[key] = value
+			}
+		}
+	}
 	m.newSession.err.Set("")
 	m.newSession.busy.Set(true)
 	m.opts.Async(func() {
@@ -1138,6 +1813,10 @@ func (m *Model) createSession() {
 			}
 			m.newSession.err.Set("")
 			m.newSession.title.Set("")
+			m.newSession.model.Set("")
+			m.newSession.effort.Set("")
+			m.newSession.asked++
+			m.newSession.offered = nil
 			m.newSession.open.Set(false)
 			if created.ID != "" {
 				m.selectSession(created.ID)
@@ -1535,4 +2214,30 @@ func agentErrorNotice(err error, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+// A paired gateway may restrict live probes to the desktop. Offer only values
+// already visible in this project's default-account conversations, never infer
+// the identity of an unspecified agent or auto-select a historical value.
+func previousSessionOptions(sessions []client.Session, req app.SessionOptionsRequest) []app.SessionOption {
+	if req.Agent == "" || req.ProjectID == "" {
+		return nil
+	}
+	var options []app.SessionOption
+	for _, id := range []string{app.SessionOptionModel, app.SessionOptionThoughtLevel} {
+		option := app.SessionOption{ID: id, Category: id}
+		for _, session := range sessions {
+			if session.ProjectID != req.ProjectID || session.Agent != req.Agent || session.Account != "" || session.BotID != "" {
+				continue
+			}
+			v := strings.TrimSpace(session.Options[id])
+			if _, ok := option.Choice(v); v != "" && !ok {
+				option.Choices = append(option.Choices, app.SessionOptionChoice{Value: v, Name: v})
+			}
+		}
+		if len(option.Choices) > 0 {
+			options = append(options, option)
+		}
+	}
+	return options
 }
