@@ -95,6 +95,7 @@ func (m *Model) stageView() {
 			m.metaText(), s.SingleLine(false), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
+	m.canvasReadOnlyNodes(canvas)
 	insetRing(canvas)
 	ui.Effect(func() {
 		m.rev.Get()
@@ -458,7 +459,9 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	pal := m.pal.Peek()
 	timeMs := p.Now().UnixMilli()
 	rate := float32(stageFrameRate)
-	animate := controller.View() == stage.ViewHexMap && !m.usagePageOpen.Peek() && !p.ReduceMotion() && (hasFloatingBees(controller) || m.hasUrgentRooms(pal, controller))
+	// A window in the background animates nothing: no one sees the frame it
+	// would ask for, and an idle window of Studio paints none at all.
+	animate := controller.View() == stage.ViewHexMap && !m.usagePageOpen.Peek() && !p.ReduceMotion() && !m.Dormant() && (hasFloatingBees(controller) || m.hasUrgentRooms(pal, controller))
 	if !animate {
 		timeMs = 0
 	}

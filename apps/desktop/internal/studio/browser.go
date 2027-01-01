@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
@@ -47,6 +48,9 @@ type browserPanel struct {
 	// stopping is set while the panel stops a page itself, so the load the
 	// engine cancels is not reported as a failure.
 	stopping bool
+	// seen is when the panel last had its page on screen, or opened it. A page
+	// nothing has shown for browserIdleTimeout is released (browserReleaseIdle).
+	seen time.Time
 }
 
 // newBrowserPanel returns the panel of a window that has no web view yet.
@@ -334,6 +338,9 @@ func (m *Model) browserOpen(address string) bool {
 	}
 	m.web.state.Begin(resolved)
 	m.browserShowAddress(resolved)
+	// The page is the one the panel has just opened: its time unlooked at
+	// starts here.
+	m.browserSeen()
 	if err := m.web.view.Load(resolved); err != nil {
 		m.web.state.Fail(resolved, err.Error())
 	}
@@ -392,6 +399,13 @@ func (m *Model) browserForward() {
 // has no page.
 func (m *Model) browserReload() {
 	if m.web.view == nil || m.web.document {
+		// A web address whose view was released opens again, rather than
+		// falling back to the preview of a document it never was.
+		if address := strings.TrimSpace(m.web.draft.Peek()); m.web.host != nil && !m.web.document && address != "" && m.browserIsAddress(address) {
+			if m.browserOpen(address) {
+				return
+			}
+		}
 		m.reloadPreview()
 		return
 	}
@@ -614,12 +628,27 @@ func (m *Model) browserSyncHistory() {
 }
 
 // closeBrowserView closes the panel's web view, as the window closes.
-func (m *Model) closeBrowserView() {
-	if m.web.view != nil {
-		m.web.view.Destroy()
-		m.web.view = nil
+func (m *Model) closeBrowserView() { m.releaseBrowserView() }
+
+// releaseBrowserView stops and destroys the panel's web view and leaves the panel
+// as a window that shows no page: the address stays in the address bar, so
+// nothing the user typed or followed is lost, and the next address opens a new
+// view. The page's data stays in the panel's own session, so a page opened again
+// finds the person signed in where they left off.
+func (m *Model) releaseBrowserView() {
+	if m.web.view == nil {
+		return
 	}
+	browser.Release(m.web.view)
+	m.web.view, m.web.zoom, m.web.stopping, m.web.document = nil, 0, false, false
+	m.web.state = browser.State{}
 }
+
+// browserSeen notes that the panel has its page, which keeps the view it shows.
+// A panel on another tab, a folded deck and a window in the background all stop
+// showing it, and the view is released once nothing has shown it for
+// browserIdleTimeout (browserReleaseIdle).
+func (m *Model) browserSeen() { m.web.seen = m.now() }
 
 // browserNoticeRow shows what the panel told the user of something it stopped
 // or did, such as a refused download or cleared browsing data. Both the web

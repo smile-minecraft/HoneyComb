@@ -36,6 +36,9 @@ type Model struct {
 	shell       *app.Shell
 	demo        Demo
 	now         func() time.Time
+	// dormant is whether the window is in the background. A dormant window
+	// animates nothing and paints what changes alone (SetDormant).
+	dormant bool
 
 	// rev counts shell mutations; every binding that reads shell state reads
 	// it first, so a bump re-reads exactly the bindings that show the shell.
