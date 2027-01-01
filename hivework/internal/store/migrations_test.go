@@ -26,17 +26,17 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if schemaBefore != schemaAfter {
 		t.Fatalf("schema changed on the second Migrate()\nbefore:\n%s\nafter:\n%s", schemaBefore, schemaAfter)
 	}
-	if got := countRows(t, s, "schema_migrations"); got != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1", got)
+	if got := countRows(t, s, "schema_migrations"); got != len(migrations) {
+		t.Fatalf("schema_migrations rows = %d, want %d, one per declared migration", got, len(migrations))
 	}
 
 	var version int
 	var name string
-	if err := s.ReadDB().QueryRowContext(ctx, `SELECT version, name FROM schema_migrations`).Scan(&version, &name); err != nil {
+	if err := s.ReadDB().QueryRowContext(ctx, `SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&version, &name); err != nil {
 		t.Fatalf("read schema_migrations: %v", err)
 	}
-	if version != 1 {
-		t.Fatalf("schema_migrations version = %d, want 1", version)
+	if want := migrations[len(migrations)-1].version; version != want {
+		t.Fatalf("schema_migrations version = %d, want %d", version, want)
 	}
 	if name == "" {
 		t.Fatal("schema_migrations name is empty")
@@ -119,6 +119,7 @@ func TestMigrateCreatesExpectedSchemaObjects(t *testing.T) {
 
 	wantIndexes := []string{
 		"idx_event_log_seq",
+		"idx_event_log_created_at",
 		"idx_work_items_project_status",
 		"idx_knowledge_entries_layer_project_status",
 		"idx_run_telemetry_project_work",

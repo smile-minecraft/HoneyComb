@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/smile-minecraft/HoneyComb/hivework/internal/store"
 )
 
 // The legacy table names the importers look for. A database that spells a table
@@ -791,6 +793,10 @@ func (s *session) importEvidence(ctx context.Context) error {
 			s.builder.warn("%s: evidence %q skipped because project %q is unknown", table, evidenceID, projectID)
 			continue
 		}
+		output, spillPath, outputCodec, outputBytes, err := s.evidenceOutput(evidenceID, record.text("output", "stdout"))
+		if err != nil {
+			return err
+		}
 		var exitCode any
 		if parsed, ok := record.integer("exit_code", "exitCode"); ok {
 			exitCode = parsed
@@ -799,31 +805,60 @@ func (s *session) importEvidence(ctx context.Context) error {
 		if parsed, ok := record.integer("duration_ms", "durationMs"); ok {
 			durationMS = parsed
 		}
+		outputPath := record.text("output_path", "outputPath")
+		if spillPath != "" {
+			outputPath = spillPath
+		}
 		if _, err := s.exec(ctx, `
 			INSERT INTO evidence (evidence_id, project_id, work_id, kind, actor, actor_model, summary,
 				command, output, output_path, exit_code, duration_ms, worktree_hash, server_issued,
-				details_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				details_json, created_at, output_codec, output_bytes)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			evidenceID, projectID, nullable(workID),
 			firstNonEmpty(record.text("kind", "evidence_type"), "note"),
 			record.text("actor"),
 			record.text("actor_model", "actorModel"),
 			record.text("summary", "title"),
 			record.text("command", "cmd"),
-			record.text("output", "stdout"),
-			record.text("output_path", "outputPath"),
+			output,
+			outputPath,
 			exitCode,
 			durationMS,
 			record.text("worktree_hash", "worktreeHash"),
 			boolToInt(record.boolean("server_issued", "serverIssued")),
 			record.jsonObject("details_json", "details", "detailsJson", "payload"),
 			s.sourceTime(record.text("created_at", "createdAt")),
+			outputCodec,
+			outputBytes,
 		); err != nil {
 			return fmt.Errorf("migrate: insert evidence %q: %w", evidenceID, err)
 		}
 		report.Migrated++
 	}
 	return nil
+}
+
+// evidenceOutput decides how one imported evidence output is stored. A small
+// output is imported verbatim; a large one is compressed, kept in the row when
+// the compressed form is small enough and spilled to a file otherwise. A dry
+// run spills nothing, so it reports what the database would hold without
+// writing a file that no row points at.
+func (s *session) evidenceOutput(evidenceID, raw string) (output, path, codec string, size int, err error) {
+	if s.dryRun || s.opts.EvidenceThreshold < 0 || len(raw) < s.opts.EvidenceThreshold {
+		return raw, "", "", len(raw), nil
+	}
+	encoded, blob, err := store.EncodeBlob([]byte(raw))
+	if err != nil {
+		return "", "", "", 0, fmt.Errorf("migrate: compress evidence %q: %w", evidenceID, err)
+	}
+	if len(blob) <= store.DefaultEvidenceInlineLimit {
+		return string(blob), "", encoded, len(raw), nil
+	}
+	spilled, err := store.EvidenceSpiller{Dir: s.opts.EvidenceSpillDir}.Spill(evidenceID, raw)
+	if err != nil {
+		return "", "", "", 0, fmt.Errorf("migrate: spill evidence %q: %w", evidenceID, err)
+	}
+	return "", spilled.Path, spilled.Codec, spilled.Bytes, nil
 }
 
 // projectOfWork reads the project of an already imported work item. A dry run

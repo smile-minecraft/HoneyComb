@@ -706,8 +706,9 @@ func TestTheAgentIsOnlyAskedWhenAComposerShows(t *testing.T) {
 	}
 
 	click(t, tt, "New session")
-	if len(stub.asked()) != 1 {
-		t.Errorf("questions = %+v, want the agent of the conversation asked once", stub.asked())
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.asked()) == 1 }, "the agent of the conversation is asked once a composer shows")
+	if asked := stub.asked(); len(asked) != 1 {
+		t.Errorf("questions = %+v, want the agent of the conversation asked once", asked)
 	}
 }
 

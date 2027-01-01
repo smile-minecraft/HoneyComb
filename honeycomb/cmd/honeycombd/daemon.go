@@ -1071,6 +1071,13 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if d.genuiRouter != nil {
 		record(d.genuiRouter.Close(ctx))
 	}
+	// The session store holds the one open handle of its index, so it is closed
+	// once every writer (agents, gateways, routers) has stopped and before the
+	// data directory is given up: a open index would keep the folder pinned on
+	// Windows.
+	if d.sessions != nil {
+		record(d.sessions.Close())
+	}
 	if firstErr != nil {
 		d.logger.Error("daemon stopped", daemonlog.ErrorKey, firstErr)
 	} else {
