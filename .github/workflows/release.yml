@@ -159,8 +159,8 @@ jobs:
             --notarize \
             --notary-profile "$NOTARY_PROFILE" \
             --notary-keychain "$NOTARY_KEYCHAIN"
-          test -f "$out/HoneyComb_Studio_${version}_darwin_arm64.dmg"
-          test -f "$out/honeycomb-studio-${version}-darwin-arm64.tar.gz"
+          test -f "$out/HoneyComb_${version}_darwin_arm64.dmg"
+          test -f "$out/honeycomb-${version}-darwin-arm64.tar.gz"
           test -f "$out/update-darwin-arm64.json"
       - name: Attach Studio artifacts and update draft checksums
         env:

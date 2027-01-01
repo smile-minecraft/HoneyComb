@@ -443,7 +443,7 @@ func openWindow(model *studio.Model, opts options) error {
 	installUpdates(model)
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "HoneyComb Studio",
+			Title:           "HoneyComb",
 			Width:           opts.width,
 			Height:          opts.height,
 			MinWidth:        studio.MinWindowWidth,

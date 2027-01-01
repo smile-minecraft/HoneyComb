@@ -32,6 +32,7 @@ User-visible changes on `main` after `0.3.1`.
 - Studio portraits and affordances: unified agent portraits on the companion headshot across transcripts, plan cards, and task boards; clarified usage drawer handles, Intellect switches, and disabled Deck button tooltips.
 - ACP connector catalog: updated official install commands for Antigravity, OpenClaw, and Kimi Code, login hints for OpenCode and Kimi Code, Cline isolation flags, and oh-my-pi config directories across all four language packs.
 - Resource management: wired toolcache pruning into the resource walk, added optimistic expected-version checks to resource budget writes, and expanded default client timeouts to cover full-swarm dispatches.
+- macOS app naming: the desktop bundle now builds as `HoneyComb.app` with a matching window title, app menu, and status bar item, and `scripts/package-studio.sh` publishes `HoneyComb_<version>_darwin_<arch>.dmg` plus the `honeycomb-<version>-darwin-<arch>.tar.gz` update archive. The bundle identifier stays `tw.smile-lab.honeycomb.studio`, and the `honeycomb-studio` CLI keeps its binary name and `-version` output.
 
 ### Fixed
 

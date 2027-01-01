@@ -319,9 +319,9 @@ cp -R "$MODULE_DIR/cmd/honeycomb-studio" "$PACKAGE_DIR"
 rm -f "$PACKAGE_DIR"/*_test.go
 mkdir -p "$BIN_DIR" "$MYGO_OUT"
 
-APP_NAME="HoneyComb Studio.app"
-DMG_NAME="HoneyComb_Studio_${VERSION}_darwin_${ARCH}.dmg"
-UPDATE_NAME="honeycomb-studio-${VERSION}-darwin-${ARCH}.tar.gz"
+APP_NAME="HoneyComb.app"
+DMG_NAME="HoneyComb_${VERSION}_darwin_${ARCH}.dmg"
+UPDATE_NAME="honeycomb-${VERSION}-darwin-${ARCH}.tar.gz"
 MANIFEST_NAME="update-darwin-${ARCH}.json"
 
 # build_helper <name> <module-dir> <main-package>
@@ -463,8 +463,8 @@ fi
 FINAL_APP="$OUT_DIR/$APP_NAME"
 FINAL_DMG="$OUT_DIR/$DMG_NAME"
 rm -rf "$FINAL_APP"
-rm -f "$FINAL_DMG" "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".tar.gz \
-  "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".delta
+rm -f "$FINAL_DMG" "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-*-darwin-"$ARCH".tar.gz \
+  "$OUT_DIR"/honeycomb-*-darwin-"$ARCH".delta
 ditto "$APP_SRC" "$FINAL_APP"
 cp "$DMG_SRC" "$FINAL_DMG"
 chmod 0644 "$FINAL_DMG"
@@ -478,7 +478,7 @@ fi
 # A package that fails a check leaves nothing behind that could be released.
 discard() {
   rm -rf "$FINAL_APP" "$FINAL_DMG"
-  rm -f "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".tar.gz "$OUT_DIR"/*.delta
+  rm -f "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-*-darwin-"$ARCH".tar.gz "$OUT_DIR"/*.delta
   die "$1"
 }
 

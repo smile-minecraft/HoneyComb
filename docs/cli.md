@@ -33,7 +33,7 @@ CGO_ENABLED=0 go build ./apps/mobile/cmd/honeycomb-mobile
 CGO_ENABLED=0 go build ./apps/mobile/cmd/honeycomb-companion
 ```
 
-On macOS, package a signed `HoneyComb Studio.app` and `.dmg` containing `honeycombd`, `hc`, `hivework`, and `workbee` inside `Contents/Resources/bin`:
+On macOS, package a signed `HoneyComb.app` and `.dmg` containing `honeycombd`, `hc`, `hivework`, and `workbee` inside `Contents/Resources/bin`:
 
 ```sh
 # Local smoke build (ad-hoc signed, not for distribution)

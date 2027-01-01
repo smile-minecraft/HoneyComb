@@ -21,8 +21,8 @@ cgo を使わない純粋な Go で動作し、すべてお使いのマシン上
 
 ### macOS（Apple Silicon）
 
-1. [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) から `HoneyComb_Studio_0.3.1_darwin_arm64.dmg` をダウンロードします。
-2. ディスクイメージを開き、**HoneyComb Studio.app** を **アプリケーション（Applications）** へドラッグします。
+1. [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) から `HoneyComb_0.3.1_darwin_arm64.dmg` をダウンロードします。
+2. ディスクイメージを開き、**HoneyComb.app** を **アプリケーション（Applications）** へドラッグします。
 3. Apple の署名および公証済みで、`honeycombd`・`hc`・`hivework`・`workbee` を同梱しています。アプリ内からの署名付きアップデートに対応しています（`0.1.0` からの更新のみ手動ダウンロードが必要です）。
 
 ### iOS Companion（TestFlight）と Web 版

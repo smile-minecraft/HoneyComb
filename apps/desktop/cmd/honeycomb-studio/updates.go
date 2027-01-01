@@ -67,7 +67,7 @@ func installMenu(desk *studioWindow) {
 		return
 	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "HoneyComb Studio", Submenu: []*mygo.MenuItem{
+		{Label: "HoneyComb", Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
 			updater.MenuItem(),
 			mygo.Separator(),

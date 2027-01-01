@@ -325,7 +325,7 @@ release:
       local socket.
     - HoneyComb Studio: the interactive desktop client for that daemon. When the
       release signing and notarization secrets are configured, the workflow also
-      attaches `HoneyComb_Studio_<version>_darwin_arm64.dmg` to this draft, with
+      attaches `HoneyComb_<version>_darwin_arm64.dmg` to this draft, with
       the helpers bundled inside the app.
     - HoneyComb Companion: the mobile companion client for the same daemon,
       shipped as the static `honeycomb-companion` binary, buildable from source
@@ -347,7 +347,7 @@ release:
     - Windows (x86-64): `*_windows_amd64.tar.gz`
 
     On macOS, when the Studio DMG is attached, open
-    `HoneyComb_Studio_<version>_darwin_arm64.dmg` and drag HoneyComb Studio into
+    `HoneyComb_<version>_darwin_arm64.dmg` and drag HoneyComb into
     Applications.
 
     On iOS, the release workflow builds, signs, and uploads HoneyComb Companion

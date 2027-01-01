@@ -148,11 +148,11 @@ func BuildSystemMenu(state MenuState) SystemMenuModel {
 	}
 	menuBar := []MenuItem{
 		{
-			ID: "menu.app", Title: "HoneyComb Studio", Enabled: true,
+			ID: "menu.app", Title: "HoneyComb", Enabled: true,
 			Submenu: []MenuItem{
 				item("app.settings", "Settings...", "Cmd/Ctrl+,", ActionOpenSettings),
 				separator(),
-				item("app.quit", "Quit HoneyComb Studio", "Cmd/Ctrl+Q", "shell.quit"),
+				item("app.quit", "Quit HoneyComb", "Cmd/Ctrl+Q", "shell.quit"),
 			},
 		},
 		{
@@ -176,7 +176,7 @@ func BuildSystemMenu(state MenuState) SystemMenuModel {
 			},
 		},
 	}
-	tooltip := fmt.Sprintf("HoneyComb Studio - %d active bees, %d pending review", bees, pending)
+	tooltip := fmt.Sprintf("HoneyComb - %d active bees, %d pending review", bees, pending)
 	if state.Unread > 0 {
 		tooltip = fmt.Sprintf("%s, %d unread", tooltip, state.Unread)
 	}
@@ -190,7 +190,7 @@ func BuildSystemMenu(state MenuState) SystemMenuModel {
 		{ID: "tray.stage", Title: "Stage", Enabled: true, Submenu: stageItems},
 		separator(),
 		item("tray.settings", "Settings...", "Cmd/Ctrl+,", ActionOpenSettings),
-		item("tray.quit", "Quit HoneyComb Studio", "Cmd/Ctrl+Q", "shell.quit"),
+		item("tray.quit", "Quit HoneyComb", "Cmd/Ctrl+Q", "shell.quit"),
 	}
 	return SystemMenuModel{
 		Platform: platform,
