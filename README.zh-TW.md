@@ -12,7 +12,7 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 
 - **沿用你自己的代理與訂閱**：HoneyComb 不提供模型，也沒有雲端帳號。每個代理都使用你在它自家 CLI 裡登入的帳號、方案與端點。
 - **不疊加重複的核准層**：代理能做什麼、何時要問你，全依各代理自己的權限設定決定。Studio 只負責呈現代理發出的權限提示，並在需要你介入時送出通知。
-- **本機優先、零遙測**：對話紀錄、設定與加密金鑰全數存在你的硬碟（預設於 `~/.honeycomb`），不會上傳任何使用數據。
+- **本機優先、不外傳使用遙測**：對話紀錄、設定、本機診斷指標與加密金鑰都留在你的硬碟（預設於 `~/.honeycomb`），HoneyComb 不會將任何使用遙測或分析資料傳送到外部伺服器。
 - **獨立工作複本不等於系統沙箱**：開啟「獨立工作複本」會為對話建立專屬 Git worktree 與分支，方便整理改動，但程式仍以你的使用者權限執行。若需要作業系統層級沙箱隔離，請使用內建的 **WorkBee** 代理（支援 macOS Seatbelt / Linux 沙箱）。
 
 ## 安裝方式
@@ -30,7 +30,7 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 **HoneyComb Companion** 讓 iPhone 或 iPad 與電腦配對，隨時追蹤即時對話、回覆代理提問與決策卡片、停止進行中的回合、查看專案檔案、開啟終端機，以及檢視本機 Bot 與各供應商額度。
 
 - **iOS TestFlight**：每次發版（`v*` tag）都會自動建置、簽章並上傳最新版至 App Store Connect（TestFlight）。受邀加入 TestFlight 測試群組的使用者可直接安裝；尚未取得邀請者，可改用瀏覽器網頁版或自行從原始碼建置。
-- **瀏覽器網頁版（WebAssembly）**：執行 `bash scripts/build-companion-web.sh`（預設輸出至 `dist/companion-web`），再將該目錄複製到 `<data-dir>/web` 或以 `honeycombd -web-dir dist/companion-web` 啟動，即可直接透過已驗證的閘道網址存取。
+- **瀏覽器網頁版（WebAssembly）**：執行 `bash scripts/build-companion-web.sh`（預設輸出至 `dist/companion-web`），再將該目錄複製到 `<data-dir>/web`（`honeycombd` 啟動時讀取）並啟用遠端閘道，或直接以 `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web` 啟動，即可透過已驗證的閘道網址存取。
 - **從原始碼建置（iOS / Android）**：使用 `mygo` 打包手機端或本機上傳 TestFlight 的完整步驟，請參閱 [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md)。
 
 ### Windows 與 Linux
@@ -90,7 +90,7 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 
 遠端存取預設關閉。要連線 **HoneyComb Companion**（iOS TestFlight 或網頁版）：
 
-1. 在 **設定 → Mobile Companion** 開啟遠端閘道（或執行 `honeycombd -addr 127.0.0.1:7727`）。
+1. 在 **設定 → Mobile Companion** 開啟遠端閘道（或執行 `honeycombd -addr 127.0.0.1:7727`；若要同時提供網頁版，請先將網頁包放進 `<data-dir>/web` 再啟動，或改用 `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web`）。
 2. 透過你自己掌控的 HTTPS 私人通道（例如 `tailscale serve`）轉發該本機埠口。
 3. 在 Studio 或終端機執行 `hc pair` 產生 5 分鐘一次性配對碼，輸入至手機端即完成配對。
 
@@ -99,7 +99,7 @@ HoneyComb 是一套本機優先的桌面程式開發工作區（**HoneyComb Stud
 ## 隱私與安全
 
 - **本機儲存**：所有狀態預設存放於 `~/.honeycomb`（可用 `-data-dir` 或 `HONEYCOMB_DATA_DIR` 變更），僅限目前帳號存取。
-- **加密憑證**：API 金鑰與 Token 以 AES-256-GCM 加密存於 `credentials.enc`，解密金鑰由作業系統鑰匙圈保管，絕不交給第三方編程代理。
+- **加密憑證**：API 金鑰與 Token 以 AES-256-GCM 加密存於 `credentials.enc`，解密金鑰由作業系統鑰匙圈保管（在無鑰匙圈的環境或指定 `-credential-key file` 時，會改存於僅限本帳號可讀的金鑰檔），絕不交給第三方編程代理。
 - **明確授權的網路連線**：對外連線僅發生於你設定的模型／代理、主動安裝的 ACP 連接器、macOS 選用的每日簽章更新檢查、本機 `git`/`gh` 操作，以及你在瀏覽器面板開啟的網址。
 - **瀏覽器隔離**：瀏覽器面板無 Go 橋接且無法存取 App 內容，全面封鎖檔案下載、非 HTTP 協定與相機／麥克風／位置／通知權限。
 

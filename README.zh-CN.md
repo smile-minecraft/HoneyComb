@@ -12,7 +12,7 @@ HoneyComb 是一套本地优先的桌面编程工作区（**HoneyComb Studio**�
 
 - **自带代理与订阅**：HoneyComb 不提供模型，也没有云端账号。每个代理都运行在你自家 CLI 已登录的账号、套餐与接口上。
 - **不叠加重复的审批层**：代理能执行哪些操作、何时需要确认，完全由各代理自身的权限配置决定。Studio 只负责呈现代理发出的权限提示，并在需要你处理时推送通知。
-- **本地优先、零遥测**：对话记录、配置与加密密钥都保存在本地硬盘（默认 `~/.honeycomb`），不会向任何服务器回传使用数据。
+- **本地优先、不外传使用遥测**：对话记录、配置、本地诊断指标与加密密钥都保存在本地硬盘（默认 `~/.honeycomb`），HoneyComb 不会向外部服务器回传任何使用遥测或统计数据。
 - **独立工作副本不等于系统沙箱**：开启“独立工作副本”会为对话创建专属 Git worktree 和分支以隔离改动，但进程仍以你的系统用户权限运行。需要操作系统级沙箱边界时，请使用内置的 **WorkBee** 代理（支持 macOS Seatbelt / Linux 沙箱）。
 
 ## 安装方式
@@ -30,7 +30,7 @@ HoneyComb 是一套本地优先的桌面编程工作区（**HoneyComb Studio**�
 **HoneyComb Companion** 让 iPhone 或 iPad 与电脑配对，随时查看实时对话、回复代理提问与决策卡片、停止运行中的回合、浏览项目文件、使用终端，以及查看本地 Bot 与各供应商配额。
 
 - **iOS TestFlight**：每次发布（`v*` tag）都会自动构建、签名并上传最新版本至 App Store Connect（TestFlight）。受邀加入 TestFlight 测试群组的用户可直接安装；尚未获得邀请时，可使用浏览器网页版或自行从源码构建。
-- **浏览器网页版（WebAssembly）**：执行 `bash scripts/build-companion-web.sh`（默认输出至 `dist/companion-web`），再将该目录复制到 `<data-dir>/web` 或以 `honeycombd -web-dir dist/companion-web` 启动，即可直接通过已认证的网关地址访问。
+- **浏览器网页版（WebAssembly）**：执行 `bash scripts/build-companion-web.sh`（默认输出至 `dist/companion-web`），再将该目录复制到 `<data-dir>/web`（`honeycombd` 启动时读取）并启用远程网关，或直接以 `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web` 启动，即可通过已认证的网关地址访问。
 - **从源码构建（iOS / Android）**：使用 `mygo` 构建手机端或本地上传 TestFlight 的详细步骤，请参阅 [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md)。
 
 ### Windows 与 Linux
@@ -90,7 +90,7 @@ HoneyComb 是一套本地优先的桌面编程工作区（**HoneyComb Studio**�
 
 远程访问默认关闭。连接 **HoneyComb Companion**（iOS TestFlight 或网页版）只需三步：
 
-1. 在 **设置 → Mobile Companion** 开启远程网关（或启动 `honeycombd -addr 127.0.0.1:7727`）。
+1. 在 **设置 → Mobile Companion** 开启远程网关（或启动 `honeycombd -addr 127.0.0.1:7727`；若要同时提供网页版，请先将网页包放入 `<data-dir>/web` 再启动，或运行 `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web`）。
 2. 通过你自行控制的 HTTPS 私有隧道（如 `tailscale serve`）暴露该本地回环端口。
 3. 在 Studio 或终端执行 `hc pair` 生成 5 分钟一次性配对码，并在手机端输入完成配对。
 
@@ -99,7 +99,7 @@ HoneyComb 是一套本地优先的桌面编程工作区（**HoneyComb Studio**�
 ## 隐私与安全
 
 - **本地存储**：所有状态默认保存在 `~/.honeycomb`（可通过 `-data-dir` 或 `HONEYCOMB_DATA_DIR` 指定），仅限当前用户访问。
-- **加密密钥**：API Key 与 Token 使用 AES-256-GCM 加密保存在 `credentials.enc` 中，主密钥存放在系统钥匙串内，不会泄露给第三方编程代理。
+- **加密密钥**：API Key 与 Token 使用 AES-256-GCM 加密保存在 `credentials.enc` 中，主密钥存放在系统钥匙串内（在无钥匙串环境或指定 `-credential-key file` 时回退到仅限当前用户可读的本地密钥文件），不会泄露给第三方编程代理。
 - **按需外网访问**：仅在你配置的模型/代理、主动确认安装的 ACP 连接器、macOS 可选的每日签名更新检查、本地 `git`/`gh` 命令以及浏览器面板访问网页时发起网络请求。
 - **隔离浏览器会话**：无 Go 桥接、无法读取应用内容，默认阻止下载、非 HTTP 协议以及摄像头、麦克风、位置和通知权限。
 

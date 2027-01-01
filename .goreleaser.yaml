@@ -330,9 +330,10 @@ release:
     - HoneyComb Companion: the mobile companion client for the same daemon,
       shipped as the static `honeycomb-companion` binary, buildable from source
       as a WebAssembly browser bundle (`scripts/build-companion-web.sh`, served
-      from `<data-dir>/web` or `-web-dir`), and automatically built, signed, and
-      uploaded to App Store Connect (TestFlight) for invited beta testers on
-      every `v*` tag.
+      over the authenticated gateway from `<data-dir>/web` on startup or with
+      `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web`), and
+      automatically built, signed, and uploaded to App Store Connect
+      (TestFlight) for invited beta testers on every `v*` tag.
   footer: |
     ### Installation
 
@@ -352,8 +353,10 @@ release:
     On iOS, the release workflow builds, signs, and uploads HoneyComb Companion
     to App Store Connect (TestFlight) on every `v*` tag for invited TestFlight
     testers; without a TestFlight invite, build the WebAssembly bundle with
-    `bash scripts/build-companion-web.sh` and serve it via `<data-dir>/web` or
-    `honeycombd -web-dir dist/companion-web`, or build from source.
+    `bash scripts/build-companion-web.sh`, then copy `dist/companion-web` to
+    `<data-dir>/web` before starting the gateway or run
+    `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web`, or build
+    from source.
 
     Verify every download against
     `honeycomb_<version>_checksums.txt` before running anything, for example:

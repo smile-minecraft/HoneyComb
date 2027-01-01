@@ -12,7 +12,7 @@ Everything runs on your own machine in pure Go without cgo. Your agents keep the
 
 - **Bring your own agents and subscriptions**: HoneyComb ships no model and no cloud account. Each agent runs under the login, plan, and endpoint configured in its own CLI.
 - **No duplicate approval layer**: Each agent's own permission rules decide what it can do and when it asks. Studio surfaces permission prompts and sends a notification when an agent needs your input.
-- **Local-first, zero telemetry**: Transcripts, settings, and encrypted keys stay on your disk (under `~/.honeycomb` by default). Nothing is sent to HoneyComb servers.
+- **Local-first, no outbound telemetry**: Transcripts, settings, local diagnostics, and encrypted keys stay on your disk (under `~/.honeycomb` by default). HoneyComb sends no usage telemetry or analytics to external servers.
 - **Working copies are not OS sandboxes**: Turning on *Own working copy* isolates a conversation in its own Git worktree and branch so work stays tidy, but it still runs as your user. Use the built-in **WorkBee** agent when you want OS-level sandbox boundaries (macOS Seatbelt / Linux sandbox).
 
 ## Install
@@ -30,7 +30,7 @@ Latest release: **`0.3.1`** (`2027-01-01`). Download installers and archives fro
 **HoneyComb Companion** lets you pair your iPhone or iPad with your computer to follow live conversations, answer agent prompts and decision cards, stop active turns, inspect project files, use a terminal, and check bots and provider quotas.
 
 - **iOS TestFlight**: Signed builds are automatically uploaded to App Store Connect (TestFlight) with every release (`v*` tag). Invited testers in the TestFlight beta group can install directly from TestFlight; if you do not have an invite yet, use the browser web bundle or build from source.
-- **Browser Web Bundle**: Run `bash scripts/build-companion-web.sh` (which outputs to `dist/companion-web`), then copy that directory to `<data-dir>/web` or start `honeycombd -web-dir dist/companion-web` so the authenticated gateway serves the app directly.
+- **Browser Web Bundle**: Run `bash scripts/build-companion-web.sh` (which outputs to `dist/companion-web`), then either copy it to `<data-dir>/web` (read on daemon startup) and enable the remote gateway, or start `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web` so the authenticated gateway serves the app directly.
 - **Build from Source (iOS / Android)**: See [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md) for `mygo` phone builds and local TestFlight uploads.
 
 ### Windows & Linux
@@ -90,7 +90,7 @@ Toggle panels on the right side of the window alongside any conversation:
 
 Remote access is off by default. To connect **HoneyComb Companion** (iOS TestFlight or browser bundle):
 
-1. Enable **Mobile Companion** in **Settings** (or start `honeycombd -addr 127.0.0.1:7727`).
+1. Enable **Mobile Companion** in **Settings** (or start `honeycombd -addr 127.0.0.1:7727`; for the browser web bundle, place the build in `<data-dir>/web` before startup or pass `-web-dir dist/companion-web`, e.g. `honeycombd -addr 127.0.0.1:7727 -web-dir dist/companion-web`).
 2. Expose that loopback port over HTTPS using a private tunnel you control, such as `tailscale serve`.
 3. Mint a 5-minute one-time pairing code in Studio or with `hc pair`, and enter it in the companion app.
 
@@ -99,7 +99,7 @@ Paired devices are limited to a strict allow-list: reading projects, sessions, t
 ## Privacy & Security
 
 - **Local storage**: All state lives under `~/.honeycomb` (override with `-data-dir` or `HONEYCOMB_DATA_DIR`), readable only by your user account.
-- **Encrypted secrets**: API keys and tokens are encrypted with AES-256-GCM (`credentials.enc`) using a key stored in your OS keychain and are never passed to third-party coding agents.
+- **Encrypted secrets**: API keys and tokens are encrypted with AES-256-GCM (`credentials.enc`) using a key stored in your OS keychain (falling back to a user-only key file when no keychain is available or when `-credential-key file` is set) and are never passed to third-party coding agents.
 - **Opt-in network actions**: Outbound traffic only occurs for the agents/providers you configure, connectors you explicitly choose to install, optional daily signed update checks on macOS, local `git`/`gh` commands, and URLs you open in the Browser panel.
 - **Isolated browser session**: The Browser panel runs without a Go bridge or app-content access, blocks downloads and non-HTTP schemes, and denies camera, microphone, location, and notification permissions.
 
