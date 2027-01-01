@@ -21,8 +21,10 @@ func connectorDaemon(t *testing.T, run func(ctx context.Context, dir string, pac
 	started := startTestDaemon(t, nil)
 	d := started.daemon
 	d.lookPath = func(command string) (string, error) {
-		if _, err := os.Stat(filepath.Join(connectorBinDir(started.dir), command)); err == nil {
-			return command, nil
+		for _, bin := range connectorBinDirs(started.dir) {
+			if _, err := os.Stat(filepath.Join(bin, command)); err == nil {
+				return command, nil
+			}
 		}
 		return acpLookPath("codex", "npm")(command)
 	}
@@ -76,7 +78,7 @@ func TestInstallingAConnector(t *testing.T) {
 	}
 	for range 2 {
 		var info client.ACPAgentInfo
-		call(t, started, client.MethodACPInstall, map[string]string{"id": "codex"}, &info)
+		call(t, started, client.MethodACPInstall, map[string]any{"id": "codex", "optIn": true}, &info)
 		if !info.Installing || info.Installed {
 			t.Errorf("answer = %+v, want an installation at work", info)
 		}
@@ -102,7 +104,7 @@ func TestAnInstallationThatEndsWhileTheListIsMade(t *testing.T) {
 		}
 		return nil, os.WriteFile(filepath.Join(bin, "codex-acp"), nil, 0o700)
 	})
-	call(t, started, client.MethodACPInstall, map[string]string{"id": "codex"}, nil)
+	call(t, started, client.MethodACPInstall, map[string]any{"id": "codex", "optIn": true}, nil)
 	d := started.daemon
 	look := d.lookPath
 	var once sync.Once
@@ -132,11 +134,11 @@ func TestAConnectorThatFailsSaysWhy(t *testing.T) {
 		}
 		return []byte("npm error code ENOTFOUND\nnpm error network request to https://registry.npmjs.org failed\n"), errors.New("exit status 1")
 	})
-	call(t, started, client.MethodACPInstall, map[string]string{"id": "codex"}, nil)
+	call(t, started, client.MethodACPInstall, map[string]any{"id": "codex", "optIn": true}, nil)
 	if info := waitForConnector(t, codex); info.Installed || info.InstallError != "network request to https://registry.npmjs.org failed" {
 		t.Errorf("codex = %+v, want the reason of npm", info)
 	}
-	call(t, started, client.MethodACPInstall, map[string]string{"id": "codex"}, nil)
+	call(t, started, client.MethodACPInstall, map[string]any{"id": "codex", "optIn": true}, nil)
 	if info := waitForConnector(t, codex); info.InstallError != "" {
 		t.Errorf("codex = %+v, want the old reason gone", info)
 	}
@@ -154,7 +156,7 @@ func TestInstallRefusals(t *testing.T) {
 		}
 	}
 	started.daemon.lookPath = acpLookPath("codex")
-	if _, err := started.client.Call(ctx, client.MethodACPInstall, map[string]string{"id": "codex"}); rpcCode(err) != codeRefused || !strings.Contains(err.Error(), "nodejs.org") {
+	if _, err := started.client.Call(ctx, client.MethodACPInstall, map[string]any{"id": "codex", "optIn": true}); rpcCode(err) != codeRefused || !strings.Contains(err.Error(), "nodejs.org") {
 		t.Errorf("acp.install without npm = %v, want where to get it", err)
 	}
 	if !remoteMethodMissing(t, started.daemon.RemoteHandler(), started, client.MethodACPInstall) {
@@ -168,7 +170,7 @@ func TestClosingEndsAnInstallation(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
-	call(t, started, client.MethodACPInstall, map[string]string{"id": "codex"}, nil)
+	call(t, started, client.MethodACPInstall, map[string]any{"id": "codex", "optIn": true}, nil)
 	if err := started.daemon.Close(testContext(t)); err != nil {
 		t.Fatal(err)
 	}

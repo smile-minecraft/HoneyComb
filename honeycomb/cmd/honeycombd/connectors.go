@@ -42,14 +42,17 @@ func connectorBinDir(dataDir string) string {
 // adoptConnectors extends PATH with the connectors of a data directory. The
 // directory need not exist yet: the first installation creates it.
 func adoptConnectors(dataDir string) {
-	dir, err := filepath.Abs(connectorBinDir(dataDir))
-	if err != nil {
-		return
-	}
 	dirs := filepath.SplitList(os.Getenv("PATH"))
-	if !slices.Contains(dirs, dir) {
-		_ = os.Setenv("PATH", strings.Join(append(dirs, dir), string(filepath.ListSeparator)))
+	for _, candidate := range connectorBinDirs(dataDir) {
+		dir, err := filepath.Abs(candidate)
+		if err != nil {
+			continue
+		}
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
 	}
+	_ = os.Setenv("PATH", strings.Join(dirs, string(filepath.ListSeparator)))
 }
 
 // connectorInstalls runs the installations of ACP connectors, one after the
@@ -85,9 +88,11 @@ func (c *connectorInstalls) state(id string) (running bool, failure string) {
 	return c.running[id], c.failed[id]
 }
 
-// start installs the connector of an agent in the background and calls done
-// with the outcome. A connector that is being installed is left alone.
-func (c *connectorInstalls) start(id, npm, dir string, packages []string, done func(error)) bool {
+// start installs the connector of an agent in the background. verify checks
+// the installation after npm finished and done reports the outcome once the
+// state of the connector says how it ended. A connector that is being
+// installed is left alone.
+func (c *connectorInstalls) start(id, npm, dir string, packages []string, verify func() error, done func(error)) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || c.running[id] {
@@ -105,11 +110,15 @@ func (c *connectorInstalls) start(id, npm, dir string, packages []string, done f
 		out, err := c.run(ctx, npm, dir, packages)
 		if err != nil {
 			err = errors.New(npmFailure(out, err))
+		} else if verify != nil {
+			err = verify()
 		}
 		c.mu.Lock()
 		delete(c.running, id)
 		if err != nil {
 			c.failed[id] = err.Error()
+		} else {
+			delete(c.failed, id)
 		}
 		c.mu.Unlock()
 		done(err)
@@ -132,7 +141,7 @@ func runNPM(ctx context.Context, npm, dir string, packages []string) ([]byte, er
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	args := append([]string{"install", "--prefix", dir, "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}, packages...)
+	args := connectorInstallArgs(dir, packages)
 	cmd := exec.CommandContext(ctx, npm, args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
@@ -158,7 +167,11 @@ func npmFailure(out []byte, err error) string {
 // outcome with acp.changed.
 func (d *Daemon) handleACPInstall(_ context.Context, params json.RawMessage) (any, error) {
 	var p struct {
-		ID string `json:"id"`
+		ID         string `json:"id"`
+		OptIn      bool   `json:"optIn"`
+		Version    string `json:"version"`
+		Executable string `json:"executable"`
+		SHA256     string `json:"sha256"`
 	}
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
@@ -185,7 +198,43 @@ func (d *Daemon) handleACPInstall(_ context.Context, params json.RawMessage) (an
 	if err != nil {
 		return nil, &gateway.RPCError{Code: codeRefused, Message: "the connector needs Node.js, and npm was not found; install Node.js from https://nodejs.org and try again"}
 	}
-	started := d.connectors.start(entry.ID, npm, filepath.Join(d.cfg.DataDir, connectorsDirName), entry.Connector.Packages, func(err error) {
+	if !p.OptIn {
+		return nil, &gateway.RPCError{Code: codeRefused, Message: "installing the connector is opt-in: send optIn true to install it into the data directory"}
+	}
+	version := safeVersionSegment(p.Version)
+	dir := connectorVersionDir(d.cfg.DataDir, entry.ID, version)
+	expectedSHA := strings.TrimSpace(p.SHA256)
+	if expectedSHA == "" {
+		expectedSHA = connectorPinnedDigests[entry.ID]
+	}
+	if expectedSHA == "" {
+		for _, pkg := range entry.Connector.Packages {
+			if pinned := connectorPinnedDigests[pkg]; pinned != "" {
+				expectedSHA = pinned
+				break
+			}
+		}
+	}
+	executable := strings.TrimSpace(p.Executable)
+	if executable != "" {
+		if info, statErr := os.Stat(executable); statErr != nil || info.IsDir() {
+			return nil, invalidParams("the executable override %q does not exist", executable)
+		}
+	}
+	started := d.connectors.start(entry.ID, npm, dir, entry.Connector.Packages, func() error {
+		if err := verifyConnectorDigest(dir, executable, expectedSHA); err != nil {
+			// An installation that did not match its pinned digest is thrown
+			// away, so a binary nobody verified never reads as installed.
+			_ = os.RemoveAll(dir)
+			return err
+		}
+		record := connectorInstallRecord{AgentID: entry.ID, Version: version, Executable: executable, SHA256: expectedSHA, InstalledAt: d.cfg.Now()}
+		if err := writeConnectorInstall(d.cfg.DataDir, entry.ID, record); err != nil {
+			return err
+		}
+		_, _ = pruneConnectorVersions(d.cfg.DataDir, entry.ID, version)
+		return nil
+	}, func(err error) {
 		event := acpChangeEvent{Action: acpActionInstalled, ID: entry.ID}
 		if err != nil {
 			event.Action = acpActionInstallFailed
@@ -196,6 +245,9 @@ func (d *Daemon) handleACPInstall(_ context.Context, params json.RawMessage) (an
 		// Its own copy: the answer to the request still reads entry.
 		installed := entry
 		_, _, installed.Installed = installed.ResolveCommand(d.lookPath)
+		if !installed.Installed && executable != "" {
+			installed.Installed = true
+		}
 		info := d.acpAgentInfo(state, installed)
 		event.Agent = &info
 		d.publish(eventACPChanged, event)
@@ -213,6 +265,9 @@ func (d *Daemon) connectorInfo(info *client.ACPAgentInfo, entry acp.RegistryEntr
 	info.NeedsConnector = true
 	info.AgentFound = d.commandInstalled(entry.Connector.CLI)
 	info.AgentHint = entry.Connector.CLIHint
+	if override := connectorExecutable(d.cfg.DataDir, info.ID); override != "" {
+		info.Installed = true
+	}
 	info.Installing, info.InstallError = d.connectors.state(info.ID)
 	if !info.Installed && !info.Installing && info.InstallError == "" {
 		// The installation may have ended after the caller looked for the

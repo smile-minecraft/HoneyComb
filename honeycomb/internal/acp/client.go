@@ -57,7 +57,14 @@ const (
 	// turnIDPrefix and permissionIDPrefix keep generated ids readable.
 	turnIDPrefix       = "turn-"
 	permissionIDPrefix = "permission-"
+	// previewACPProtocolVersion is the ACP v2 preview this host offers first;
+	// when a provider does not take it the host falls back to v1.
+	previewACPProtocolVersion = 2
 )
+
+// HostACPProtocols lists the ACP protocol versions this host speaks, newest
+// preview first. A provider that rejects v2 falls back to v1.
+var HostACPProtocols = []int{previewACPProtocolVersion, acpProtocolVersion}
 
 // MCPConfigEnvVar names the environment variable that points at the temporary
 // isolated MCP configuration written for providers without dynamic MCP support.
@@ -265,6 +272,13 @@ type clientConfig struct {
 	// mcpFallbacks are the stdio servers that stand in for an HTTP server an
 	// agent can not reach, by server name.
 	mcpFallbacks map[string]protocol.MCPServerSpec
+	// protocolSpec is the ACP protocol range the provider declares.
+	protocolSpec protocol.ACPProtocolSpec
+	// envOverrides and envGate are the environment a provider may set.
+	envOverrides protocol.EnvOverrides
+	envGate      EnvGate
+	// resolvedEnv is the gated environment applied to the provider process.
+	resolvedEnv map[string]string
 }
 
 // ProcessEnv describes the environment adjustments a host applies to one
@@ -315,6 +329,23 @@ func WithCloseTimeout(timeout time.Duration) Option {
 // when the process starts; it is never called for an in-memory transport.
 func WithProcessEnv(fn func(AgentProfile) ProcessEnv) Option {
 	return func(cfg *clientConfig) { cfg.processEnv = fn }
+}
+
+// WithProtocolSpec declares the ACP protocol range of the provider, so the
+// host negotiates the newest version both sides speak (v2 preview, then v1).
+func WithProtocolSpec(spec protocol.ACPProtocolSpec) Option {
+	return func(cfg *clientConfig) { cfg.protocolSpec = spec }
+}
+
+// WithEnvOverrides registers the environment a provider declaration may set and
+// the gate that decides whether it reaches the process: L2 values need
+// AllowSensitive and L3 values are resolved from the secret store, while
+// dangerous variables (DYLD_*, LD_PRELOAD and friends) are always blocked.
+func WithEnvOverrides(overrides protocol.EnvOverrides, gate EnvGate) Option {
+	return func(cfg *clientConfig) {
+		cfg.envOverrides = overrides.Clone()
+		cfg.envGate = gate
+	}
 }
 
 // WithPermissionHandler registers the host policy for agent permission
@@ -394,6 +425,11 @@ type Client struct {
 	permStopped bool
 	permCtx     context.Context
 	permCancel  context.CancelFunc
+
+	// terminals are the terminal commands the agent asked the host to run.
+	terminals *terminalManager
+	// negotiatedProtocol is the ACP protocol version agreed in initialize.
+	negotiatedProtocol int
 }
 
 // turnState is the prompt turn currently running on one session.
@@ -509,6 +545,16 @@ func newClient(caps ProviderCapabilities, profile AgentProfile, opts ...Option) 
 	if cfg.closeTimeout <= 0 {
 		cfg.closeTimeout = defaultCloseTimeout
 	}
+	if err := cfg.protocolSpec.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProtocol, err)
+	}
+	if len(cfg.envOverrides) > 0 {
+		resolved, err := GateEnvOverrides(cfg.envOverrides, cfg.envGate)
+		if err != nil {
+			return nil, err
+		}
+		cfg.resolvedEnv = resolved
+	}
 	capsCopy := caps.clone()
 	permCtx, permCancel := context.WithCancel(context.Background())
 	return &Client{
@@ -527,6 +573,7 @@ func newClient(caps ProviderCapabilities, profile AgentProfile, opts ...Option) 
 		perms:      make(map[string]*pendingPermission),
 		permCtx:    permCtx,
 		permCancel: permCancel,
+		terminals:  newTerminalManager(),
 	}, nil
 }
 
@@ -595,11 +642,31 @@ type InitializeResult struct {
 
 // AgentCapabilities mirrors the ACP agentCapabilities object.
 type AgentCapabilities struct {
-	LoadSession        bool               `json:"loadSession"`
-	PromptCapabilities PromptCapabilities `json:"promptCapabilities"`
-	MCPCapabilities    MCPCapabilities    `json:"mcpCapabilities"`
+	LoadSession bool `json:"loadSession"`
+	// LoadSessionReported records that the agent explicitly sent the field, so
+	// an answer that omits it does not erase a declared capability.
+	LoadSessionReported bool               `json:"-"`
+	PromptCapabilities  PromptCapabilities `json:"promptCapabilities"`
+	MCPCapabilities     MCPCapabilities    `json:"mcpCapabilities"`
 	// SessionCapabilities are the optional session methods the agent answers.
 	SessionCapabilities SessionCapabilities `json:"sessionCapabilities"`
+}
+
+// UnmarshalJSON records whether the agent explicitly reported loadSession.
+func (a *AgentCapabilities) UnmarshalJSON(data []byte) error {
+	type alias AgentCapabilities
+	aux := struct {
+		*alias
+		LoadSession *bool `json:"loadSession"`
+	}{alias: (*alias)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.LoadSession != nil {
+		a.LoadSession = *aux.LoadSession
+		a.LoadSessionReported = true
+	}
+	return nil
 }
 
 // SessionCapabilities mirrors the ACP sessionCapabilities object. A method is
@@ -630,31 +697,43 @@ type AgentInfo struct {
 // Initialize performs the ACP handshake and rejects protocol versions this host
 // does not speak.
 func (c *Client) Initialize(ctx context.Context) (InitializeResult, error) {
-	params := map[string]any{
-		"protocolVersion": acpProtocolVersion,
-		"clientCapabilities": map[string]any{
-			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
-			"terminal": false,
-		},
-		"clientInfo": map[string]any{"name": clientInfoName, "version": protocol.Version},
+	var lastErr error
+	for _, candidate := range c.protocolCandidates() {
+		params := map[string]any{
+			"protocolVersion": candidate,
+			"clientCapabilities": map[string]any{
+				"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
+				"terminal": true,
+			},
+			"clientInfo": map[string]any{"name": clientInfoName, "version": protocol.Version},
+		}
+		var result InitializeResult
+		if err := c.call(ctx, "initialize", params, &result); err != nil {
+			lastErr = err
+			continue
+		}
+		if !hostSpeaksProtocol(result.ProtocolVersion) {
+			lastErr = fmt.Errorf("%w: agent negotiated protocol version %d, host speaks %v", ErrProtocol, result.ProtocolVersion, HostACPProtocols)
+			continue
+		}
+		c.stateMu.Lock()
+		c.handshake = result
+		c.initialized = true
+		c.negotiatedProtocol = result.ProtocolVersion
+		c.stateMu.Unlock()
+		// The initialize answer overrides what the declaration claimed.
+		c.applyHandshakeCapabilities(result)
+		// The handshake tells which MCP transports the agent takes, so an isolated
+		// configuration is brought in line with it before any session opens.
+		if err := c.refreshIsolation(); err != nil {
+			return InitializeResult{}, err
+		}
+		return result, nil
 	}
-	var result InitializeResult
-	if err := c.call(ctx, "initialize", params, &result); err != nil {
-		return InitializeResult{}, err
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%w: no ACP protocol version overlaps", ErrProtocol)
 	}
-	if result.ProtocolVersion != acpProtocolVersion {
-		return InitializeResult{}, fmt.Errorf("%w: agent negotiated protocol version %d, host speaks %d", ErrProtocol, result.ProtocolVersion, acpProtocolVersion)
-	}
-	c.stateMu.Lock()
-	c.handshake = result
-	c.initialized = true
-	c.stateMu.Unlock()
-	// The handshake tells which MCP transports the agent takes, so an isolated
-	// configuration is brought in line with it before any session opens.
-	if err := c.refreshIsolation(); err != nil {
-		return InitializeResult{}, err
-	}
-	return result, nil
+	return InitializeResult{}, lastErr
 }
 
 // PromptResult is the agent answer to a session/prompt request.
@@ -876,6 +955,7 @@ func (c *Client) shutdown() error {
 	// Collect the handlers before the transport closes so their answers still
 	// reach the agent.
 	c.awaitPermissionHandlers()
+	c.terminals.close()
 
 	c.pendingMu.Lock()
 	c.pendingClosed = true
@@ -1067,6 +1147,9 @@ func (c *Client) processEnv() []string {
 		setEnv(env, key, value, runtime.GOOS)
 	}
 	for key, value := range adjusted.Set {
+		setEnv(env, key, value, runtime.GOOS)
+	}
+	for key, value := range c.cfg.resolvedEnv {
 		setEnv(env, key, value, runtime.GOOS)
 	}
 	if path := c.IsolatedMCPConfigPath(); path != "" {
@@ -1346,6 +1429,8 @@ func (c *Client) handleAgentRequest(message *rpcMessage) {
 	switch message.Method {
 	case "session/request_permission":
 		c.handlePermissionRequest(message)
+	case "terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
+		c.handleTerminalRequest(message)
 	default:
 		c.respondError(message.ID, &RPCError{
 			Code:    rpcCodeMethodNotFound,
