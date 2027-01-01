@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -39,8 +40,13 @@ func TestPrepareSocketDirKeepsTheDirectoryPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != DirMode {
-		t.Errorf("socket directory is %o, want %o: another account must not reach the socket", perm, DirMode)
+	// Windows has no POSIX permission bits: os.Chmod only toggles the read-only
+	// attribute there, so the directory mode is not something this platform can
+	// assert.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != DirMode {
+			t.Errorf("socket directory is %o, want %o: another account must not reach the socket", perm, DirMode)
+		}
 	}
 	// A directory that is already private is left alone, so the sockets of the
 	// app that live beside this one keep their mode.
@@ -50,8 +56,10 @@ func TestPrepareSocketDirKeepsTheDirectoryPrivate(t *testing.T) {
 	if info, err = os.Stat(socketDir); err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != DirMode {
-		t.Errorf("socket directory after a second call is %o, want %o", perm, DirMode)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != DirMode {
+			t.Errorf("socket directory after a second call is %o, want %o", perm, DirMode)
+		}
 	}
 }
 
@@ -64,8 +72,11 @@ func TestPrepareSocketDirMakesAMissingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("socket directory: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != DirMode {
-		t.Errorf("socket directory is %o, want %o", perm, DirMode)
+	if runtime.GOOS != "windows" {
+		// Windows has no POSIX permission bits; see the test above.
+		if perm := info.Mode().Perm(); perm != DirMode {
+			t.Errorf("socket directory is %o, want %o", perm, DirMode)
+		}
 	}
 	if err := PrepareSocketDir(""); err == nil {
 		t.Error("PrepareSocketDir of no path should fail: there is no directory to keep private")
@@ -93,6 +104,9 @@ func TestVerifySocketRejectsWhatIsNotASocket(t *testing.T) {
 // socket the user alone can open, in a directory the user alone can enter. A
 // sandbox that refuses AF_UNIX sockets cannot make one, and says so.
 func TestVerifySocketAcceptsAUserOnlySocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the user-only socket is a POSIX permission contract, which Windows does not have")
+	}
 	dir := filepath.Join(t.TempDir(), "run")
 	if err := os.Mkdir(dir, DirMode); err != nil {
 		t.Fatal(err)
