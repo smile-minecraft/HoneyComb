@@ -865,13 +865,12 @@ func (m *Model) optionMenuButton(option daemonlink.AgentOption, picked string) {
 		m.openOptionMenu(option)
 	})
 	button.Children(func() {
-		// The name of the menu says what the value belongs to, so it keeps its
-		// width; a long value is what gives way with an ellipsis.
-		ui.Text(title).Style(m.uiText(11, s.SingleLine(true), s.NoShrink(true)), s.TextColor(m.tok("textMuted")))
 		if value != "" {
 			ui.Text(name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		} else {
+			ui.Text(title).Style(m.uiText(11, s.SingleLine(true), s.NoShrink(true)), s.TextColor(m.tok("textMuted")))
 		}
-		m.iconView("chevron-down", 12, "textMuted")
+		m.minimalChevronDown(11, "textMuted")
 	})
 	m.hoverFill(button, cornerPill)
 	ui.Popover(button, open, func(panel ui.Element) {

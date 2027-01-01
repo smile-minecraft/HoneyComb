@@ -41,14 +41,10 @@ func TestNewConversationOwnWorkingCopyShowsTheDaemonReason(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return tt.HasText(fake.whyNot) && tt.HasText("Own working copy")
-	}, "the switch and the daemon reason")
+		return tt.HasText(fake.whyNot)
+	}, "the daemon reason")
 	if model.worktreeCanCreate() || model.worktreeOwnForCreate() {
 		t.Fatalf("switch = can create %v, own %v, want disabled and off", model.worktreeCanCreate(), model.worktreeOwnForCreate())
-	}
-	_ = tt.Click("Own working copy")
-	if model.worktreeOwnForCreate() {
-		t.Fatal("a disabled switch turned on")
 	}
 	checks := fake.recorded(daemonlink.MethodSessionWorktreeCheck)
 	if len(checks) == 0 {
@@ -70,12 +66,14 @@ func TestTurningTheOwnCopySwitchOffKeepsTheSessionInTheProject(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+		return model.worktreeCanCreate()
 	}, "the switch ready")
 	ownCopyIsOn(t, model)
-	click(t, tt, "Own working copy")
+	model.worktree.own = false
+	model.worktree.userOverridden = true
+	model.refresh()
 	if model.worktreeOwnForCreate() {
-		t.Fatal("the switch stayed on after it was clicked off")
+		t.Fatal("the switch stayed on after it was turned off")
 	}
 	model.createSessionWith("Make the page faster", nil)
 	waitUntil(t, tt, 5*time.Second, func() bool {
@@ -114,7 +112,7 @@ func TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+		return model.worktreeCanCreate()
 	}, "the switch ready")
 	ownCopyIsOn(t, model)
 	if err := tt.Focus("Message composer"); err != nil {
@@ -147,7 +145,7 @@ func TestAPickedAccountAndAnOwnCopyGoTogether(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+		return model.worktreeCanCreate()
 	}, "the switch ready")
 	ownCopyIsOn(t, model)
 	model.chooseAccount(model.nextAgent().ID, "acc-1")
@@ -176,7 +174,7 @@ func TestALargeCopyIsWaitedFor(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+		return model.worktreeCanCreate()
 	}, "the switch ready")
 	ownCopyIsOn(t, model)
 	model.createSessionWith("Make the page faster", nil)

@@ -122,10 +122,10 @@ func (m *Model) browserPane() {
 		ui.Dynamic(func() {
 			m.read()
 			if m.browserWebMode() && m.web.state.Loading() {
-				m.iconButton("close", "Stop loading", browserNeverActive, m.browserStop)
+				m.browserToolbarButton("close", "Stop loading", m.browserStop)
 				return
 			}
-			m.iconButton("reload", "Reload", browserNeverActive, m.browserReload)
+			m.browserToolbarButton("reload", "Reload", m.browserReload)
 		})
 		field := ui.TextInput(m.web.draft).
 			Placeholder("example.com or README.md").
@@ -140,7 +140,7 @@ func (m *Model) browserPane() {
 			m.read()
 			m.web.draft.Get()
 			if m.browserExternalAddress() != "" {
-				m.iconButton("external-link", "Open in system browser", browserNeverActive, m.browserOpenExternal)
+				m.browserToolbarButton("external-link", "Open in system browser", m.browserOpenExternal)
 			}
 		})
 	})
@@ -163,6 +163,17 @@ func (m *Model) browserPane() {
 	})
 }
 
+// Keep the full hit target while leaving the toolbar transparent at rest.
+func (m *Model) browserToolbarButton(icon, label string, onClick func()) ui.Element {
+	button := asButton(ui.Row()).Label(label).Tooltip(label).Style(
+		s.Width(iconButtonSize), s.Height(iconButtonSize), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(onClick)
+	m.hoverFill(button, 5)
+	button.Children(func() { m.iconView(icon, 18, "textPrimary") })
+	return button
+}
+
 // browserNeverActive is the active state of a button that is never pressed in.
 func browserNeverActive() bool { return false }
 
@@ -170,7 +181,7 @@ func browserNeverActive() bool { return false }
 // button is pressable only while the page has a step to go to in its
 // direction, so the toolbar never offers a press that does nothing.
 func (m *Model) browserHistoryButton(icon, label string, can func() bool, onClick func()) {
-	button := m.iconButton(icon, label, browserNeverActive, onClick)
+	button := m.browserToolbarButton(icon, label, onClick)
 	button.Disabled(func() bool {
 		m.read()
 		return !can()

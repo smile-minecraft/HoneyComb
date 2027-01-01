@@ -71,6 +71,13 @@ func (p *Palette) workspaceIcon(name string) *ui.SVG {
 	if err != nil {
 		return nil
 	}
+	switch name {
+	case "plus", "arrow-left", "chevron-up", "chevron-down", "chevron-right":
+		if p.Dark {
+			return loadIconSVG(name)
+		}
+		data = []byte(strings.ReplaceAll(string(data), `stroke="white"`, `stroke="`+accentHex(p.Color(app.TokenTextPrimary))+`"`))
+	}
 	accent := app.TokenAccentBot
 	if name == "folder" || name == "send" {
 		accent = app.TokenAccentHoney

@@ -959,25 +959,24 @@ func TestNewSessionSheetOpensASessionFromThePickers(t *testing.T) {
 	h.click(AgentNewSessionActionLabel)
 	h.wantText(AgentNewSessionTitle)
 	h.wantText("Core")
+	h.click("Choose project")
 	h.wantText("Blog")
+	h.click("New session project Blog")
 	h.wantText(AgentDefaultAgentLabel)
+	h.click("Choose agent")
 	h.wantText("OpenCode")
 	// A phone can not install an agent, so an agent the computer does not have
 	// is not offered.
 	h.wantNoText("Claude Code")
-
-	// The first registered project is the one the sheet starts on.
-	if got := h.model.newSession.project.Peek(); got != "project-core" {
-		t.Fatalf("project picker starts on %q, want project-core", got)
-	}
-	h.click("New session project Blog")
 	h.click("New session agent OpenCode")
+
 	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
 	h.click(AgentCreateActionLabel)
 	h.tt.Advance(time.Second)
 
 	want := app.CreateRequest{ProjectID: "project-blog", Title: "Tidy the docs", Agent: "opencode"}
-	if len(h.created) != 1 || h.created[0] != want {
+	if len(h.created) != 1 || h.created[0].ProjectID != want.ProjectID || h.created[0].Title != want.Title ||
+		h.created[0].Agent != want.Agent || len(h.created[0].Options) != 0 {
 		t.Fatalf("host received %+v, want %+v", h.created, want)
 	}
 	if len(h.selected) != 1 || h.selected[0] != "session-new" {

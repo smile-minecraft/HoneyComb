@@ -60,6 +60,8 @@ type Model struct {
 	sessions sessionDialogs
 	// agentPickerOpen tracks whether the agents of a new conversation show.
 	agentPickerOpen *ui.Signal[bool]
+	// projectPickerOpen tracks whether the project selector of a new session shows.
+	projectPickerOpen *ui.Signal[bool]
 	// botQuery mirrors the bot search field of the sidebar.
 	botQuery *ui.Signal[string]
 	// files caches the editor and diff buffers of the deck.
@@ -127,7 +129,11 @@ type Model struct {
 	// closes the shell of another conversation.
 	terms map[string]*terminalSession
 	// worktree is the Own working copy switch and the check behind it.
-	worktree worktreeUI
+	worktree      worktreeUI
+	sessionReturn struct {
+		project, row string
+		bot          bool
+	}
 	// worktreeDelete is the question about the copy of a session being deleted.
 	worktreeDelete worktreeDeleteUI
 	// accounts is every agent account the daemon reported, what the settings
@@ -310,27 +316,28 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		now = time.Now
 	}
 	m := &Model{
-		shell:           shell,
-		demo:            demo,
-		now:             now,
-		rev:             ui.NewSignal(uint64(0)),
-		status:          ui.NewSignal(""),
-		paletteOpen:     ui.NewSignal(false),
-		paletteQuery:    ui.NewSignal(""),
-		surfaceMenuOpen: ui.NewSignal(false),
-		agentPickerOpen: ui.NewSignal(false),
-		sessions:        newSessionDialogs(),
-		botQuery:        ui.NewSignal(""),
-		mode:            ModeDemo,
-		live:            &liveState{},
-		ws:              &workspaceState{},
-		web:             newBrowserPanel(),
-		genui:           newGenUIFeed(),
-		genuiState:      NewGenUIStateStore(),
-		stream:          newConversationStreamState(),
-		composerDraft:   ui.NewSignal(""),
-		sessionDrafts:   map[string]string{},
-		composerFocus:   ui.NewSignal(false),
+		shell:             shell,
+		demo:              demo,
+		now:               now,
+		rev:               ui.NewSignal(uint64(0)),
+		status:            ui.NewSignal(""),
+		paletteOpen:       ui.NewSignal(false),
+		paletteQuery:      ui.NewSignal(""),
+		surfaceMenuOpen:   ui.NewSignal(false),
+		agentPickerOpen:   ui.NewSignal(false),
+		projectPickerOpen: ui.NewSignal(false),
+		sessions:          newSessionDialogs(),
+		botQuery:          ui.NewSignal(""),
+		mode:              ModeDemo,
+		live:              &liveState{},
+		ws:                &workspaceState{},
+		web:               newBrowserPanel(),
+		genui:             newGenUIFeed(),
+		genuiState:        NewGenUIStateStore(),
+		stream:            newConversationStreamState(),
+		composerDraft:     ui.NewSignal(""),
+		sessionDrafts:     map[string]string{},
+		composerFocus:     ui.NewSignal(false),
 
 		composerImagesRev:     ui.NewSignal(uint64(0)),
 		composerNotice:        ui.NewSignal(""),

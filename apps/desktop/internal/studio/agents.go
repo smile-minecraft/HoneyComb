@@ -383,7 +383,7 @@ func (m *Model) agentPicker() {
 			m.agentLogoView(next.ID, 14, color)
 		}
 		ui.Text(label).Style(m.uiText(12, s.NoWrap(true)), s.TextColor(m.tok(color)))
-		m.iconView("chevron-down", 12, "textMuted")
+		m.minimalChevronDown(11, "textMuted")
 	})
 	ui.Popover(button, open, func(panel ui.Element) {
 		panel.Label("Agents").Style(

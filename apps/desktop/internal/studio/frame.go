@@ -514,7 +514,7 @@ func (m *Model) usageBar() {
 func (m *Model) intellectSwitchesView() {
 	ui.Dynamic(func() {
 		shell := m.read()
-		if shell.Stage().View() == stage.ViewHexMap {
+		if shell.Stage().View() == stage.ViewHexMap || m.newConversationOpen() {
 			return
 		}
 		c := shell.Intellect()
@@ -607,7 +607,7 @@ func (m *Model) deckDividerView() {
 	}
 	m.paneResizeDivider(paneResizeSpec{
 		label:  "Resize workspace deck",
-		hidden: func() bool { return m.read().DeckHidden() },
+		hidden: func() bool { return m.read().DeckHidden() || m.newConversationOpen() },
 		edgeAttr: func() s.Attr {
 			return s.Right(float32(m.read().Layout().DeckWidth) - dividerHitWidth/2)
 		},

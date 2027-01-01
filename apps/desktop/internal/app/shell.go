@@ -86,12 +86,9 @@ type Shell struct {
 	// boardDeck lets a surface the person opened show beside the task board,
 	// which otherwise gives the whole stage to its columns.
 	boardDeck bool
-	// inspectedWorkID keeps the task board inspector drawer open on ViewKanban
-	// while the code deck itself remains banned on non-coding board/plugin views.
-	inspectedWorkID string
-	cfg             Config
-	cfgPath         string
-	now             func() time.Time
+	cfg       Config
+	cfgPath   string
+	now       func() time.Time
 
 	rail    *rail.Controller
 	sidebar *sidebar.Controller
@@ -453,33 +450,15 @@ func (s *Shell) DeckBanned() bool {
 	return s.stage != nil && s.stage.View() == stage.ViewKanban
 }
 
-// BoardInspectorActive reports whether ViewKanban currently has an inspected
-// work card docked in the right-hand drawer slot.
-func (s *Shell) BoardInspectorActive() bool {
-	if s.stage == nil || s.stage.View() != stage.ViewKanban || s.inspectedWorkID == "" {
-		return false
-	}
-	_, ok := s.stage.Kanban().Card(s.inspectedWorkID)
-	return ok
-}
-
-// SetInspectedWorkID updates the work item docked in the Kanban inspector
-// drawer and refreshes stage bounds so the board expands full-width when closed.
-func (s *Shell) SetInspectedWorkID(workID string) {
-	if s.inspectedWorkID == workID {
-		return
-	}
-	s.inspectedWorkID = workID
-	if s.stage != nil {
-		s.stage.SetBounds(s.Bounds().Stage)
-	}
-}
-
-// DeckHidden includes view-scoped deck bans, the Kanban inspector drawer, and
-// the temporary collapse of Files on compact conversations.
+// DeckHidden includes view-scoped deck bans and the temporary collapse of
+// Files on compact conversations.
 func (s *Shell) DeckHidden() bool {
 	if s.stage != nil && s.stage.View() == stage.ViewKanban {
-		return !s.BoardInspectorActive() && !s.boardDeck
+		// The board gives its columns the whole stage and keeps the right-hand
+		// tool area hidden, so opening the details of a task never narrows the
+		// board. Only a surface the person opened beside it shows the deck, and
+		// leaving the board gives the deck back to the view it belonged to.
+		return !s.boardDeck
 	}
 	if s.deck.Collapsed() {
 		return true

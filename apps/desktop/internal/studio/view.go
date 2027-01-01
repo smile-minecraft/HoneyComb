@@ -1,6 +1,8 @@
 package studio
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"sync"
 
@@ -274,30 +276,59 @@ var iconCache sync.Map
 // iconSVG resolves an icon key to its parsed SVG, or nil when the key has no
 // asset.
 func iconSVG(key string) *ui.SVG {
+	return themedIcon(key, "")
+}
+
+func themedIcon(key string, ink string) *ui.SVG {
 	if key == "" {
 		return nil
 	}
-	if cached, ok := iconCache.Load(key); ok {
+	cacheKey := struct {
+		key string
+		ink string
+	}{key, ink}
+	if cached, ok := iconCache.Load(cacheKey); ok {
 		svg, _ := cached.(*ui.SVG)
 		return svg
 	}
 	var svg *ui.SVG
 	if data, err := app.ResolveIconSVG(key); err == nil {
+		if ink != "" {
+			data = bytes.ReplaceAll(data, []byte(`stroke="white"`), []byte(`stroke="`+ink+`"`))
+		}
 		if parsed, err := ui.ParseSVG(data); err == nil {
 			svg = parsed
 		}
 	}
-	iconCache.Store(key, svg)
+	iconCache.Store(cacheKey, svg)
 	return svg
 }
 
-// iconView shows a full-colour Jelly vector icon at size when the key has an asset.
-func (m *Model) iconView(key string, size float32, color string) {
-	svg := iconSVG(key)
-	if svg == nil {
-		return
+// Only monochrome controls change ink when the theme changes.
+func (m *Model) iconView(key string, size float32, _ string) {
+	m.drawIcon(key, size, s.NoShrink(true))
+}
+
+func (m *Model) drawIcon(key string, size float32, style s.Attr) {
+	switch key {
+	case "plus", "minus", "multiply", "divide", "arrow-left", "arrow-right", "reload", "external-link", "chevron-down", "chevron-up", "chevron-right":
+		ui.DynamicOn(func() string {
+			pal := m.pal.Get()
+			if pal.Dark {
+				return ""
+			}
+			c := pal.Text
+			return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+		}, func(ink string) {
+			if svg := themedIcon(key, ink); svg != nil {
+				ui.Image(svg).Style(s.Width(size), s.Height(size), style)
+			}
+		})
+	default:
+		if svg := iconSVG(key); svg != nil {
+			ui.Image(svg).Style(s.Width(size), s.Height(size), style)
+		}
 	}
-	ui.Image(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true))
 }
 
 // badgeView draws a cooled tint-and-shade counter badge, or a dot for a badge
@@ -405,16 +436,12 @@ func (m *Model) iconButton(icon, label string, active func() bool, onClick func(
 	).OnClick(onClick)
 	m.hoverFill(el, discRadius)
 	el.Children(func() {
-		svg := iconSVG(icon)
-		if svg == nil {
-			return
-		}
-		ui.Image(svg).Style(s.Width(18), s.Height(18), s.NoShrink(true), s.Opacity(func() float32 {
+		m.drawIcon(icon, 18, s.Of(s.NoShrink(true), s.Opacity(func() float32 {
 			if active() {
 				return 1
 			}
 			return 0.92
-		}))
+		})))
 	})
 	return el
 }
