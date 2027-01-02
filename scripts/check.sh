@@ -631,11 +631,14 @@ else
 
   if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
     commit_range="-n 1 HEAD"
-    if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
-      branch_commits="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+    base_ref="origin/${GITHUB_BASE_REF:-main}"
+    if git rev-parse --verify -q "$base_ref" >/dev/null 2>&1; then
+      branch_commits="$(git rev-list --count "$base_ref..HEAD" 2>/dev/null || echo 0)"
       if [ "${branch_commits:-0}" -gt 0 ]; then
-        commit_range="origin/main..HEAD"
+        commit_range="$base_ref..HEAD"
       fi
+    elif git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+      commit_range="HEAD^1..HEAD^2"
     fi
     # shellcheck disable=SC2086
     ai_attr_hits="$(git log $commit_range --format='%h %s%n%b' | grep -niE '^[[:space:]]*Co-Authored-By:|noreply@anthropic\.com|Generated with \[Claude' || true)"
