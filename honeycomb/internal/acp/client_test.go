@@ -377,6 +377,7 @@ func newClientWithAgent(t *testing.T, caps ProviderCapabilities, serve func(io.R
 func TestClientUsesIsolatedMCPConfigWhenDynamicMCPUnsupported(t *testing.T) {
 	tempRoot := t.TempDir()
 	caps := mockCapabilities("mock-isolated", false, false)
+	caps.SupportsIsolatedMCPConfig = true
 	profile := AgentProfile{
 		ProviderID: caps.ID,
 		WorkingDir: t.TempDir(),
@@ -463,13 +464,14 @@ func TestClientUsesIsolatedMCPConfigWhenDynamicMCPUnsupported(t *testing.T) {
 func TestClientStartSubprocessPropagatesIsolationEnv(t *testing.T) {
 	tempRoot := t.TempDir()
 	caps := ProviderCapabilities{
-		ID:                     "mock-subprocess",
-		DisplayName:            "Mock Subprocess",
-		Command:                os.Args[0],
-		SupportsSessionLoad:    true,
-		SupportsDynamicMCP:     false,
-		SupportsModelSelection: false,
-		SupportsThoughtLevel:   false,
+		ID:                        "mock-subprocess",
+		DisplayName:               "Mock Subprocess",
+		Command:                   os.Args[0],
+		SupportsSessionLoad:       true,
+		SupportsDynamicMCP:        false,
+		SupportsIsolatedMCPConfig: true,
+		SupportsModelSelection:    false,
+		SupportsThoughtLevel:      false,
 	}
 	profile := AgentProfile{
 		ProviderID: caps.ID,
@@ -820,10 +822,11 @@ func TestClientUnknownAgentRequestGetsMethodNotFound(t *testing.T) {
 func TestClientStartFailureReleasesIsolation(t *testing.T) {
 	tempRoot := t.TempDir()
 	caps := ProviderCapabilities{
-		ID:                 "missing-binary",
-		DisplayName:        "Missing Binary",
-		Command:            filepath.Join(t.TempDir(), "definitely-not-here"),
-		SupportsDynamicMCP: false,
+		ID:                        "missing-binary",
+		DisplayName:               "Missing Binary",
+		Command:                   filepath.Join(t.TempDir(), "definitely-not-here"),
+		SupportsDynamicMCP:        false,
+		SupportsIsolatedMCPConfig: true,
 	}
 	profile := AgentProfile{
 		ProviderID: caps.ID,

@@ -238,7 +238,6 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	if err := d.applyAccountCapabilities(&launch, stored); err != nil {
 		return agentsession.Launch{}, err
 	}
-	d.applyPrelude(&launch, stored)
 	if !isolated {
 		// A bot session of this computer is a bot, not a lead: it hands no work
 		// to another agent, so it never gets the dispatch server.
@@ -248,6 +247,9 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	// revocation is chained after the one that server ends with, so neither
 	// takes the other away.
 	d.offerCapabilities(&launch, stored)
+	// The prelude is rendered after every capability and dispatch server has
+	// been mounted so it describes only the tools this launch actually carries.
+	d.applyPrelude(&launch, stored)
 	// The shared toolchain cache and the parallel job bound of this computer ride
 	// on every launch, whatever agent it is: a swarm then downloads and compiles a
 	// dependency once instead of once per agent.
@@ -329,17 +331,30 @@ func (d *Daemon) applyPrelude(launch *agentsession.Launch, stored agentsession.S
 	case record.Session.ParentID != "":
 		role = protocol.RunRoleWorker
 	}
-	// Only the lead block carries the skill index, so only a lead scans the
-	// catalog.
+	hasCapBroker := hasLaunchMCPServer(launch.MCPServers, capServerName) || launch.Env[capTokenEnv] != ""
+	hasDispatch := hasLaunchMCPServer(launch.MCPServers, dispatchServerName)
+	// Only a lead with the capability broker mounted carries the skill index.
 	var skills capbroker.CompiledIndex
-	if role == protocol.RunRoleLead {
+	if role == protocol.RunRoleLead && hasCapBroker {
 		skills = d.previewSkills(role, record.Session.ProjectID)
 	}
 	result := promptprelude.Build(promptprelude.Input{
-		Role:        role,
-		Policy:      d.settings.promptInjection(),
-		Concurrency: d.settings.swarmQuota(),
-		Skills:      skills,
+		Role:         role,
+		Policy:       d.settings.promptInjection(),
+		Concurrency:  d.settings.swarmQuota(),
+		Skills:       skills,
+		HasCapBroker: hasCapBroker,
+		HasDispatch:  hasDispatch,
 	})
 	launch.Prelude = result.Text
+}
+
+// hasLaunchMCPServer reports whether servers includes a spec with the given name.
+func hasLaunchMCPServer(servers []protocol.MCPServerSpec, name string) bool {
+	for _, spec := range servers {
+		if spec.Name == name {
+			return true
+		}
+	}
+	return false
 }

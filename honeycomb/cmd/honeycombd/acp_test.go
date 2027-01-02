@@ -404,9 +404,10 @@ func TestACPClientOptionsIsolateConfigBelowTheDataDir(t *testing.T) {
 	}
 
 	caps := acp.ProviderCapabilities{
-		ID:          "mock-isolated",
-		DisplayName: "Mock Isolated",
-		Command:     "mock-agent",
+		ID:                        "mock-isolated",
+		DisplayName:               "Mock Isolated",
+		Command:                   "mock-agent",
+		SupportsIsolatedMCPConfig: true,
 	}
 	profile := acp.AgentProfile{
 		ProviderID: caps.ID,

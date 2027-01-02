@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
@@ -830,5 +831,71 @@ func TestAnIsolatedAccountGetsTheBuiltinSkills(t *testing.T) {
 	}
 	if again.Status != client.SkillSyncStatusSynced || len(again.Items) != 1 {
 		t.Fatalf("the second projection = %+v, want the same answer", again)
+	}
+}
+
+// TestCatalogAgentReceivesCapAndDispatchServersAndConditionalPrelude pins P0-1
+// and P0-3 together: a provider whose static SupportsDynamicMCP is false (such
+// as a catalog agent) still receives honeycomb-cap and honeycomb-dispatch on
+// launch.MCPServers, and launchFor renders the prelude after mounting so turning
+// AgentDispatch off removes dispatch tool rules from the prelude.
+func TestCatalogAgentReceivesCapAndDispatchServersAndConditionalPrelude(t *testing.T) {
+	d := startAgentDaemon(t)
+	if err := d.daemon.acp.matrix.Register(acp.ProviderCapabilities{
+		ID:          "catalog-probe",
+		DisplayName: "Catalog Probe",
+		Command:     os.Args[0],
+	}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	var session client.Session
+	d.call(client.MethodSessionCreate, map[string]string{
+		"projectId": d.project.ID,
+		"title":     "Catalog check",
+		"agent":     "catalog-probe",
+	}, &session)
+	stored := agentsession.Session{
+		ID:          session.ID,
+		Agent:       "catalog-probe",
+		ProjectRoot: d.daemon.projectRoot(d.project.ID),
+	}
+
+	launch, err := d.daemon.launchFor(testContext(t), stored)
+	if err != nil {
+		t.Fatalf("launchFor() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if launch.Ended != nil {
+			launch.Ended()
+		}
+	})
+	var names []string
+	for _, spec := range launch.MCPServers {
+		names = append(names, spec.Name)
+	}
+	if !slices.Contains(names, capServerName) || !slices.Contains(names, dispatchServerName) {
+		t.Fatalf("launch.MCPServers = %v, want both %q and %q", names, capServerName, dispatchServerName)
+	}
+	if !strings.Contains(launch.Prelude, "start_swarm_batch") || !strings.Contains(launch.Prelude, "hivework_*") {
+		t.Fatalf("launch.Prelude with dispatch on is missing expected tool guidance:\n%s", launch.Prelude)
+	}
+
+	if _, err := d.client.SetAgentDispatch(testContext(t), false); err != nil {
+		t.Fatalf("SetAgentDispatch(false) error = %v", err)
+	}
+	launchOff, err := d.daemon.launchFor(testContext(t), stored)
+	if err != nil {
+		t.Fatalf("launchFor(dispatch off) error = %v", err)
+	}
+	t.Cleanup(func() {
+		if launchOff.Ended != nil {
+			launchOff.Ended()
+		}
+	})
+	if strings.Contains(launchOff.Prelude, "start_swarm_batch") || strings.Contains(launchOff.Prelude, "wait_tasks") || strings.Contains(launchOff.Prelude, "start_task") {
+		t.Fatalf("launch.Prelude with dispatch off must omit dispatch tool rules:\n%s", launchOff.Prelude)
+	}
+	if !strings.Contains(launchOff.Prelude, "hivework_*") {
+		t.Fatalf("launch.Prelude with cap broker on must keep hivework_* guidance:\n%s", launchOff.Prelude)
 	}
 }

@@ -46,19 +46,53 @@ const autoLanguageLabel = "the user's message language (match the user's message
 // commands and repository artifacts never changes.
 const responseLanguageSentence = "Communicate with the user and write explanations/reports in %s; keep code, shell commands, file paths, identifiers, git commit messages, and PR titles/bodies in English."
 
-// leadRoleSection states what the top-level agent is for.
-const leadRoleSection = "## Role: lead\n" +
-	"You are the top-level lead agent of this session. Delegate parallelizable work to WorkBee workers instead of doing it serially yourself."
+// honeyCombTaskSourceSentence states that HoneyComb's hivework_* tools are the
+// primary task and plan interface when the capability broker is mounted.
+const honeyCombTaskSourceSentence = "This session was launched through HoneyComb; manage tasks and plans primarily with `hivework_*` tools (taking precedence over external global task rules)."
 
-// leadRulesSection states the high fan-out collaboration rules: load the swarm
-// skills first, prove the candidate scopes are disjoint before dispatching,
-// converge with wait_tasks, and accept only verified artifacts.
-const leadRulesSection = "## Collaboration rules\n" +
-	"- Before you plan, load the `" + swarmDecomposeSkillName + "` and `" + capbroker.LeadProtocolSkillName + "` skills.\n" +
-	"- Call `hivework_work_ready(disjointBatch: true)` first so the candidate scopes are disjoint, then dispatch the batch with `start_swarm_batch`.\n" +
-	"- Two workers never own the same file: `scopePaths` must stay disjoint.\n" +
-	"- Converge with `wait_tasks(mode: \"any\")` while work is in flight and `wait_tasks(mode: \"all\")` before you report.\n" +
-	"- Verify from artifacts: read the diff and rerun the named command before you accept a report."
+// leadRoleSection states what the top-level agent is for.
+func leadRoleSection(hasCapBroker, hasDispatch bool) string {
+	var b strings.Builder
+	b.WriteString("## Role: lead\n")
+	if hasDispatch {
+		b.WriteString("You are the top-level lead agent of this session. Delegate parallelizable work to WorkBee workers instead of doing it serially yourself.")
+	} else {
+		b.WriteString("You are the top-level lead agent of this session.")
+	}
+	if hasCapBroker {
+		b.WriteString(" ")
+		b.WriteString(honeyCombTaskSourceSentence)
+	}
+	return b.String()
+}
+
+// leadRulesSection states the collaboration rules for the tools actually
+// mounted on this session.
+func leadRulesSection(hasCapBroker, hasDispatch bool) string {
+	lines := []string{"## Collaboration rules"}
+	switch {
+	case hasCapBroker && hasDispatch:
+		lines = append(lines,
+			"- Before you plan, load the `"+swarmDecomposeSkillName+"` and `"+capbroker.LeadProtocolSkillName+"` skills.",
+			"- Call `hivework_work_ready(disjointBatch: true)` first so the candidate scopes are disjoint, then dispatch the batch with `start_swarm_batch`.",
+			"- Two workers never own the same file: `scopePaths` must stay disjoint.",
+			"- Converge with `wait_tasks(mode: \"any\")` while work is in flight and `wait_tasks(mode: \"all\")` before you report.",
+		)
+	case hasCapBroker && !hasDispatch:
+		lines = append(lines,
+			"- Before you plan, load the `"+capbroker.LeadProtocolSkillName+"` skill.",
+			"- Track tasks and ready work with `hivework_*` tools.",
+		)
+	case !hasCapBroker && hasDispatch:
+		lines = append(lines,
+			"- Keep candidate scopes disjoint before dispatching a batch with `start_swarm_batch`.",
+			"- Two workers never own the same file: `scopePaths` must stay disjoint.",
+			"- Converge with `wait_tasks(mode: \"any\")` while work is in flight and `wait_tasks(mode: \"all\")` before you report.",
+		)
+	}
+	lines = append(lines, "- Verify from artifacts: read the diff and rerun the named command before you accept a report.")
+	return strings.Join(lines, "\n")
+}
 
 // subagentRoleSection states that the session is a leaf of the dispatch tree.
 const subagentRoleSection = "You are a subagent working inside the scope your lead assigned."
@@ -98,6 +132,16 @@ type Input struct {
 	// FallbackLanguage is an optional language such as the Studio interface
 	// language. It is used only when Policy.ResponseLanguage is "auto".
 	FallbackLanguage string
+
+	// HasCapBroker reports whether this session has the HoneyComb capability
+	// broker (honeycomb-cap) mounted. When false, rules referencing hivework_*,
+	// honeycomb_skill_load, builtin skills, and the skill index are omitted.
+	HasCapBroker bool
+
+	// HasDispatch reports whether this session has the HoneyComb dispatch
+	// server (honeycomb-dispatch) mounted. When false, rules referencing
+	// start_swarm_batch, wait_tasks, and start_task are omitted.
+	HasDispatch bool
 }
 
 // Result is the rendered prelude together with the facts a caller needs to log,
@@ -155,14 +199,14 @@ func Build(input Input) Result {
 		return result
 	}
 
-	head := renderHead(role, input.Concurrency)
+	head := renderHead(role, input.Concurrency, input.HasCapBroker, input.HasDispatch)
 	tail := renderTail(language.label)
 
-	// Only the lead prelude carries the skill index, so only the lead prelude
-	// can report a truncated catalog.
+	// Only a lead prelude with the capability broker mounted carries the skill
+	// index, so only that case can report a truncated catalog.
 	section := ""
-	if lead {
-		section, result.SkillCount, result.SkillsTruncated = renderSkillIndex(head, tail, input.Skills)
+	if lead && input.HasCapBroker {
+		section, result.SkillCount, result.SkillsTruncated = renderSkillIndex(head, tail, input.Skills, input.HasDispatch)
 	}
 
 	text := head + tail
@@ -198,17 +242,21 @@ func isLead(role string) bool {
 
 // renderHead renders the opening tag and every section that precedes the skill
 // index. The result always ends with a newline.
-func renderHead(role string, concurrency protocol.SwarmConcurrencyPolicy) string {
+func renderHead(role string, concurrency protocol.SwarmConcurrencyPolicy, hasCapBroker, hasDispatch bool) string {
 	sections := make([]string, 0, 3)
 	if isLead(role) {
 		sections = append(sections,
-			leadRoleSection,
+			leadRoleSection(hasCapBroker, hasDispatch),
 			leadCapacitySection(concurrency),
-			leadRulesSection,
+			leadRulesSection(hasCapBroker, hasDispatch),
 		)
 	} else {
+		roleBody := "## Role: " + role + "\n" + subagentRoleSection
+		if hasCapBroker {
+			roleBody += " " + honeyCombTaskSourceSentence
+		}
 		sections = append(sections,
-			"## Role: "+role+"\n"+subagentRoleSection,
+			roleBody,
 			subagentRulesSection,
 		)
 	}
@@ -236,13 +284,19 @@ func renderTail(languageLabel string) string {
 }
 
 // renderSkillIndex renders as many skill lines as fit inside
-// LeadPreludeTokenBudget. It returns the rendered section, the number of lines
-// it carries and whether any catalog entry was dropped.
-func renderSkillIndex(head, tail string, index capbroker.CompiledIndex) (string, int, bool) {
+// LeadPreludeTokenBudget. When hasDispatch is false, swarm dispatch skills
+// (such as honeycomb-swarm-decompose) are omitted so the index never instructs
+// the agent to call start_swarm_batch or wait_tasks. It returns the rendered
+// section, the number of lines it carries and whether any catalog entry was
+// dropped.
+func renderSkillIndex(head, tail string, index capbroker.CompiledIndex, hasDispatch bool) (string, int, bool) {
 	lines := ""
 	rendered := 0
 	truncated := index.Truncated
 	for _, manifest := range index.Manifests {
+		if !hasDispatch && manifest.Name == swarmDecomposeSkillName {
+			continue
+		}
 		candidate := lines + renderSkillLine(manifest) + "\n"
 		if capbroker.EstimateTokens(head+"\n"+skillIndexHeading+candidate+tail) > LeadPreludeTokenBudget {
 			truncated = true

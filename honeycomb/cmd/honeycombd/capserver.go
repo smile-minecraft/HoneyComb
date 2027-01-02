@@ -317,8 +317,11 @@ func (d *Daemon) offerCapabilities(launch *agentsession.Launch, stored agentsess
 	if !ok {
 		return
 	}
-	caps, err := d.acp.matrix.Lookup(stored.Agent)
-	if err != nil || !caps.SupportsDynamicMCP {
+	// Every registered provider (standard, catalog, or custom) gets the
+	// capability bridge on launch.MCPServers; acp.Client decides after the
+	// initialize handshake whether the agent actually accepts mcpServers on
+	// session/new and records actual delivery without writing an orphan config.
+	if _, err := d.acp.matrix.Lookup(stored.Agent); err != nil {
 		return
 	}
 	self, err := executablePath()
