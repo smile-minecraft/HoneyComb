@@ -44,7 +44,11 @@ func (c *cli) cmdStart(args []string) int {
 		return c.usagef("start takes no positional argument")
 	}
 
-	cfg, err := resolveStartConfig(*dataDir, *socket, *db, *addr)
+	socketPath := *socket
+	if strings.TrimSpace(socketPath) == "" {
+		socketPath = c.lookupEnv(socketEnv)
+	}
+	cfg, err := resolveStartConfig(*dataDir, socketPath, *db, *addr)
 	if err != nil {
 		c.errorf("%v", err)
 		return exitError
@@ -112,6 +116,9 @@ func resolveStartConfig(dataDir, socket, db, addr string) (startConfig, error) {
 func (c *cli) checkStartConfig(cfg startConfig) error {
 	if err := client.MakeDataDir(cfg.DataDir); err != nil {
 		return fmt.Errorf("prepare the data directory %s: %w", cfg.DataDir, err)
+	}
+	if err := client.CheckSocketPathLength(cfg.Socket); err != nil {
+		return err
 	}
 	info, err := os.Stat(cfg.DataDir)
 	if err != nil {
