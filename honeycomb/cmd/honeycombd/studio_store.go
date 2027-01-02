@@ -14,6 +14,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionstore"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Files and limits of the Studio stores.
@@ -27,17 +28,19 @@ const (
 	maxMessagesPerSession = 1000
 	maxMessageBytes       = 64 << 10
 	defaultSessionTier    = "lead"
+	interruptedTurnNotice = "The previous turn was interrupted because honeycombd restarted."
 )
 
 // errSessionNotFound reports a session id the store does not hold.
 var errSessionNotFound = errors.New("honeycombd: session not found")
 
-// sessionRecord is one session with its transcript.
+// sessionRecord is one session with its transcript and persisted turn work groups.
 type sessionRecord struct {
 	Session client.Session
 	// ResumeID is the agent's own id of the conversation.
-	ResumeID string
-	Messages []client.SessionMessage
+	ResumeID   string
+	Messages   []client.SessionMessage
+	WorkGroups []protocol.TurnWorkGroup
 	// Shared is the working copy of another session this one works in. A
 	// session that was handed out without a copy of its own works where the
 	// session that asked for it works, and stays there when that one is deleted.
@@ -122,15 +125,41 @@ func loadSessions(path string, now func() time.Time) (*sessionStore, error) {
 		return nil, fmt.Errorf("honeycombd: read session id: %w", err)
 	}
 
+	if now == nil {
+		now = time.Now
+	}
 	store := &sessionStore{path: path, now: now, storage: storage, flushed: map[string]string{}}
 	store.state.NextID = next
+	var interrupted []int
 	for _, snapshot := range snapshots {
-		record := recordFromSession(snapshot.Record, snapshot.Messages)
+		record := recordFromSession(snapshot.Record, snapshot.Messages, snapshot.WorkGroups)
+		wasRunning := record.Session.Running
 		// No agent survives its daemon, so a session that was working when an
 		// earlier one died is not working now.
 		record.Session.Running = false
 		store.state.Sessions = append(store.state.Sessions, record)
 		store.flushed[record.Session.ID] = lastMessageID(record.Messages)
+		if wasRunning {
+			interrupted = append(interrupted, len(store.state.Sessions)-1)
+		}
+	}
+	for _, index := range interrupted {
+		record := &store.state.Sessions[index]
+		notice := store.stampLocked(client.SessionMessage{
+			Role:   client.SessionRoleSystem,
+			Author: "HoneyComb",
+			Text:   interruptedTurnNotice,
+		}, record.Session.ID)
+		record.Messages = append(record.Messages, notice)
+		if len(record.Messages) > maxMessagesPerSession {
+			record.Messages = append([]client.SessionMessage(nil), record.Messages[len(record.Messages)-maxMessagesPerSession:]...)
+		}
+		record.Session.MessageCount = len(record.Messages)
+		record.Session.UpdatedAt = notice.CreatedAt
+		if err := store.persistLocked(record.Session.ID); err != nil {
+			_ = storage.Close()
+			return nil, fmt.Errorf("honeycombd: record interrupted session %s: %w", record.Session.ID, err)
+		}
 	}
 	return store, nil
 }
@@ -156,11 +185,17 @@ func storeRecordOf(record sessionRecord) sessionstore.Record {
 }
 
 // recordFromSession is the in-memory record of what the session store holds.
-func recordFromSession(stored sessionstore.Record, messages []client.SessionMessage) sessionRecord {
+func recordFromSession(stored sessionstore.Record, messages []client.SessionMessage, workGroups []protocol.TurnWorkGroup) sessionRecord {
 	if messages == nil {
 		messages = []client.SessionMessage{}
 	}
-	return sessionRecord{Session: stored.Session, ResumeID: stored.ResumeID, Messages: messages, Shared: stored.Shared}
+	return sessionRecord{
+		Session:    stored.Session,
+		ResumeID:   stored.ResumeID,
+		Messages:   messages,
+		WorkGroups: cloneTurnWorkGroups(workGroups),
+		Shared:     stored.Shared,
+	}
 }
 
 // lastMessageID is the id of the last message of a transcript, empty for a
@@ -187,7 +222,7 @@ func messageIndex(messages []client.SessionMessage, id string) int {
 	return -1
 }
 
-// Find returns one session without its messages.
+// Find returns one session without its messages or work groups.
 func (s *sessionStore) Find(id string) (sessionRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -197,6 +232,7 @@ func (s *sessionStore) Find(id string) (sessionRecord, bool) {
 	}
 	record := s.state.Sessions[index]
 	record.Messages = nil
+	record.WorkGroups = nil
 	return record, true
 }
 
@@ -435,6 +471,7 @@ func (s *sessionStore) clearConversation(id string) (client.Session, error) {
 	previous := s.state.Sessions[index]
 	record := &s.state.Sessions[index]
 	record.Messages = []client.SessionMessage{}
+	record.WorkGroups = nil
 	record.ResumeID = ""
 	record.Session.MessageCount = 0
 	record.Session.Running = false
@@ -442,6 +479,10 @@ func (s *sessionStore) clearConversation(id string) (client.Session, error) {
 	if err := s.persistLocked(id); err != nil {
 		s.state.Sessions[index] = previous
 		return client.Session{}, err
+	}
+	if err := s.storage.ReplaceWorkGroups(context.Background(), id, nil); err != nil {
+		s.state.Sessions[index] = previous
+		return client.Session{}, fmt.Errorf("honeycombd: clear work groups of %s: %w", id, err)
 	}
 	return record.shown(), nil
 }
@@ -677,6 +718,96 @@ func (s *sessionStore) persistTranscriptLocked(record sessionRecord) error {
 	}
 	s.flushed[id] = last
 	return nil
+}
+
+// RecordWorkGroup persists one finished turn work group for sessionID and keeps
+// the in-memory history in sync.
+func (s *sessionStore) RecordWorkGroup(sessionID string, group protocol.TurnWorkGroup) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return errors.New("sessionId is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.storage == nil {
+		return errors.New("honeycombd: session storage is closed")
+	}
+	index := s.indexLocked(sessionID)
+	if index < 0 {
+		return fmt.Errorf("%w: %s", errSessionNotFound, sessionID)
+	}
+	if group.SessionID == "" {
+		group.SessionID = sessionID
+	}
+	if err := s.storage.AppendWorkGroup(context.Background(), sessionID, group); err != nil {
+		return fmt.Errorf("honeycombd: record work group of %s: %w", sessionID, err)
+	}
+	stored, err := s.storage.WorkGroups(context.Background(), sessionID)
+	if err != nil {
+		return fmt.Errorf("honeycombd: reload work groups of %s: %w", sessionID, err)
+	}
+	s.state.Sessions[index].WorkGroups = cloneTurnWorkGroups(stored)
+	return nil
+}
+
+// WorkGroups returns the newest limit persisted turn work groups of sessionID,
+// oldest first. A limit of 0 or less returns all persisted groups.
+func (s *sessionStore) WorkGroups(sessionID string, limit int) ([]protocol.TurnWorkGroup, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, errors.New("sessionId is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(sessionID)
+	if index < 0 {
+		return nil, fmt.Errorf("%w: %s", errSessionNotFound, sessionID)
+	}
+	groups := s.state.Sessions[index].WorkGroups
+	if limit > 0 && len(groups) > limit {
+		groups = groups[len(groups)-limit:]
+	}
+	return cloneTurnWorkGroups(groups), nil
+}
+
+// RecordWorkGroup implements agentsession.WorkGroupStore.
+func (s agentStore) RecordWorkGroup(id string, group protocol.TurnWorkGroup) error {
+	return s.d.sessions.RecordWorkGroup(id, group)
+}
+
+// WorkGroups implements agentsession.WorkGroupStore.
+func (s agentStore) WorkGroups(id string, limit int) []protocol.TurnWorkGroup {
+	groups, err := s.d.sessions.WorkGroups(id, limit)
+	if err != nil {
+		return nil
+	}
+	return groups
+}
+
+func cloneTurnWorkGroup(group protocol.TurnWorkGroup) protocol.TurnWorkGroup {
+	out := group
+	if group.EndedAt != nil {
+		ended := *group.EndedAt
+		out.EndedAt = &ended
+	}
+	if len(group.Steps) > 0 {
+		out.Steps = append([]protocol.TurnWorkStep(nil), group.Steps...)
+	}
+	if len(group.SubagentResults) > 0 {
+		out.SubagentResults = append([]protocol.SubagentResultCard(nil), group.SubagentResults...)
+	}
+	return out
+}
+
+func cloneTurnWorkGroups(groups []protocol.TurnWorkGroup) []protocol.TurnWorkGroup {
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]protocol.TurnWorkGroup, len(groups))
+	for i, group := range groups {
+		out[i] = cloneTurnWorkGroup(group)
+	}
+	return out
 }
 
 // minInt reports the smaller of a and b.

@@ -18,6 +18,13 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// WorkGroupStore is an optional extension of Store that persists completed,
+// failed, or stopped turn work groups across daemon restarts.
+type WorkGroupStore interface {
+	RecordWorkGroup(sessionID string, group protocol.TurnWorkGroup) error
+	WorkGroups(sessionID string, limit int) []protocol.TurnWorkGroup
+}
+
 // errQueueFull reports a message that found no room behind the running turn.
 var errQueueFull = fmt.Errorf("%d messages already wait for this agent", queueCapacity)
 
@@ -268,7 +275,6 @@ func (s *session) usersTurn() bool {
 func (s *session) state() State {
 	stored, _ := s.m.cfg.Store.Session(s.id)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := State{SessionID: s.id, Agent: stored.Agent, Status: s.status, Error: s.err,
 		Outcome: s.outcome, UsersTurn: s.usersTurn(), Stopping: s.active && s.turn.stopped}
 	if s.agent.ID != "" {
@@ -285,9 +291,18 @@ func (s *session) state() State {
 	for _, asked := range s.questions {
 		open = append(open, asked)
 	}
+	s.mu.Unlock()
 	sort.Slice(open, func(i, j int) bool { return open[i].order < open[j].order })
 	for _, asked := range open {
 		out.Permissions = append(out.Permissions, asked.view)
+	}
+	if out.Turn == nil {
+		if wgs, ok := s.m.cfg.Store.(WorkGroupStore); ok {
+			if groups := wgs.WorkGroups(s.id, 1); len(groups) > 0 {
+				last := groups[len(groups)-1]
+				out.Turn = &last
+			}
+		}
 	}
 	return out
 }
@@ -974,8 +989,19 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	case err == nil:
 		moment = MomentDone
 	}
+	groupStatus := protocol.TurnStatusFailed
+	switch moment {
+	case MomentDone:
+		groupStatus = protocol.TurnStatusCompleted
+	case MomentStopped:
+		groupStatus = protocol.TurnStatusCancelled
+	}
+	endedAt := s.m.cfg.Now().UTC()
+
 	s.mu.Lock()
 	s.outcome = moment
+	current.finalize(groupStatus, endedAt)
+	persistedGroup := current.view(s.id)
 	if stored == nil {
 		// The transcript holds the reply now.
 		current.draft.Reset()
@@ -989,8 +1015,13 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 		status = StatusStarting
 	}
 	s.status, s.err, s.active = status, problem, false
-	s.lastActiveAt = s.m.cfg.Now()
+	s.lastActiveAt = endedAt
 	s.mu.Unlock()
+	if persistedGroup != nil {
+		if wgs, ok := s.m.cfg.Store.(WorkGroupStore); ok {
+			_ = wgs.RecordWorkGroup(s.id, *persistedGroup)
+		}
+	}
 	msg.Settle(err)
 	s.publish(TopicUpdated)
 	s.announce(moment)
@@ -1207,6 +1238,41 @@ func (t *turn) text() string {
 		return t.draft.String() + replyCut
 	}
 	return t.draft.String()
+}
+
+// finalize closes a running work group snapshot with a terminal status when
+// the turn finishes. The caller holds the lock of the session.
+func (t *turn) finalize(status protocol.TurnWorkGroupStatus, ended time.Time) {
+	if t.group == nil {
+		return
+	}
+	group := *t.group
+	if len(t.group.Steps) > 0 {
+		group.Steps = append([]protocol.TurnWorkStep(nil), t.group.Steps...)
+	}
+	if len(t.group.SubagentResults) > 0 {
+		group.SubagentResults = append([]protocol.SubagentResultCard(nil), t.group.SubagentResults...)
+	}
+	if group.Status == protocol.TurnStatusRunning || status == protocol.TurnStatusCancelled || status == protocol.TurnStatusFailed {
+		group.Status = status
+	}
+	if ended.Before(group.StartedAt) {
+		ended = group.StartedAt
+	}
+	if group.EndedAt == nil {
+		endCopy := ended
+		group.EndedAt = &endCopy
+	}
+	if group.DurationMs <= 0 {
+		group.DurationMs = group.EndedAt.Sub(group.StartedAt).Milliseconds()
+	}
+	group.Collapsed = group.Status != protocol.TurnStatusFailed
+	for i := range group.Steps {
+		if group.Steps[i].Status == protocol.TurnStatusRunning {
+			group.Steps[i].Status = group.Status
+		}
+	}
+	t.group = &group
 }
 
 // view is the work of the turn for a shell; the caller holds the lock of the

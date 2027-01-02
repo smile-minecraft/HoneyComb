@@ -294,6 +294,11 @@ type TurnWorkStep struct {
 	DurationMs int64               `json:"durationMs"`
 	Status     TurnWorkGroupStatus `json:"status"`
 	FilePath   string              `json:"filePath,omitempty"`
+	ToolName   string              `json:"toolName,omitempty"`
+	Input      string              `json:"input,omitempty"`
+	Output     string              `json:"output,omitempty"`
+	Diff       string              `json:"diff,omitempty"`
+	IsError    bool                `json:"isError,omitempty"`
 }
 
 // Validate returns a *ValidationError describing every invalid turn work step field.
