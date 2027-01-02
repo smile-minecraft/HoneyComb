@@ -201,7 +201,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	if id, ok := themeAliases[snap.Theme.ID]; ok {
 		cfg.Settings.ThemeID = id
 	}
-	ws := snap.Workspace()
+	ws := snapshotWorkspace(snap)
 	shell, err := app.NewShell(app.Options{
 		Config: cfg, ConfigPath: opts.ConfigPath, Projects: ws.Projects, Sessions: ws.Sessions, Bots: ws.Bots,
 		Platform: opts.Platform, Now: opts.Now,
@@ -306,13 +306,34 @@ func (m *Model) applySnapshotAt(snap daemonlink.Snapshot, gen uint64) error {
 	return nil
 }
 
+// supportedRailAccents lists the project rail accent tokens accepted by the
+// rail controller. Cycling strictly through these keeps 3+ project workspaces
+// valid when assembling or replacing the shell.
+var supportedRailAccents = []string{rail.TokenAccentHoney, rail.TokenAccentBot}
+
+// snapshotWorkspace converts a daemon snapshot into a shell workspace while
+// keeping every project slot on a rail-supported accent token.
+func snapshotWorkspace(snap daemonlink.Snapshot) app.Workspace {
+	ws := snap.Workspace()
+	if len(ws.Projects) == 0 {
+		return ws
+	}
+	projects := make([]rail.ProjectSlot, len(ws.Projects))
+	copy(projects, ws.Projects)
+	for i := range projects {
+		projects[i].Accent = supportedRailAccents[i%len(supportedRailAccents)]
+	}
+	ws.Projects = projects
+	return ws
+}
+
 // replaceWorkspace puts a snapshot into the shell with the sessions of the
 // active project only: a session is always about one project.
 func (m *Model) replaceWorkspace(snap daemonlink.Snapshot) error {
 	if active := m.shell.Rail().ActiveProjectID(); active != "" {
 		snap.Sessions = projectSessions(snap.Sessions, active)
 	}
-	return m.shell.ReplaceWorkspace(snap.Workspace())
+	return m.shell.ReplaceWorkspace(snapshotWorkspace(snap))
 }
 
 // validBadge stamps a zero badge so it validates.
@@ -523,6 +544,12 @@ func (m *Model) sendMessageAttachments(text string, attachments []attachmentPayl
 	if text == "" && len(attachments) == 0 {
 		return
 	}
+	if m.mode == ModeStandalone {
+		m.restoreDraft(text)
+		m.restoreAttachments(attachments)
+		m.status.Set(errNoDaemon.Error())
+		return
+	}
 	if m.mode != ModeLive {
 		m.echoLocalMessageAttachments(text, attachments)
 		return
@@ -678,6 +705,10 @@ func (m *Model) postAttachments(sessionID, text string, attachments []attachment
 	// would show in the next message has nothing left to say.
 	m.clearOptionNote(sessionID)
 	link := m.live.link
+	key := sessionID
+	if m.botMode() && m.botSessionID() == sessionID {
+		key = m.draftKey()
+	}
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -692,10 +723,17 @@ func (m *Model) postAttachments(sessionID, text string, attachments []attachment
 		message, err := link.SendWithAttachments(ctx, sessionID, text, drafts)
 		return func() {
 			if err != nil {
-				m.restoreDraft(text)
+				if key == m.draftKey() {
+					m.restoreFirstDraft(text)
+				} else if text != "" {
+					if draft := m.sessionDrafts[key]; draft != "" {
+						text += "\n\n" + draft
+					}
+					m.keepDraft(key, text)
+				}
 				// The attachments go back to the conversation the message was
 				// written for, even when another one is on screen by now.
-				m.restoreAttachmentsTo(sessionID, attachments)
+				m.restoreAttachmentsTo(key, attachments)
 				m.status.Set(m.tf("Message not sent: %s", reason(err)))
 				m.refresh()
 				return

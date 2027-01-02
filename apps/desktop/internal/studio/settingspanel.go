@@ -11,27 +11,29 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
+	studiosettings "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/settings"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/uikit"
 )
 
 // The pages of the settings view, in the order the left navigation shows them.
 // Legacy page IDs remain as constants and map through normalizeSettingsTab.
 const (
-	settingsTabGeneral      = "general"
-	settingsTabAppearance   = "appearance"
-	settingsTabAgents       = "agents"
-	settingsTabBots         = "bots"
-	settingsTabModels       = "models"
-	settingsTabIntegrations = "integrations"
-	settingsTabMCP          = "mcp"
-	settingsTabSkills       = "skills"
-	settingsTabResources    = "resources"
+	settingsTabGeneral      = studiosettings.TabGeneral
+	settingsTabAppearance   = studiosettings.TabAppearance
+	settingsTabAgents       = studiosettings.TabAgents
+	settingsTabBots         = studiosettings.TabBots
+	settingsTabModels       = studiosettings.TabModels
+	settingsTabIntegrations = studiosettings.TabIntegrations
+	settingsTabMCP          = studiosettings.TabMCP
+	settingsTabSkills       = studiosettings.TabSkills
+	settingsTabResources    = studiosettings.TabResources
 
 	// Legacy tab IDs kept for backward-compatible internal callers.
-	settingsTabCapabilities  = "capabilities"
-	settingsTabFonts         = "fonts"
-	settingsTabSubscriptions = "subscriptions"
-	settingsTabAPIKeys       = "api-keys"
-	settingsTabBackground    = "background"
+	settingsTabCapabilities  = studiosettings.TabCapabilities
+	settingsTabFonts         = studiosettings.TabFonts
+	settingsTabSubscriptions = studiosettings.TabSubscriptions
+	settingsTabAPIKeys       = studiosettings.TabAPIKeys
+	settingsTabBackground    = studiosettings.TabBackground
 )
 
 // listPreviewLimit is the number of rows shown before offering "Show more".
@@ -39,59 +41,14 @@ const listPreviewLimit = 8
 
 // settingsPages names the settings categories shown in the left rail of the
 // centered settings view, each with the vector icon of its row.
-var settingsPages = []struct {
-	ID    string
-	Label string
-	Icon  string
-}{
-	{ID: settingsTabGeneral, Label: "General", Icon: "settings"},
-	{ID: settingsTabAppearance, Label: "Appearance", Icon: "appearance"},
-	{ID: settingsTabAgents, Label: "Agents", Icon: "bot"},
-	{ID: settingsTabBots, Label: "Bots", Icon: "session"},
-	{ID: settingsTabModels, Label: "Models & Keys", Icon: "key"},
-	{ID: settingsTabIntegrations, Label: "Integrations", Icon: "plug"},
-	{ID: settingsTabMCP, Label: "MCP", Icon: "capabilities"},
-	{ID: settingsTabSkills, Label: "Skills", Icon: "sparkles"},
-	{ID: settingsTabResources, Label: "Resources", Icon: "usage"},
-}
+var settingsPages = studiosettings.Pages
 
 // normalizeSettingsTab maps legacy settings page IDs onto the current pages so
 // callers using older constants still land on the right page.
-func normalizeSettingsTab(id string) string {
-	switch id {
-	case settingsTabGeneral, settingsTabBackground:
-		return settingsTabGeneral
-	case settingsTabAppearance, settingsTabFonts:
-		return settingsTabAppearance
-	case settingsTabAgents:
-		return settingsTabAgents
-	case settingsTabBots:
-		return settingsTabBots
-	case settingsTabModels, settingsTabSubscriptions, settingsTabAPIKeys:
-		return settingsTabModels
-	case settingsTabIntegrations:
-		return settingsTabIntegrations
-	case settingsTabMCP, settingsTabCapabilities:
-		return settingsTabMCP
-	case settingsTabSkills:
-		return settingsTabSkills
-	case settingsTabResources:
-		return settingsTabResources
-	default:
-		return settingsTabGeneral
-	}
-}
+func normalizeSettingsTab(id string) string { return studiosettings.NormalizeTab(id) }
 
 // settingsPageTitle returns the display label for a normalized settings tab ID.
-func settingsPageTitle(id string) string {
-	norm := normalizeSettingsTab(id)
-	for _, page := range settingsPages {
-		if page.ID == norm {
-			return page.Label
-		}
-	}
-	return "General"
-}
+func settingsPageTitle(id string) string { return studiosettings.PageTitle(id) }
 
 // typographyState holds the family fields of the three text roles: each searches
 // the installed families and applies the one pressed or the name typed into
@@ -112,10 +69,10 @@ func newTypographyState() typographyState {
 }
 
 // settingsInset is the horizontal padding every settings content section shares.
-const settingsInset = 24
+const settingsInset = studiosettings.Inset
 
 // settingsNavWidth is the fixed width of the left navigation column.
-const settingsNavWidth = 196
+const settingsNavWidth = studiosettings.NavWidth
 
 // settingsView draws the centered two-column settings overlay with a dimmed
 // backdrop that closes on click or Escape.
@@ -270,12 +227,12 @@ func (m *Model) settingsPage(id string, build func()) {
 
 // settingsHeading draws one section heading of a settings page.
 func (m *Model) settingsHeading(title string) {
-	ui.Text(m.tDyn(title)).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
+	uikit.SectionHeading(m.uiTheme(), m.tDyn(title))
 }
 
 // settingsHint draws a short status or empty-state line in a settings section.
 func (m *Model) settingsHint(text string) {
-	ui.Text(m.tDyn(text)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+	uikit.SectionHint(m.uiTheme(), m.tDyn(text))
 }
 
 // languagePluginLabel names a language plugin in the selector.
@@ -319,7 +276,7 @@ func languageCoverage(plugin i18n.LanguagePlugin) int {
 
 // settingsCard groups the controls of one section under its heading.
 func (m *Model) settingsCard(label string, build func()) {
-	ui.Column().Label(label).Style(s.Gap(8)).Children(build)
+	uikit.SectionGroup(label, build)
 }
 
 // settingsNotice draws the subscription and agent panel notice, when one is
