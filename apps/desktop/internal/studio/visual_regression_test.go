@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -144,19 +145,21 @@ func TestInteractiveVisualRegression(t *testing.T) {
 	}
 	model.refresh()
 	tt.Frame()
-	pending := make(chan func(), 2)
-	prevPost := model.post
-	model.post = func(fn func()) { pending <- fn }
 	model.sendMessageAttachments("Keep this draft in A", nil)
-	applyFailure := <-pending
-	model.post = prevPost
 
 	if _, err := model.Shell().SelectChannel("sess-b"); err != nil {
 		t.Fatalf("SelectChannel(sess-b): %v", err)
 	}
 	model.setComposerDraft("Draft in B")
 	model.refresh()
-	applyFailure()
+	deadline := time.Now().Add(5 * time.Second)
+	for model.sessionDrafts["sess-a"] != "Keep this draft in A" {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for failed send to restore sess-a draft (got %q)", model.sessionDrafts["sess-a"])
+		}
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := model.composerDraft.Peek(); got != "Draft in B" {
 		t.Fatalf("sess-b draft = %q, want %q", got, "Draft in B")
 	}
