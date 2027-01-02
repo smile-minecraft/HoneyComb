@@ -10,12 +10,19 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// turnRunning waits until the agent of one conversation has a turn in its hands.
+// turnRunning waits until the agent of one conversation has a turn in its hands:
+// its process is up and the prompt of the turn is on its way.
+//
+// A session reports itself busy from the moment a message is accepted, which is
+// before the worker of the session picked that message up and opened the turn,
+// so a message steered on that first report finds no turn and is only queued
+// behind a turn that never started. The wait therefore looks for the status a
+// turn itself reports, which the session reaches once the agent holds the turn.
 func turnRunning(t *testing.T, d *agentDaemon, id string) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		if d.daemon.agents.Busy()[id] {
+		if state, err := d.daemon.agents.State(id); err == nil && state.Status == agentsession.StatusRunning {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

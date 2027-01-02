@@ -108,7 +108,13 @@ func (d *agentDaemon) call(method string, params, out any) {
 }
 
 func (d *agentDaemon) try(method string, params, out any) error {
-	raw, err := d.client.Call(testContext(d.t), method, params)
+	return d.callWithin(testContext(d.t), method, params, out)
+}
+
+// callWithin speaks to the daemon with a context of its own, for a call the
+// daemon answers only after it waited for something to settle.
+func (d *agentDaemon) callWithin(ctx context.Context, method string, params, out any) error {
+	raw, err := d.client.Call(ctx, method, params)
 	if err != nil || out == nil {
 		return err
 	}

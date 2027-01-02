@@ -2,14 +2,13 @@ package studio
 
 import (
 	"context"
-	"math"
 	"strconv"
 	"strings"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	studioboard "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/board"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -17,9 +16,9 @@ import (
 // The New task form of the work board is one row under the stage header: a
 // title field and the two controls that write the task or leave the form.
 const (
-	taskComposerWidth  = 420
-	taskComposerHeight = 56
-	taskComposerPad    = 12
+	taskComposerWidth  = studioboard.ComposerWidth
+	taskComposerHeight = studioboard.ComposerHeight
+	taskComposerPad    = studioboard.ComposerPad
 )
 
 // newTaskButton is the board's New task control in the stage header. It opens
@@ -65,17 +64,7 @@ func (m *Model) taskComposerRect() (stage.Rect, bool) {
 	if !m.taskComposerOpen.Peek() || m.shell.Stage().View() != stage.ViewKanban {
 		return stage.Rect{}, false
 	}
-	canvas := m.stageCanvasBounds()
-	width := math.Min(taskComposerWidth, canvas.Width-2*overlayMargin)
-	if width <= 0 {
-		return stage.Rect{}, false
-	}
-	return stage.Rect{
-		X:      canvas.X + overlayMargin,
-		Y:      canvas.Y + overlayMargin + float64(stage.HeaderHeight),
-		Width:  width,
-		Height: taskComposerHeight,
-	}, true
+	return studioboard.ComposerRect(m.stageCanvasBounds(), overlayMargin)
 }
 
 // taskComposerView draws the New task form: one title field and the two
@@ -85,17 +74,14 @@ func (m *Model) taskComposerView() {
 	if !placed {
 		return
 	}
-	ui.Row().Label("New task form").Style(
-		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
-		s.Width(float32(rect.Width)), s.Height(float32(rect.Height)),
-		s.Padding(taskComposerPad), s.Gap(inspectorGap), s.Align(s.Center), s.Radius(cornerPanel), s.Overflow(s.Clip),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-		m.panelShadow(),
-	).Children(func() {
-		ui.TextInput(m.taskDraft).Placeholder(m.tDyn("Task title")).OnSubmit(m.createTask).
-			Label("Task title").AutoFocus().Style(s.Grow(1), s.MinWidth(0))
-		m.textButtonDyn(m.tDyn("Add task"), never, m.createTask).Label("Add task")
-		m.textButtonDyn(m.tDyn("Cancel"), never, m.closeTaskComposer).Label("Cancel the new task")
+	studioboard.ComposerView(m.uiTheme(), studioboard.ComposerProps{
+		Rect:        rect,
+		Draft:       m.taskDraft,
+		Placeholder: m.tDyn("Task title"),
+		AddLabel:    m.tDyn("Add task"),
+		CancelLabel: m.tDyn("Cancel"),
+		OnSubmit:    m.createTask,
+		OnCancel:    m.closeTaskComposer,
 	})
 }
 
@@ -104,9 +90,13 @@ func (m *Model) taskComposerView() {
 // Open column of the board and on the hex map at once. A demo window has no
 // daemon to write to and adds the item to its own board.
 func (m *Model) createTask() {
-	title := strings.TrimSpace(m.taskDraft.Peek())
-	if title == "" {
+	title, ok := studioboard.ValidateTitle(m.taskDraft.Peek())
+	if !ok {
 		m.status.Set(m.t("Enter a task title."))
+		return
+	}
+	if m.mode == ModeStandalone {
+		m.status.Set(errNoDaemon.Error())
 		return
 	}
 	if m.mode != ModeLive {
@@ -188,6 +178,10 @@ func demoTaskID(items []protocol.WorkItem) string {
 func (m *Model) setTaskStatus(workID string, status protocol.WorkStatus) {
 	workID = strings.TrimSpace(workID)
 	if workID == "" {
+		return
+	}
+	if m.mode == ModeStandalone {
+		m.status.Set(errNoDaemon.Error())
 		return
 	}
 	if m.mode != ModeLive {

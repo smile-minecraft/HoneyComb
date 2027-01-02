@@ -190,3 +190,37 @@ func TestLateDaemonJoinsTheOpenWindow(t *testing.T) {
 		return false
 	}, "the conversation created later shows up")
 }
+
+func TestOfflineTaskPreservesTitleWithoutCreatingDemoCard(t *testing.T) {
+	m := standaloneWindow(t)
+	m.toggleTaskComposer()
+	m.taskDraft.Set("unsaved task")
+	m.createTask()
+	if len(m.shell.Stage().Kanban().Items()) != 0 || m.taskDraft.Peek() != "unsaved task" || m.status.Peek() == "" {
+		t.Fatalf("offline task was not kept as an unsaved draft: items=%d draft=%q status=%q",
+			len(m.shell.Stage().Kanban().Items()), m.taskDraft.Peek(), m.status.Peek())
+	}
+}
+
+func TestOfflineMessagePreservesDraftWithoutDemoReply(t *testing.T) {
+	m := standaloneWindow(t)
+	attachment := attachmentPayload{
+		Name:     "notes.txt",
+		MIMEType: "text/plain",
+		Data:     []byte("offline payload"),
+	}
+	m.sendMessageAttachments("offline note", []attachmentPayload{attachment})
+	if got := m.composerDraft.Peek(); got != "offline note" {
+		t.Fatalf("offline message draft = %q, want %q", got, "offline note")
+	}
+	restored := m.composerImages[m.composerSession()]
+	if len(restored) != 1 || restored[0].Name != "notes.txt" || string(restored[0].Data) != "offline payload" {
+		t.Fatalf("offline attachments not restored: got %d entries", len(restored))
+	}
+	if len(m.shell.Stage().Conversation().Entries()) != 0 {
+		t.Fatalf("offline message created %d demo conversation entries, want 0", len(m.shell.Stage().Conversation().Entries()))
+	}
+	if m.status.Peek() == "" {
+		t.Fatal("offline message left status empty, want daemon error")
+	}
+}
