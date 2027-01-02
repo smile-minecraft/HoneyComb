@@ -114,11 +114,11 @@ func resolveStartConfig(dataDir, socket, db, addr string) (startConfig, error) {
 // data directory, which is what the daemon does anyway, so the remaining checks
 // run against real paths.
 func (c *cli) checkStartConfig(cfg startConfig) error {
-	if err := client.MakeDataDir(cfg.DataDir); err != nil {
-		return fmt.Errorf("prepare the data directory %s: %w", cfg.DataDir, err)
-	}
 	if err := client.CheckSocketPathLength(cfg.Socket); err != nil {
 		return err
+	}
+	if err := client.MakeDataDir(cfg.DataDir); err != nil {
+		return fmt.Errorf("prepare the data directory %s: %w", cfg.DataDir, err)
 	}
 	info, err := os.Stat(cfg.DataDir)
 	if err != nil {

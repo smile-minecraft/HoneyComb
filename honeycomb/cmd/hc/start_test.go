@@ -102,6 +102,9 @@ func TestStartCheckRejectsLongSocketPath(t *testing.T) {
 		spawn.ran || !strings.Contains(stderr.String(), "HONEYCOMB_SOCKET") {
 		t.Fatalf("run(start --check) = %d, spawned %v, stderr %q; want the socket override", code, spawn.ran, stderr)
 	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("data directory %q was created despite invalid socket path length: %v", dir, err)
+	}
 }
 
 func TestStartUsesSocketEnvironmentWithLongDataDirectory(t *testing.T) {
