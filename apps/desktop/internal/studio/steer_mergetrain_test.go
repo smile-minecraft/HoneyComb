@@ -34,6 +34,8 @@ type steerTrainStub struct {
 	// missing makes every new method answer method-not-found, the way a daemon
 	// that predates them does.
 	missing          bool
+	agent            string
+	supportsSteer    *bool
 	holdStatusAt     int
 	holdStatus       chan struct{}
 	heldStatusCalled chan struct{}
@@ -91,9 +93,19 @@ func (s *steerTrainStub) answer(method string, params json.RawMessage) (result a
 			SessionID string `json:"sessionId"`
 		}
 		_ = json.Unmarshal(params, &p)
+		agent := s.agent
+		if agent == "" {
+			agent = "workbee"
+		}
+		supportsSteer := true
+		if s.supportsSteer != nil {
+			supportsSteer = *s.supportsSteer
+		}
 		return daemonlink.SessionRun{
-			SessionID: p.SessionID,
-			Status:    daemonlink.RunRunning,
+			SessionID:            p.SessionID,
+			Agent:                agent,
+			SupportsSessionSteer: supportsSteer,
+			Status:               daemonlink.RunRunning,
 			Turn: &protocol.TurnWorkGroup{
 				ID:        "run-1",
 				SessionID: p.SessionID,
@@ -272,6 +284,42 @@ func TestSteerRunningTurnFromComposer(t *testing.T) {
 	waitUntil(t, tt, 3*time.Second, func() bool {
 		return model.composerDraft.Peek() == ""
 	}, "the draft to clear once the turn took the text")
+}
+
+func TestSteerShowsQueueForNonNativeSteerProvider(t *testing.T) {
+	noSteer := false
+	stub := &steerTrainStub{
+		agent:         "codex",
+		supportsSteer: &noSteer,
+	}
+	model, tt, _ := openSteerWindow(t, stub)
+
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("check edge cases after this turn")
+	waitUntil(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Queue")
+	}, "the Queue action to appear for a non-native steer provider")
+	if tt.HasText("Steer") {
+		t.Fatal("non-native steer provider showed Steer instead of Queue")
+	}
+	click(t, tt, "Queue for next turn")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(stub.recordedSends()) == 1
+	}, "the queued message to be sent via session.send without interrupting")
+	if len(stub.recordedSteers()) != 0 {
+		t.Fatalf("session.steer calls = %v, want none for non-native steer provider", stub.recordedSteers())
+	}
+	if got := stub.recordedSends()[0]; got != "check edge cases after this turn" {
+		t.Errorf("queued send text = %q, want %q", got, "check edge cases after this turn")
+	}
+	waitUntil(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("The steer message was queued for the next turn.")
+	}, "the queued notice to show")
+	waitUntil(t, tt, 3*time.Second, func() bool {
+		return model.composerDraft.Peek() == ""
+	}, "the draft to clear once queued")
 }
 
 func TestSteerDegradesToNormalMessageOnOlderDaemon(t *testing.T) {

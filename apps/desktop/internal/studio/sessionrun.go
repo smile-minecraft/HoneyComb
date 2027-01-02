@@ -106,18 +106,7 @@ func (m *Model) applySessionRun(run daemonlink.SessionRun) {
 	}
 	conversation := m.shell.Stage().Conversation()
 	if run.Turn != nil {
-		group := *run.Turn
-		// The daemon titles a turn with its number, which the capsule that
-		// says how long it worked has no use for.
-		group.Title = ""
-		group.DurationMs = turnWorkedMs(group)
-		for _, shown := range conversation.Groups() {
-			// A group the user opened or closed stays that way while the turn
-			// it belongs to goes on.
-			if shown.ID == group.ID && shown.Status == group.Status {
-				group.Collapsed = shown.Collapsed
-			}
-		}
+		group := normalizeSessionWorkGroup(*run.Turn, conversation.Groups())
 		conversation.UpsertWorkGroup(group)
 	}
 	if strings.TrimSpace(run.Draft) == "" {
@@ -128,6 +117,60 @@ func (m *Model) applySessionRun(run daemonlink.SessionRun) {
 		ID: draftMessageID(run.SessionID), SessionID: run.SessionID, Author: m.agentName(),
 		Badge: stage.BadgeApp, Timestamp: m.now(), Text: run.Draft, Streaming: true,
 	})
+}
+
+// normalizeSessionWorkGroup prepares a daemon work group for display in the
+// transcript while preserving the user's open/closed toggle for an existing
+// group in the same status.
+func normalizeSessionWorkGroup(group protocol.TurnWorkGroup, existing []protocol.TurnWorkGroup) protocol.TurnWorkGroup {
+	// The daemon titles a turn with its number, which the capsule that says
+	// how long it worked has no use for.
+	group.Title = ""
+	group.DurationMs = turnWorkedMs(group)
+	for _, shown := range existing {
+		// A group the user opened or closed stays that way while the turn it
+		// belongs to goes on.
+		if shown.ID == group.ID && shown.Status == group.Status {
+			group.Collapsed = shown.Collapsed
+		}
+	}
+	return group
+}
+
+// restoreTranscriptEntries interleaves historical messages and persisted
+// multi-turn work groups into the transcript in chronological order without
+// duplicating work group IDs.
+func restoreTranscriptEntries(conversation *stage.ConversationView, messages []stage.BotMessage, groups []protocol.TurnWorkGroup) {
+	seenGroups := make(map[string]bool, len(groups))
+	orderedGroups := make([]protocol.TurnWorkGroup, 0, len(groups))
+	for _, group := range groups {
+		if strings.TrimSpace(group.ID) == "" || seenGroups[group.ID] {
+			continue
+		}
+		seenGroups[group.ID] = true
+		normalized := normalizeSessionWorkGroup(group, nil)
+		if normalized.Status != protocol.TurnStatusRunning {
+			normalized.Collapsed = true
+		}
+		orderedGroups = append(orderedGroups, normalized)
+	}
+	mi, gi := 0, 0
+	for mi < len(messages) || gi < len(orderedGroups) {
+		switch {
+		case gi >= len(orderedGroups):
+			conversation.AppendMessage(messages[mi])
+			mi++
+		case mi >= len(messages):
+			conversation.UpsertWorkGroup(orderedGroups[gi])
+			gi++
+		case orderedGroups[gi].StartedAt.IsZero() || !messages[mi].Timestamp.After(orderedGroups[gi].StartedAt):
+			conversation.AppendMessage(messages[mi])
+			mi++
+		default:
+			conversation.UpsertWorkGroup(orderedGroups[gi])
+			gi++
+		}
+	}
 }
 
 // turnWorkedMs is how long a turn worked, in milliseconds. The capsule over a

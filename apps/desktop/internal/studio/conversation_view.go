@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	pathpkg "path"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,6 +21,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
 	studioconv "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/conversation"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -102,6 +106,45 @@ type conversationStreamState struct {
 	// steer holds the steering request of the running turn while it is on its
 	// way, so a second click never sends the same text twice.
 	steer steerState
+	// expandedSteps tracks which work group steps are expanded in the
+	// transcript, keyed by workgroupStepKey(groupID, index, step).
+	expandedSteps map[string]bool
+	// atMention holds the active @file autocomplete selection and dismissal
+	// state for the composer without forcing transcript rebuilds.
+	atRev       *ui.Signal[uint64]
+	atQuery     string
+	atIndex     int
+	atDismissed string
+}
+
+// isStepExpanded reports whether the work group step with key is expanded.
+func (st *conversationStreamState) isStepExpanded(key string) bool {
+	if st == nil || key == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.expandedSteps[key]
+}
+
+// toggleStepExpanded flips the expanded state of one work group step and
+// returns its new value.
+func (st *conversationStreamState) toggleStepExpanded(key string) bool {
+	if st == nil || key == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.expandedSteps == nil {
+		st.expandedSteps = map[string]bool{}
+	}
+	next := !st.expandedSteps[key]
+	if next {
+		st.expandedSteps[key] = true
+	} else {
+		delete(st.expandedSteps, key)
+	}
+	return next
 }
 
 // genuiCard is the rendered view of one inline GenUI artifact at one revision
@@ -125,6 +168,7 @@ func newConversationStreamState() *conversationStreamState {
 	return &conversationStreamState{
 		offset: ui.NewSignal(float32(0)),
 		cards:  map[string]*genuiCard{},
+		atRev:  ui.NewSignal(uint64(0)),
 	}
 }
 
@@ -637,9 +681,21 @@ func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 		group := entry.Group
 		_, _ = fmt.Fprintf(hash, "group|%s|%t|%s|%d|%d",
 			group.Title, group.Collapsed, group.Status, group.DurationMs, len(group.Steps))
-		for _, step := range group.Steps {
-			_, _ = fmt.Fprintf(hash, "|step|%s|%s|%s|%s|%s|%s|%d",
-				step.ID, step.Kind, step.FilePath, step.Label, step.Detail, step.Status, step.DurationMs)
+		for i, step := range group.Steps {
+			stepKey := workgroupStepKey(group.ID, i, step)
+			_, _ = fmt.Fprintf(hash, "|step|%s|%s|%s|%s|%s|%s|%s|%t|%d|%t|%d|%d|%d",
+				step.ID, step.Kind, step.ToolName, step.FilePath, step.Label, step.Detail, step.Status,
+				step.IsError, step.DurationMs, m.stream.isStepExpanded(stepKey),
+				len(step.Input), len(step.Output), len(step.Diff))
+			if step.Input != "" {
+				_, _ = hash.Write([]byte(step.Input))
+			}
+			if step.Output != "" {
+				_, _ = hash.Write([]byte(step.Output))
+			}
+			if step.Diff != "" {
+				_, _ = hash.Write([]byte(step.Diff))
+			}
 		}
 		for _, result := range group.SubagentResults {
 			_, _ = fmt.Fprintf(hash, "|card|%s|%s|%s|%s|%s|%d",
@@ -1020,8 +1076,12 @@ func (m *Model) conversationComposerView() {
 				return m.nextAccountRemoved()
 			}, m.nextAccountRemovedNoticeView)
 			ui.Show(m.composerDrop.Get, m.composerDropHintView)
+			m.composerAtPopupView(draft)
 			area := ui.TextAreaBase(draft).Lines(1, conversationComposerLines).Placeholder(m.composerPlaceholder)
 			area.OnTextKey(func(key ui.TextKey) bool {
+				if !area.Composing() && m.handleComposerAtKey(key, draft) {
+					return true
+				}
 				// Enter sends and Shift+Enter starts a line. While an input
 				// method composes, Enter belongs to it.
 				if key.Key != ui.KeyEnter || key.Mods&ui.Shift != 0 || area.Composing() {
@@ -1054,12 +1114,20 @@ func (m *Model) conversationComposerView() {
 					m.rev.Get()
 					return m.steerAvailable()
 				}, func() {
-					steer := m.textButtonDyn(m.tDyn("Steer"), func() bool {
-						return m.stream != nil && !m.stream.steer.busy
-					}, m.steerComposer)
-					steer.Label(m.t("Steer running turn")).Disabled(func() bool {
-						return m.stream != nil && m.stream.steer.busy
-					}).Style(s.Height(34))
+					ui.DynamicOn(func() bool {
+						m.rev.Get()
+						return m.steerSupportsInFlight()
+					}, func(bool) {
+						steer := m.textButtonDyn(func() string {
+							m.rev.Get()
+							return m.steerButtonLabel()
+						}, func() bool {
+							return m.stream != nil && !m.stream.steer.busy
+						}, m.steerComposer)
+						steer.Label(m.steerButtonActionLabel()).Tooltip(m.steerButtonTooltip()).Disabled(func() bool {
+							return m.stream != nil && m.stream.steer.busy
+						}).Style(s.Height(34))
+					})
 				})
 				send := m.iconButton("send", m.t("Send message"), func() bool {
 					m.composerImagesRev.Get()
@@ -1419,4 +1487,304 @@ func genuiApprovalNode(node protocol.DeclarativeUINode, approvalID string) (stri
 // conversationVerdictToken names the tone of a subagent verdict.
 func conversationVerdictToken(verdict protocol.ReviewVerdict) string {
 	return studioconv.VerdictToken(verdict)
+}
+
+const composerAtMaxResults = 8
+
+// activeAtMention inspects the trailing token of text and returns the active
+// @file query and byte offset of '@' when the user is typing a file mention.
+func activeAtMention(text string) (query string, start int, ok bool) {
+	if text == "" {
+		return "", 0, false
+	}
+	i := len(text)
+	for i > 0 {
+		r, size := decodeLastRune(text[:i])
+		if unicode.IsSpace(r) {
+			break
+		}
+		i -= size
+	}
+	token := text[i:]
+	if !strings.HasPrefix(token, "@") {
+		return "", 0, false
+	}
+	return token[1:], i, true
+}
+
+func decodeLastRune(s string) (rune, int) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i]&0xc0 != 0x80 {
+			for _, r := range s[i:] {
+				return r, len(s) - i
+			}
+		}
+	}
+	return rune(s[len(s)-1]), 1
+}
+
+type scoredFilePath struct {
+	path  string
+	score int
+}
+
+// fuzzyMatchWorkspaceFiles ranks cached project-relative file paths against
+// query without touching the filesystem on the UI thread.
+func fuzzyMatchWorkspaceFiles(entries []deck.FileEntry, query string, limit int) []string {
+	if limit <= 0 {
+		limit = composerAtMaxResults
+	}
+	query = strings.TrimSpace(strings.ToLower(strings.ReplaceAll(query, `\`, "/")))
+	scored := make([]scoredFilePath, 0, len(entries))
+	for _, entry := range entries {
+		p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(entry.Path), `\`, "/"), "./")
+		if p == "" || strings.HasSuffix(p, "/") {
+			continue
+		}
+		if query == "" {
+			scored = append(scored, scoredFilePath{path: p, score: len(p)})
+			continue
+		}
+		score, ok := fuzzyScorePath(p, query)
+		if ok {
+			scored = append(scored, scoredFilePath{path: p, score: score})
+		}
+	}
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score < scored[j].score
+		}
+		if len(scored[i].path) != len(scored[j].path) {
+			return len(scored[i].path) < len(scored[j].path)
+		}
+		return scored[i].path < scored[j].path
+	})
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	out := make([]string, len(scored))
+	for i, item := range scored {
+		out[i] = item.path
+	}
+	return out
+}
+
+// fuzzyScorePath returns a lower-is-better rank for path against a lowercase
+// query. It rewards basename prefix matches, then basename/path substrings,
+// then ordered subsequence matches.
+func fuzzyScorePath(relPath, query string) (int, bool) {
+	lower := strings.ToLower(relPath)
+	base := pathpkg.Base(lower)
+	if strings.HasPrefix(base, query) {
+		return len(base) - len(query), true
+	}
+	if idx := strings.Index(base, query); idx >= 0 {
+		return 100 + idx*2 + len(base), true
+	}
+	if idx := strings.Index(lower, query); idx >= 0 {
+		return 300 + idx*2 + len(lower), true
+	}
+	qi := 0
+	gaps := 0
+	lastMatch := -1
+	qRunes := []rune(query)
+	for pos, r := range []rune(lower) {
+		if qi < len(qRunes) && r == qRunes[qi] {
+			if lastMatch >= 0 && pos > lastMatch+1 {
+				gaps += pos - lastMatch - 1
+			}
+			lastMatch = pos
+			qi++
+		}
+	}
+	if qi != len(qRunes) {
+		return 0, false
+	}
+	return 600 + gaps*3 + len(lower), true
+}
+
+func (m *Model) workspaceFileEntries() []deck.FileEntry {
+	if m.ws != nil && len(m.ws.tree.Entries) > 0 {
+		return m.ws.tree.Entries
+	}
+	if m.ws == nil || m.ws.root == "" {
+		return m.demo.Files
+	}
+	return nil
+}
+
+func (m *Model) composerAtCandidates(text string) (query string, start int, matches []string) {
+	query, start, ok := activeAtMention(text)
+	if !ok {
+		return "", 0, nil
+	}
+	if m.stream != nil {
+		m.stream.mu.Lock()
+		dismissed := m.stream.atDismissed == "@"+query
+		if m.stream.atQuery != query {
+			m.stream.atQuery = query
+			m.stream.atIndex = 0
+			if !dismissed {
+				m.stream.atDismissed = ""
+			}
+		}
+		m.stream.mu.Unlock()
+		if dismissed {
+			return query, start, nil
+		}
+	}
+	matches = fuzzyMatchWorkspaceFiles(m.workspaceFileEntries(), query, composerAtMaxResults)
+	return query, start, matches
+}
+
+func (m *Model) composerAtSelected(count int) int {
+	if m.stream == nil || count <= 0 {
+		return 0
+	}
+	m.stream.mu.Lock()
+	defer m.stream.mu.Unlock()
+	if m.stream.atIndex < 0 {
+		m.stream.atIndex = 0
+	}
+	if m.stream.atIndex >= count {
+		m.stream.atIndex = count - 1
+	}
+	return m.stream.atIndex
+}
+
+func (m *Model) bumpAtPopup() {
+	if m.stream != nil && m.stream.atRev != nil {
+		m.stream.atRev.Set(m.stream.atRev.Peek() + 1)
+	}
+}
+
+func (m *Model) applyComposerAtSelection(draft *ui.Signal[string], start int, relPath string) {
+	text := draft.Peek()
+	if start < 0 || start > len(text) {
+		return
+	}
+	draft.Set(text[:start] + "@" + relPath + " ")
+	if m.stream != nil {
+		m.stream.mu.Lock()
+		m.stream.atIndex = 0
+		m.stream.atQuery = ""
+		m.stream.atDismissed = ""
+		m.stream.mu.Unlock()
+	}
+	m.bumpAtPopup()
+	m.composerFocus.Set(true)
+}
+
+func (m *Model) handleComposerAtKey(key ui.TextKey, draft *ui.Signal[string]) bool {
+	query, start, matches := m.composerAtCandidates(draft.Peek())
+	if len(matches) == 0 {
+		return false
+	}
+	switch key.Key {
+	case ui.KeyDown:
+		if m.stream != nil {
+			m.stream.mu.Lock()
+			m.stream.atIndex = (m.stream.atIndex + 1) % len(matches)
+			m.stream.mu.Unlock()
+			m.bumpAtPopup()
+		}
+		return true
+	case ui.KeyUp:
+		if m.stream != nil {
+			m.stream.mu.Lock()
+			m.stream.atIndex = (m.stream.atIndex - 1 + len(matches)) % len(matches)
+			m.stream.mu.Unlock()
+			m.bumpAtPopup()
+		}
+		return true
+	case ui.KeyEscape:
+		if m.stream != nil {
+			m.stream.mu.Lock()
+			m.stream.atDismissed = "@" + query
+			m.stream.mu.Unlock()
+			m.bumpAtPopup()
+		}
+		return true
+	case ui.KeyEnter, ui.KeyTab:
+		if key.Key == ui.KeyEnter && key.Mods&ui.Shift != 0 {
+			return false
+		}
+		idx := m.composerAtSelected(len(matches))
+		m.applyComposerAtSelection(draft, start, matches[idx])
+		return true
+	default:
+		return false
+	}
+}
+
+type composerAtPopupKey struct {
+	query string
+	start int
+	index int
+	count int
+	first string
+	theme uint64
+}
+
+func (m *Model) composerAtPopupView(draft *ui.Signal[string]) {
+	ui.DynamicOn(func() composerAtPopupKey {
+		m.read()
+		if m.stream != nil && m.stream.atRev != nil {
+			m.stream.atRev.Get()
+		}
+		query, start, matches := m.composerAtCandidates(draft.Get())
+		key := composerAtPopupKey{
+			query: query,
+			start: start,
+			index: m.composerAtSelected(len(matches)),
+			count: len(matches),
+			theme: m.themeGeneration(),
+		}
+		if len(matches) > 0 {
+			key.first = matches[0]
+		}
+		return key
+	}, func(key composerAtPopupKey) {
+		if key.count == 0 {
+			return
+		}
+		_, start, matches := m.composerAtCandidates(draft.Peek())
+		if len(matches) == 0 {
+			return
+		}
+		selected := m.composerAtSelected(len(matches))
+		ui.Column().Label(m.t("File suggestions")).Style(
+			s.Width(s.Fill), s.Gap(2), s.Padding(6), s.Radius(10),
+			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			for i, relPath := range matches {
+				pathCopy := relPath
+				active := i == selected
+				row := asButton(ui.Row()).Label(pathCopy).Style(
+					s.Width(s.Fill), s.MinHeight(26), s.Padding(3, 8), s.Gap(8),
+					s.Align(s.Center), s.Radius(6), s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					m.applyComposerAtSelection(draft, start, pathCopy)
+				})
+				if active {
+					row.Style(s.Background(func() s.Color { return m.pal.Get().Bot.Alpha(0.14) }))
+				} else {
+					m.hoverFill(row, 6)
+				}
+				row.Children(func() {
+					iconTone := "textMuted"
+					textTone := "textSecondary"
+					if active {
+						iconTone = "accentBot"
+						textTone = "textPrimary"
+					}
+					m.iconView("files", 13, iconTone)
+					ui.Text(pathCopy).Style(
+						m.codeText(12, s.SingleLine(true)), s.Grow(1), s.MinWidth(0),
+						s.TextColor(m.tok(textTone)),
+					).TooltipTruncated()
+				})
+			}
+		})
+	})
 }

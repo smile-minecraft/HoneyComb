@@ -261,6 +261,7 @@ func (s agentStore) add(in client.SessionSend) error {
 func (d *Daemon) registerAgentMethods() error {
 	methods := map[string]gateway.RPCHandlerFunc{
 		client.MethodSessionState:             d.handleSessionState,
+		client.MethodSessionWorkGroups:        d.handleSessionWorkGroups,
 		client.MethodSessionCancel:            d.handleSessionCancel,
 		client.MethodSessionPermissionRespond: d.handleSessionPermissionRespond,
 	}

@@ -197,9 +197,14 @@ func samePath(a, b, root string) bool {
 	return samePathText(abs(cleanA), abs(cleanB))
 }
 
+// maxPermissionDetailBytes caps the detail carried by one permission prompt so
+// real commands and multi-hunk diffs beyond the 4 KiB summary threshold stay
+// intact for inspection while still bounding pathological multi-megabyte inputs.
+const maxPermissionDetailBytes = 16 * maxDetailBytes
+
 func cutDetail(detail string) string {
-	if len(detail) > maxDetailBytes {
-		detail = strings.ToValidUTF8(detail[:maxDetailBytes], "") + "\n(cut: the request is longer than what is shown)"
+	if len(detail) > maxPermissionDetailBytes {
+		detail = strings.ToValidUTF8(detail[:maxPermissionDetailBytes], "") + "\n(cut: the request is longer than what is shown)"
 	}
 	return detail
 }
