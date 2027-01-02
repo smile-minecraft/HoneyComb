@@ -146,6 +146,7 @@ type ReadAck struct {
 
 // WorkFilter narrows a work list query. A zero filter lists every work item.
 type WorkFilter struct {
+	Offset    int      `json:"offset,omitempty"`
 	ProjectID string   `json:"projectId,omitempty"`
 	ParentID  string   `json:"parentId,omitempty"`
 	Owner     string   `json:"owner,omitempty"`

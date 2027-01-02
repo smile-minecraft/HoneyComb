@@ -122,7 +122,8 @@ func (w *studioWindow) mayQuit() bool {
 		message = fmt.Sprintf("%d agents are still working.", working)
 	}
 	answer, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Type: mygo.MessageWarning, Message: message,
+		Parent: w.window,
+		Type:   mygo.MessageWarning, Message: message,
 		Detail:  "Quitting stops it in the middle of its work. What it changed so far stays in your project.",
 		Buttons: []string{"Quit and Stop", "Cancel"}, DefaultButton: 1, CancelButton: 1, DestructiveButtons: []int{0},
 	})

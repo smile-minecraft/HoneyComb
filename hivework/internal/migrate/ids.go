@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -191,6 +192,8 @@ func parseSourceTime(raw string) (time.Time, bool) {
 		storeTimeLayout,
 		time.RFC3339Nano,
 		time.RFC3339,
+		"2006-01-02 15:04:05.999999999Z",
+		"2006-01-02 15:04:05Z",
 		"2006-01-02 15:04:05.999999999-07:00",
 		"2006-01-02 15:04:05.999999999",
 		"2006-01-02 15:04:05",
@@ -209,12 +212,7 @@ func parseSourceTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// parseInt64 parses a base ten integer.
+// parseInt64 parses a base ten integer requiring the entire string to match.
 func parseInt64(raw string) (int64, error) {
-	var parsed int64
-	_, err := fmt.Sscanf(strings.TrimSpace(raw), "%d", &parsed)
-	if err != nil {
-		return 0, err
-	}
-	return parsed, nil
+	return strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 }
