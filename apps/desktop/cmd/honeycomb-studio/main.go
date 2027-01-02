@@ -85,7 +85,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// end the daemon under each other.
 		return 0
 	}
-	model, err := newModel(opts)
+	var mainWindow *mygo.Window
+	model, err := newModel(opts, func(locale i18n.Locale) (string, error) {
+		return pickProjectFolder(mainWindow, locale)
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycomb-studio: %v\n", err)
 		return 1
@@ -101,7 +104,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "rendered %dx%d to %s\n", opts.width, opts.height, opts.render)
 		return 0
 	}
-	if err := openWindow(model, opts); err != nil {
+	if err := openWindow(model, opts, &mainWindow); err != nil {
 		model.Close()
 		_ = model.Shell().Shutdown()
 		fmt.Fprintf(stderr, "honeycomb-studio: %v\n", err)
@@ -159,7 +162,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 // newModel connects the window to a local honeycombd, starting one when none
 // answers, and opens the studio model. Without a daemon the window opens a
 // clean empty workspace; -demo is the only way to open the sample workspace.
-func newModel(opts options) (*studio.Model, error) {
+func newModel(opts options, pickFolder func(i18n.Locale) (string, error)) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
 	starter := &daemonStarter{dataDir: dataDir, version: packagedVersion()}
 	link, demoReason := prepareDaemon(opts, starter)
@@ -176,7 +179,7 @@ func newModel(opts options) (*studio.Model, error) {
 		Standalone:   !opts.demo,
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
-		PickFolder:   func(locale i18n.Locale) (string, error) { return pickProjectFolder(locale) },
+		PickFolder:   pickFolder,
 		// A daemon that needs longer than the head start, as the first one of
 		// an install does, joins the open window.
 		KeepStarting: opts.render == "" && opts.socket == "" && !opts.demo,
@@ -275,9 +278,10 @@ func tryWrite(dir string) error {
 
 // pickProjectFolder opens the native folder dialog and returns the chosen
 // folder, or an empty path when the user cancels.
-func pickProjectFolder(locale i18n.Locale) (string, error) {
+func pickProjectFolder(parent *mygo.Window, locale i18n.Locale) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title: i18n.T(locale, "Add a project"), ButtonLabel: i18n.T(locale, "Add Project"), Message: i18n.T(locale, "Choose the folder your agents should work in."),
+		Parent: parent,
+		Title:  i18n.T(locale, "Add a project"), ButtonLabel: i18n.T(locale, "Add Project"), Message: i18n.T(locale, "Choose the folder your agents should work in."),
 		Directory: true, CreateDirectories: true,
 	})
 	if err != nil || len(paths) == 0 {
@@ -418,7 +422,7 @@ func renderPNG(model *studio.Model, opts options) error {
 }
 
 // openWindow opens the native window and runs the app until it quits.
-func openWindow(model *studio.Model, opts options) error {
+func openWindow(model *studio.Model, opts options, mainWindow **mygo.Window) error {
 	background := model.Shell().ActivePalette().BgCanvas
 	if !strings.HasPrefix(background, "#") {
 		background = ""
@@ -461,6 +465,7 @@ func openWindow(model *studio.Model, opts options) error {
 			StateKey:        "honeycomb-studio",
 			Content:         ui.View(model.View),
 		})
+		*mainWindow = window
 		model.SetBrowserHost(browser.NewMyGoHost(window))
 		desk = newStudioWindow(model, window)
 		if err := desk.install(); err != nil {
