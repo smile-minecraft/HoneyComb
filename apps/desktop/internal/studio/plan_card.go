@@ -84,6 +84,12 @@ func (m *Model) activeConversationPlans() []conversationPlan {
 	return m.demoConversationPlans()
 }
 
+// liveConversationPlans projects the plans of the active project into the
+// conversation stream. Only the work that is still moving shows there: a plan
+// that is closed, cancelled, or one whose every task is already done is
+// history, and the transcript of the next turn is no place to keep reprinting
+// it. A project with no open plan shows the tasks nobody planned, which is the
+// same one active plan it always showed.
 func (m *Model) liveConversationPlans() []conversationPlan {
 	snap := m.Snapshot()
 	project := m.shell.Rail().ActiveProjectID()
@@ -98,26 +104,34 @@ func (m *Model) liveConversationPlans() []conversationPlan {
 			continue
 		}
 		if w.Kind == string(protocol.WorkKindPlan) {
+			// A plan that is closed is history: the transcript keeps the
+			// conversation of the turns behind it, not their plan cards.
+			if w.Status == string(protocol.WorkStatusDone) {
+				continue
+			}
 			planWorks = append(planWorks, w)
 			continue
 		}
 		if strings.TrimSpace(w.ParentID) != "" {
 			tasksByPlan[w.ParentID] = append(tasksByPlan[w.ParentID], w)
-		} else {
+		} else if w.Status != string(protocol.WorkStatusDone) {
+			// A task nobody planned that is already done is history too, so
+			// the one active plan of a project without plans shows the work
+			// that is still moving.
 			ungrouped = append(ungrouped, w)
 		}
 	}
 	sort.SliceStable(planWorks, func(i, j int) bool {
-		doneI := planWorks[i].Status == string(protocol.WorkStatusDone)
-		doneJ := planWorks[j].Status == string(protocol.WorkStatusDone)
-		if doneI != doneJ {
-			return !doneI
-		}
 		return planWorks[i].UpdatedAt.After(planWorks[j].UpdatedAt)
 	})
 	plans := make([]conversationPlan, 0, len(planWorks)+1)
 	for _, pw := range planWorks {
 		children := tasksByPlan[pw.WorkID]
+		if conversationPlanFinished(children) {
+			// Every task of the plan is closed: the plan is history and its
+			// card leaves the stream with the turn that made it.
+			continue
+		}
 		sort.SliceStable(children, func(i, j int) bool {
 			return children[i].CreatedAt.Before(children[j].CreatedAt)
 		})
@@ -165,6 +179,24 @@ func (m *Model) liveConversationPlans() []conversationPlan {
 		plans = append(plans, cp)
 	}
 	return plans
+}
+
+// conversationPlanFinished reports whether a plan is history: every one of
+// its tasks is already done or cancelled, so the plan has nothing left to show
+// in a transcript that carries the work still moving. A plan without tasks is
+// never finished, because its card is the plan itself.
+func conversationPlanFinished(children []daemonlink.Work) bool {
+	if len(children) == 0 {
+		return false
+	}
+	for _, child := range children {
+		switch protocol.WorkStatus(child.Status) {
+		case protocol.WorkStatusDone, protocol.WorkStatusCancelled:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Model) demoConversationPlans() []conversationPlan {

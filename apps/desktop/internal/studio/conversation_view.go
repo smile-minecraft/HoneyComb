@@ -702,7 +702,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					ui.Text(stage.FormatClock(message.Timestamp)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 					if strings.TrimSpace(message.Text) != "" {
-						m.conversationMessageActions(message.Text)
+						m.conversationMessageActions(message)
 					}
 				})
 			})
@@ -721,20 +721,34 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 				m.messageAttachmentsView(message)
 			}
 			m.markdownColumn(message.Text, 6)
+			if strings.TrimSpace(message.Text) != "" {
+				m.conversationAgentActions(message)
+			}
 		})
 	})
 }
 
+// conversationAgentActions puts the quiet action row under an agent's answer:
+// the words of the answer go back on the clipboard exactly as the transcript
+// holds them, Markdown and all.
+func (m *Model) conversationAgentActions(message stage.BotMessage) {
+	ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(4), s.Align(s.Center)).Children(func() {
+		m.conversationCopyAction(message)
+	})
+}
+
 // conversationMessageActions puts the actions a user's own message offers under
-// its bubble: its words go back into the composer to be
+// its bubble: its words go to the clipboard, go back into the composer to be
 // edited, or go out again exactly as they are, without another conversation.
 //
-// Both are icon buttons named for the message they act on, and the word is the
+// Every one of them is named for the message it acts on, and the word is the
 // tooltip. A second bare "Retry" in the window would be one word too many with
 // the retry of the options row above the composer, which a reader of the
 // window has no way to tell apart from this one.
-func (m *Model) conversationMessageActions(text string) {
+func (m *Model) conversationMessageActions(message stage.BotMessage) {
+	text := message.Text
 	ui.Row().Style(s.MinWidth(0), s.Gap(4), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+		m.conversationCopyAction(message)
 		m.conversationMessageAction("editor", m.t("Edit message"), m.t("Edit"), func() {
 			m.setComposerDraft(text)
 			m.composerFocus.Set(true)
@@ -743,6 +757,84 @@ func (m *Model) conversationMessageActions(text string) {
 		m.conversationMessageAction("retry", m.t("Retry message"), m.t("Retry"), func() {
 			m.sendMessage(text)
 			m.refresh()
+		})
+	})
+}
+
+// conversationCopiedShown is how long the Copy action of a message says that it
+// copied before it offers the copy again.
+const conversationCopiedShown = 2 * time.Second
+
+// conversationCopiedMessage names the message whose Copy action is saying that
+// it copied. The window holds no field for every message it paints, so the
+// confirmation lives here, keyed by the message it belongs to.
+var conversationCopiedMessage = ui.NewSignal("")
+
+// conversationMessageCopyKey names the Copy action of one message, so the
+// button that was pressed says it copied on its own message only.
+func conversationMessageCopyKey(message stage.BotMessage) string {
+	role := "agent"
+	if message.FromUser {
+		role = "user"
+	}
+	if id := strings.TrimSpace(message.ID); id != "" {
+		return role + ":" + id
+	}
+	return role + ":" + message.Text
+}
+
+// conversationCopyAction is the button that puts the whole text of one message
+// on the clipboard, agent answer or user prompt. It carries the name of the
+// message it copies, so the keyboard and a screen reader reach it, and it says
+// that it copied for a moment after the words land.
+func (m *Model) conversationCopyAction(message stage.BotMessage) {
+	key := conversationMessageCopyKey(message)
+	ui.Dynamic(func() {
+		copied := conversationCopiedMessage.Get() == key
+		label, name, icon := m.t("Copy"), m.t("Copy message"), "copy"
+		if copied {
+			label, name, icon = m.t("Copied"), m.t("Copied message"), "check"
+		}
+		if id := strings.TrimSpace(message.ID); id != "" {
+			name += " " + id
+		}
+		button := asButton(ui.Row()).Label(name).Tooltip(label).Style(
+			s.Height(22), s.Padding(0, 9), s.Gap(5), s.Radius(cornerPill), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(m.tok("bgElevated")), jellyButtonMotion(),
+		).OnClick(func() { m.copyConversationMessage(key, message.Text) })
+		m.hoverFill(button, cornerPill)
+		button.Children(func() {
+			m.iconView(icon, 12, "textSecondary")
+			ui.Text(label).Style(
+				m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true)),
+				s.TextColor(m.tok("textSecondary")),
+			)
+		})
+	})
+}
+
+// copyConversationMessage puts the whole text of one message on the clipboard.
+// The button that was pressed confirms the copy for a moment; a window without
+// a clipboard, and a clipboard that refuses the words, say in the status line
+// what went wrong.
+func (m *Model) copyConversationMessage(key, text string) {
+	if m.ctx == nil {
+		m.status.Set(m.t("Could not copy the message: this window has no clipboard."))
+		return
+	}
+	m.status.Set("")
+	m.ctx.WriteClipboardThen(text, func(err error) {
+		if err != nil {
+			m.status.Set(m.tf("Could not copy the message: %s", err.Error()))
+			return
+		}
+		copied := conversationCopiedMessage
+		copied.Set(key)
+		m.ctx.After(conversationCopiedShown, func() {
+			if copied.Peek() == key {
+				copied.Set("")
+			}
 		})
 	})
 }
