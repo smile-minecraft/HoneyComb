@@ -481,7 +481,15 @@ func (m *Model) loadTranscript() {
 		messages, err := link.Messages(ctx, id)
 		var groups []protocol.TurnWorkGroup
 		if err == nil {
-			if loadedGroups, wgErr := link.SessionWorkGroups(ctx, id, 0); wgErr == nil {
+			const (
+				liveWorkGroupsLimit         = 50
+				liveWorkGroupsFallbackLimit = 10
+			)
+			loadedGroups, wgErr := link.SessionWorkGroups(ctx, id, liveWorkGroupsLimit)
+			if wgErr != nil && !daemonlink.IsMethodNotFound(wgErr) {
+				loadedGroups, wgErr = link.SessionWorkGroups(ctx, id, liveWorkGroupsFallbackLimit)
+			}
+			if wgErr == nil {
 				groups = loadedGroups
 			}
 		}
