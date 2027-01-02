@@ -383,7 +383,7 @@ func probeDaemonSocket(sock string, timeout time.Duration) (*daemonlink.Link, st
 	if err := client.CheckSocketPathLength(socket); err != nil {
 		return nil, err.Error()
 	}
-	link, err := daemonlink.Dial(app.Endpoint{SocketPath: socket}, daemonlink.DefaultTimeout)
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: sock}, daemonlink.DefaultTimeout)
 	if err != nil {
 		return nil, fmt.Sprintf("honeycombd at %s unavailable: %v", sock, err)
 	}
