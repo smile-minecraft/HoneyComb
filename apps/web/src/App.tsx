@@ -356,8 +356,9 @@ export function App() {
 
   // Load messages and live state when switching active session.
   useEffect(() => {
+    setSessionState(null);
+    setArtifacts([]);
     if (!auth || !activeSessionId) {
-      setSessionState(null);
       return;
     }
     void refreshActiveSessionData(activeSessionId);
@@ -446,9 +447,10 @@ export function App() {
   }
 
   async function handleRespondPermission(permissionId: string, choiceId: string) {
-    if (!activeSessionId) return;
-    await gateway.respondPermission(activeSessionId, permissionId, choiceId);
-    scheduleSessionStateRefresh(activeSessionId);
+    const targetSessionId = sessionState?.sessionId ?? activeSessionId;
+    if (!targetSessionId || targetSessionId !== activeSessionId) return;
+    await gateway.respondPermission(targetSessionId, permissionId, choiceId);
+    scheduleSessionStateRefresh(targetSessionId);
   }
 
   async function handleDispatchArtifactAction(
