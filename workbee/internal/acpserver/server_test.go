@@ -2,8 +2,10 @@ package acpserver
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -58,6 +60,74 @@ func TestSessionNewRequiresNoAttribution(t *testing.T) {
 	}
 	if snapshot.Role != string(protocol.RoleWorker) {
 		t.Fatalf("session role = %q, want the worker role", snapshot.Role)
+	}
+}
+
+func TestSessionNewMCPServers(t *testing.T) {
+	defaultServer := protocol.MCPServerSpec{Name: "default", Command: "default-mcp"}
+	tests := []struct {
+		name string
+		wire string
+		want []protocol.MCPServerSpec
+	}{
+		{
+			name: "ACP lists",
+			wire: `[
+				{"name":"stdio","command":"fixture-mcp","args":["--stdio"],"env":[{"name":"MODE","value":"test"},{"name":"VERBOSE","value":"1"}]},
+				{"type":"http","name":"remote","url":"https://mcp.example","headers":[{"name":"X-Fixture","value":"test"}]},
+				{"name":"bare","command":"fixture-mcp","args":[],"env":[]}
+			]`,
+			want: []protocol.MCPServerSpec{
+				{Name: "stdio", Command: "fixture-mcp", Args: []string{"--stdio"}, Env: map[string]string{"MODE": "test", "VERBOSE": "1"}},
+				{Name: "remote", URL: "https://mcp.example", Headers: map[string]string{"X-Fixture": "test"}},
+				{Name: "bare", Command: "fixture-mcp", Args: []string{}, Env: map[string]string{}},
+			},
+		},
+		{
+			name: "legacy maps",
+			wire: `[
+				{"name":"stdio","command":"fixture-mcp","env":{"MODE":"test"},"readOnly":true,"scopes":["docs/**"],"exposure":"eager"},
+				{"name":"remote","url":"https://mcp.example","headers":{"X-Fixture":"test"}}
+			]`,
+			want: []protocol.MCPServerSpec{
+				{Name: "stdio", Command: "fixture-mcp", Env: map[string]string{"MODE": "test"}, ReadOnly: true, Scopes: []string{"docs/**"}, Exposure: "eager"},
+				{Name: "remote", URL: "https://mcp.example", Headers: map[string]string{"X-Fixture": "test"}},
+			},
+		},
+		{
+			name: "empty list falls back to defaults",
+			wire: `[]`,
+			want: []protocol.MCPServerSpec{defaultServer},
+		},
+		{
+			name: "invalid pair value",
+			wire: `[{"name":"stdio","command":"fixture-mcp","env":[{"name":"MODE","value":1}]}]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broker := newTestBroker(t, &stubClient{answer: "ok"})
+			server, client := startServer(t, broker, func(cfg *Config) {
+				cfg.Defaults.MCPServers = []protocol.MCPServerSpec{defaultServer}
+			})
+			response := client.call(MethodSessionNew, map[string]any{
+				"cwd": t.TempDir(), "mcpServers": json.RawMessage(tt.wire),
+			})
+			if tt.want == nil {
+				if code := errorCode(t, errorOf(t, response)); code != codeInvalidParams {
+					t.Fatalf("session/new error code = %d, want %d", code, codeInvalidParams)
+				}
+				return
+			}
+			sessionID, _ := resultOf(t, response)["sessionId"].(string)
+			snapshot, ok := server.SessionSnapshot(sessionID)
+			if !ok {
+				t.Fatal("session/new did not register the session")
+			}
+			if !reflect.DeepEqual(snapshot.MCPServers, tt.want) {
+				t.Fatalf("session MCP servers = %#v, want %#v", snapshot.MCPServers, tt.want)
+			}
+		})
 	}
 }
 
