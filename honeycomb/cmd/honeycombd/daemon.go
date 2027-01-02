@@ -752,6 +752,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
+	if err := client.CheckSocketPathLength(d.cfg.SocketPath); err != nil {
+		return fail(err)
+	}
+
 	// The two-pool concurrency quota of the stored settings is the one this
 	// boot enforces, so a wave is held to what the person set and never to the
 	// defaults of the protocol alone.

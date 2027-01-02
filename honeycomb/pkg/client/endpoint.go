@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -34,10 +35,32 @@ func validateSocketPath(path string) (string, error) {
 	if !isAbsoluteSocketPath(trimmed) {
 		return "", fmt.Errorf("%w: socket path %q must be absolute", ErrInvalidConfig, path)
 	}
-	if len(trimmed) > 200 {
-		return "", fmt.Errorf("%w: socket path is too long", ErrInvalidConfig)
+	if err := CheckSocketPathLength(trimmed); err != nil {
+		return "", err
 	}
 	return trimmed, nil
+}
+
+// CheckSocketPathLength checks the byte limit for a named Unix socket on the
+// host. Call it after resolving the path to the form passed to the OS.
+func CheckSocketPathLength(path string) error {
+	return checkSocketPathLength(path, runtime.GOOS)
+}
+
+func checkSocketPathLength(path, goos string) error {
+	var maxBytes int
+	switch goos {
+	case "darwin":
+		maxBytes = 103
+	case "linux", "windows":
+		maxBytes = 107
+	default:
+		return nil
+	}
+	if len(path) > maxBytes {
+		return fmt.Errorf("%w: socket path %q is too long (%d bytes; maximum %d on %s); set HONEYCOMB_SOCKET to a shorter absolute path in a private directory", ErrInvalidConfig, path, len(path), maxBytes, goos)
+	}
+	return nil
 }
 
 // isAbsoluteSocketPath reports a socket path that names a place on this host:
