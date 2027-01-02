@@ -695,3 +695,10 @@ func TestStreamAwareLoadConcurrentRaceSafety(t *testing.T) {
 	cancelStream()
 	wg.Wait()
 }
+
+func TestProjectRemovedEventRefreshMask(t *testing.T) {
+	want := daemonlink.SectionProjects | daemonlink.SectionWork | daemonlink.SectionSessions
+	if got := daemonlink.RefreshMaskForEvent(daemonlink.Event{Type: "project.removed"}); got != want {
+		t.Fatalf("RefreshMaskForEvent(project.removed) = %v, want %v", got, want)
+	}
+}

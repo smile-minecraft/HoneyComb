@@ -9,6 +9,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	drawer "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/usage"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
@@ -173,8 +174,114 @@ func (m *Model) stageHeaderView() {
 		m.botHeaderView()
 		m.newTaskButton()
 		m.stageInspectPill()
-		m.intellectSwitchesView()
+		m.stageBranchDiffPill()
+		m.stageTerminalButton()
 		m.deckButton()
+	})
+}
+
+// stageBranchDiffPill renders a clickable branch / changed-files capsule in
+// the conversation topbar. Clicking it expands the right-hand Deck and opens
+// the Diff tab.
+func (m *Model) stageBranchDiffPill() {
+	ui.Dynamic(func() {
+		shell := m.read()
+		if shell.Stage().View() != stage.ViewConversation || shell.DeckBanned() || m.newConversationOpen() {
+			return
+		}
+		branch := m.currentUsageBranch()
+		changed := len(m.ChangedFiles())
+		label := branch
+		if label == "" {
+			label = m.t("Diff")
+		}
+		active := !shell.DeckHidden() && shell.Deck().Active() == deck.TabEditor && shell.Deck().Editor().Mode() == deck.EditorModeDiff
+		tip := m.t("Open Diff")
+		if branch != "" && changed > 0 {
+			tip = branch + " (" + strconv.Itoa(changed) + ")"
+		} else if branch != "" {
+			tip = branch
+		}
+		button := asButton(ui.Row()).Label("Branch diff").Tooltip(tip).Style(
+			s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.NoShrink(true),
+			s.Radius(cornerPill), s.Cursor(s.CursorPointer),
+			s.Background(func() s.Color {
+				if active {
+					return m.pal.Get().Honey.Alpha(0.14)
+				}
+				return m.pal.Get().Text.Alpha(0.05)
+			}),
+			s.BorderWidth(1), s.BorderColor(func() s.Color {
+				if active {
+					return m.pal.Get().Honey.Alpha(0.45)
+				}
+				return m.pal.Get().Border
+			}),
+			jellyButtonMotion(),
+		).OnClick(func() {
+			m.openDeckSurface(deck.SurfaceIDDiff, false)
+		})
+		m.hoverFill(button, cornerPill)
+		button.Children(func() {
+			iconTok := "textMuted"
+			if active {
+				iconTok = "accentHoney"
+			}
+			m.iconView("branch", 13, iconTok)
+			ui.Text(label).Style(
+				m.metaText(), s.SingleLine(true), s.MaxWidth(120), s.MinWidth(0),
+				s.TextColor(m.tok("textPrimary")),
+			)
+			if changed > 0 {
+				ui.Text(strconv.Itoa(changed)).Style(
+					m.metaText(), s.SingleLine(true),
+					s.TextColor(m.tok("accentHoney")),
+				)
+			}
+		})
+	})
+}
+
+// stageTerminalButton renders a one-click built-in terminal toggle icon in the
+// conversation topbar. Clicking it expands the Deck to the Terminal tab, or
+// collapses the Deck when Terminal is already open.
+func (m *Model) stageTerminalButton() {
+	ui.Show(func() bool {
+		shell := m.read()
+		return shell.Stage().View() == stage.ViewConversation && !shell.DeckBanned() && !m.newConversationOpen()
+	}, func() {
+		button := m.iconButton("terminal", "Toggle terminal", func() bool {
+			shell := m.read()
+			return !shell.DeckBanned() && !shell.DeckHidden() && shell.Deck().Active() == deck.TabTerminal
+		}, func() {
+			m.openDeckSurface(deck.SurfaceIDTerminal, true)
+		}).Style(s.Background(s.Transparent))
+		button.Tooltip(m.tDyn("Terminal"))
+	})
+}
+
+// openDeckSurface expands the right-hand Deck and switches to surfaceID. When
+// toggleWhenActive is true and the Deck is already visible on that surface's
+// tab, it collapses the Deck instead.
+func (m *Model) openDeckSurface(surfaceID string, toggleWhenActive bool) {
+	m.act(func() error {
+		if m.shell.DeckBanned() {
+			return nil
+		}
+		targetTab := deck.TabEditor
+		if surfaceID == deck.SurfaceIDTerminal {
+			targetTab = deck.TabTerminal
+		}
+		if toggleWhenActive && !m.shell.DeckHidden() && m.shell.Deck().Active() == targetTab {
+			_, err := m.shell.ToggleDeck()
+			return err
+		}
+		if m.shell.DeckHidden() {
+			if _, err := m.shell.ToggleDeck(); err != nil {
+				return err
+			}
+		}
+		return m.shell.RevealSurface(surfaceID)
 	})
 }
 
@@ -400,6 +507,11 @@ func (m *Model) statusCardView() {
 			})
 			ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
 				s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
+			ui.Column().Hidden(func() bool { return !m.usageOpen() }).Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+				m.intellectSwitchesView()
+			})
+			ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
+				s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
 			ui.Row().Style(
 				s.Height(app.UsageHandleHeight-13), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
 			).Children(func() {
@@ -506,42 +618,39 @@ func (m *Model) usageBar() {
 	})
 }
 
-// intellectSwitchesView draws the two Intellect switches of the stage header:
-// whether the window follows what the agents do, and whether it shows hints.
-// Each one is a switch for assistive technology, spells its state out in the
-// active language beside the dot, and carries that same state as its value, so
-// the dot is never the only thing telling on from off.
+// intellectSwitchesView draws the two Intellect switches inside the secondary
+// usage drawer: whether the window follows what the agents do, and whether it
+// shows hints. Each one is a switch for assistive technology, spells its state
+// out in the active language beside the dot, and carries that same state as
+// its value, so the dot is never the only thing telling on from off.
 func (m *Model) intellectSwitchesView() {
 	ui.Dynamic(func() {
-		shell := m.read()
-		if shell.Stage().View() == stage.ViewHexMap || m.newConversationOpen() {
+		if !m.usageOpen() {
 			return
 		}
+		shell := m.read()
 		c := shell.Intellect()
-		wide := m.shell.Layout().StageWidth >= 600
-		sw := func(icon, name, key string, on bool, click func()) {
-			button := asButton(ui.Row()).Label(name).Role(ui.RoleSwitch).Checked(on).
-				Value(func() string { return m.t(drawer.StateKey(on)) }).
-				Tooltip(func() string { return drawer.Tooltip(m.t(key), m.t(drawer.StateKey(on))) }).
-				Style(s.Height(32), s.MinWidth(30), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), s.NoShrink(true)).
-				OnClick(click)
-			m.hoverFill(button, cornerControl)
-			button.Children(func() {
-				m.statusDot(map[bool]string{true: "statusSuccess", false: "textMuted"}[on])
-				if !wide {
-					m.iconView(icon, 17, "textSecondary")
-					return
-				}
-				ui.Text(m.tDyn(key)).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
-				ui.Text(m.tDyn(drawer.StateKey(on))).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
-			})
-		}
-		sw("follow", "Auto-follow toggle", "Toggle Intellect Auto-follow", c.AutoFollow(), m.toggleIntellectAutoFollow)
-		if c.Muted() {
-			sw("hints-off", "Unmute Intellect", "Toggle Intellect Mute", false, m.toggleIntellectMute)
-		} else {
-			sw("hints", "Mute Intellect", "Toggle Intellect Mute", true, m.toggleIntellectMute)
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Padding(4, 10, 4, 10), s.Gap(4), s.Align(s.Center)).Children(func() {
+			sw := func(icon, name, key string, on bool, click func()) {
+				button := asButton(ui.Row()).Label(name).Role(ui.RoleSwitch).Checked(on).
+					Value(func() string { return m.t(drawer.StateKey(on)) }).
+					Tooltip(func() string { return drawer.Tooltip(m.t(key), m.t(drawer.StateKey(on))) }).
+					Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Gap(5), s.Cursor(s.CursorPointer)).
+					OnClick(click)
+				m.hoverFill(button, cornerControl)
+				button.Children(func() {
+					m.statusDot(map[bool]string{true: "statusSuccess", false: "textMuted"}[on])
+					m.iconView(icon, 13, "textSecondary")
+					ui.Text(m.tDyn(drawer.StateKey(on))).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+				})
+			}
+			sw("follow", "Auto-follow toggle", "Toggle Intellect Auto-follow", c.AutoFollow(), m.toggleIntellectAutoFollow)
+			if c.Muted() {
+				sw("hints-off", "Unmute Intellect", "Toggle Intellect Mute", false, m.toggleIntellectMute)
+			} else {
+				sw("hints", "Mute Intellect", "Toggle Intellect Mute", true, m.toggleIntellectMute)
+			}
+		})
 	})
 }
 

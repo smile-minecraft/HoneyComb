@@ -16,6 +16,7 @@ const (
 	EventDomainUpdated     = "domain.updated"
 	EventProjectRegistered = "project.registered"
 	EventProjectUpdated    = "project.updated"
+	EventProjectRemoved    = "project.removed"
 	EventWorktreeUpserted  = "worktree.upserted"
 	EventWorktreeRemoved   = "worktree.removed"
 )
@@ -322,6 +323,48 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (Project, erro
 		return Project{}, fmt.Errorf("store: get project %q: %w", projectID, err)
 	}
 	return project, nil
+}
+
+// RemoveProject unregisters one project from the database and emits
+// project.removed in the same transaction. It never deletes or modifies any
+// source files or directories on disk.
+func (s *Store) RemoveProject(ctx context.Context, projectID string) (Project, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return Project{}, fmt.Errorf("%w: project_id is required", ErrInvalidArgument)
+	}
+
+	var removed Project
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		row := tx.QueryRowContext(ctx, `
+			SELECT project_id, domain_id, common_dir, root_path, name, lead_profile,
+				created_at, updated_at, last_seen_at
+			FROM projects
+			WHERE project_id = ?
+		`, projectID)
+		existing, err := scanProject(row)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: project %q", ErrNotFound, projectID)
+			}
+			return fmt.Errorf("store: load project %q: %w", projectID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE project_id = ?`, projectID); err != nil {
+			return fmt.Errorf("store: delete project %q: %w", projectID, err)
+		}
+		removed = existing
+		return s.appendRegistryEvent(ctx, tx, EventProjectRemoved, existing.DomainID, existing.ProjectID, projectEvent{
+			ProjectID: existing.ProjectID,
+			DomainID:  existing.DomainID,
+			CommonDir: existing.CommonDir,
+			RootPath:  existing.RootPath,
+			Name:      existing.Name,
+		})
+	})
+	if err != nil {
+		return Project{}, err
+	}
+	return removed, nil
 }
 
 // ListProjects returns every project ordered by creation time, then by id.

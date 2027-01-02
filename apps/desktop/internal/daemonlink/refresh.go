@@ -67,6 +67,8 @@ func RefreshMaskForEvent(ev Event) SnapshotSection {
 		return SectionAll
 	case "project.registered":
 		return SectionProjects
+	case "project.removed":
+		return SectionProjects | SectionWork | SectionSessions
 	case "work.changed", EventPlanHexMapUpdated:
 		return SectionWork
 	case "session.created",
@@ -182,6 +184,8 @@ func mutationMaskForMethod(method string) SnapshotSection {
 		return 0
 	case MethodSystemShutdown:
 		return SectionAll
+	case MethodProjectRemove:
+		return SectionProjects | SectionWork | SectionSessions
 	case MethodSubscriptionsUpsert, MethodSubscriptionsImport, MethodSubscriptionsDelete:
 		return SectionWorkBeeModel
 	}

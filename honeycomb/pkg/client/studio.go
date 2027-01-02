@@ -19,6 +19,9 @@ const (
 	MethodProjectList = "project.list"
 	// MethodProjectRegister registers a project root.
 	MethodProjectRegister = "project.register"
+	// MethodProjectRemove unregisters a project from the database without
+	// deleting any files on disk. It is served on the local socket only.
+	MethodProjectRemove = "project.remove"
 	// MethodWorkGet returns one work item with its edges and evidence.
 	MethodWorkGet = "work.get"
 	// MethodWorkCreate creates a work item.
@@ -137,6 +140,20 @@ const (
 	// SessionRoleSystem is a message the daemon itself wrote.
 	SessionRoleSystem = "system"
 )
+
+// ProjectRemoveParams is the payload of project.remove.
+type ProjectRemoveParams struct {
+	ProjectID string `json:"projectId,omitempty"`
+	ID        string `json:"id,omitempty"`
+}
+
+// ProjectRemoveResult acknowledges project.remove.
+type ProjectRemoveResult struct {
+	OK       bool   `json:"ok"`
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	RootPath string `json:"rootPath,omitempty"`
+}
 
 // Session is one agent session of the Studio sidebar.
 type Session struct {

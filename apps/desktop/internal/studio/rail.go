@@ -51,6 +51,7 @@ func (m *Model) railView() {
 				return
 			}
 		})
+		m.projectRemoveDialogView()
 	})
 }
 
@@ -116,6 +117,9 @@ func (m *Model) railSlot(slot rail.Slot) {
 			}),
 			jellyDiscMotion(),
 		).OnClick(func() { m.clickRail(kind, id) })
+		if kind == rail.KindProject {
+			button.ContextMenu(m.projectMenu(id, slot.Label))
+		}
 		m.hoverFill(button, railJellyRadius)
 		button.Children(func() {
 			fg := slot.Foreground

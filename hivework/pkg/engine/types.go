@@ -155,6 +155,12 @@ type RegisterProjectInput struct {
 	LeadProfile string `json:"leadProfile,omitempty"`
 }
 
+// RemoveProjectInput identifies a project to unregister from the database.
+// Removing a project never touches any files or directories on disk.
+type RemoveProjectInput struct {
+	ProjectID string `json:"id"`
+}
+
 // RegisterWorktreeInput describes a worktree registered for a project.
 type RegisterWorktreeInput struct {
 	ProjectID    string `json:"projectId"`

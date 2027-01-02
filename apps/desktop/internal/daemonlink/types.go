@@ -27,6 +27,7 @@ const (
 	MethodWorkUpdate        = "work.update"
 	MethodProjectList       = "project.list"
 	MethodProjectRegister   = "project.register"
+	MethodProjectRemove     = "project.remove"
 	MethodSessionList       = "session.list"
 	MethodSessionCreate     = "session.create"
 	MethodSessionMessages   = "session.messages"
@@ -84,6 +85,34 @@ type Project struct {
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ProjectRemoveResult acknowledges project.remove.
+type ProjectRemoveResult struct {
+	OK       bool   `json:"ok"`
+	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
+	RootPath string `json:"rootPath,omitempty"`
+}
+
+// WorkCreateInput is the payload of work.create when supplying optional
+// description (objective) and priority fields.
+type WorkCreateInput struct {
+	ProjectID string `json:"projectId"`
+	Title     string `json:"title"`
+	Objective string `json:"objective,omitempty"`
+	Priority  string `json:"priority,omitempty"`
+}
+
+// WorkUpdateInput is the payload of work.update for editing a work item's
+// title, description (objective), priority, or status.
+type WorkUpdateInput struct {
+	WorkID          string  `json:"workId"`
+	ExpectedVersion int     `json:"expectedVersion"`
+	Title           *string `json:"title,omitempty"`
+	Objective       *string `json:"objective,omitempty"`
+	Priority        *string `json:"priority,omitempty"`
+	Status          *string `json:"status,omitempty"`
 }
 
 // Work is one HiveWork item of work.list.

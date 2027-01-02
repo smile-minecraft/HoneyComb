@@ -2,6 +2,7 @@ package studio
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -562,4 +563,79 @@ func overlayInspectorArtifact(t *testing.T, workID string) protocol.UIArtifact {
 		t.Fatalf("inspector artifact is not valid: %v", err)
 	}
 	return artifact
+}
+
+func TestKanbanInspectorCreateEditCancelAndStartSession(t *testing.T) {
+	model, tt := sizedWindow(t, 1280, 820)
+	click(t, tt, "Task Board")
+	tt.Frame()
+
+	// 1. Create a task with title, description, and high priority.
+	click(t, tt, "New task")
+	tt.Frame()
+	extras := model.taskBoardExtras()
+	model.taskDraft.Set("Ship inspector controls")
+	extras.description.Set("Add edit, cancel, and start session actions")
+	extras.priority.Set(string(protocol.PriorityHigh))
+	model.createTask()
+	tt.Frame()
+
+	var created protocol.WorkItem
+	for _, item := range model.Shell().Stage().Kanban().Items() {
+		if item.Title == "Ship inspector controls" {
+			created = item
+			break
+		}
+	}
+	if created.ID == "" {
+		t.Fatal("created work item not found on board")
+	}
+	if created.Objective != "Add edit, cancel, and start session actions" || created.Priority != protocol.PriorityHigh {
+		t.Fatalf("created item = %+v, want description and high priority", created)
+	}
+
+	// 2. Open Inspector, edit title/description/priority, and save.
+	model.openInspector(created.ID)
+	tt.Frame()
+	click(t, tt, "Edit task")
+	tt.Frame()
+	extras.editTitle.Set("Ship full inspector")
+	extras.editDescription.Set("Updated objective")
+	extras.editPriority.Set(string(protocol.PriorityUrgent))
+	click(t, tt, "Save task changes")
+	tt.Frame()
+
+	editedCard, ok := model.Shell().Stage().Kanban().Card(created.ID)
+	if !ok {
+		t.Fatalf("edited item %q not found on board", created.ID)
+	}
+	edited := editedCard.Item
+	if edited.Title != "Ship full inspector" || edited.Objective != "Updated objective" || edited.Priority != protocol.PriorityUrgent {
+		t.Fatalf("edited item = %+v, want updated title/objective/priority", edited)
+	}
+
+	// 3. Start session for task populates prompt and opens conversation view.
+	prompt := formatTaskSessionPrompt(edited)
+	if prompt == "" || !strings.Contains(prompt, "Ship full inspector") || !strings.Contains(prompt, "Updated objective") {
+		t.Fatalf("formatTaskSessionPrompt = %q", prompt)
+	}
+
+	// 4. Cancel task opens confirmation dialog and sets status to cancelled.
+	click(t, tt, "Cancel task")
+	tt.Frame()
+	if !extras.cancelAsking.Peek() {
+		t.Fatal("cancel task did not open confirmation dialog")
+	}
+	model.setTaskStatus(created.ID, protocol.WorkStatusCancelled)
+	tt.Frame()
+	var cancelled protocol.WorkItem
+	for _, item := range model.Shell().Stage().Kanban().Items() {
+		if item.ID == created.ID {
+			cancelled = item
+			break
+		}
+	}
+	if cancelled.Status != protocol.WorkStatusCancelled {
+		t.Fatalf("cancelled status = %q, want %q", cancelled.Status, protocol.WorkStatusCancelled)
+	}
 }
