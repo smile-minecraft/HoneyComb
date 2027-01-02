@@ -2,14 +2,17 @@ package studio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -47,6 +50,153 @@ type deckBuffers struct {
 	diffNew  string
 	// gen counts changes of the shown texts, so a viewer is remade for them.
 	gen uint64
+	// unreadable holds the paths whose text is the reason they could not be
+	// read, which is nothing to edit.
+	unreadable map[string]bool
+}
+
+// fileEdit is one file open for editing. It outlives the pane that shows it, so
+// turning to another file or tab keeps the text, the carets and the undo steps.
+type fileEdit struct {
+	state *editor.State
+	// disk is the text the file held when it was last read or saved.
+	disk string
+	// gen counts the times the file was read anew, so the pane is remade then
+	// and not while the person types.
+	gen uint64
+	// problem is why the last save did not land, and conflict whether that was
+	// a file that changed on disk.
+	problem  string
+	conflict bool
+}
+
+// openEdits holds the files open for editing by project folder. It is kept
+// outside the workspace state, which a project switch drops, so text that was
+// not saved is there again when the project is opened again.
+var openEdits = struct {
+	sync.Mutex
+	roots map[string]map[string]*fileEdit
+}{roots: map[string]map[string]*fileEdit{}}
+
+// edit is the open edit of a file, nil when it has none.
+func (b *deckBuffers) edit(path string) *fileEdit {
+	openEdits.Lock()
+	defer openEdits.Unlock()
+	return openEdits.roots[b.root][path]
+}
+
+func (b *deckBuffers) setEdit(path string, edit *fileEdit) {
+	openEdits.Lock()
+	defer openEdits.Unlock()
+	if edit == nil {
+		delete(openEdits.roots[b.root], path)
+		return
+	}
+	if openEdits.roots[b.root] == nil {
+		openEdits.roots[b.root] = map[string]*fileEdit{}
+	}
+	openEdits.roots[b.root][path] = edit
+}
+
+// unsaved reports whether a file holds text that is not on disk.
+func (b *deckBuffers) unsaved(path string) bool {
+	edit := b.edit(path)
+	return edit != nil && edit.state.Buffer.Modified()
+}
+
+// unsavedEdits lists the files of a folder with text that is not on disk.
+func unsavedEdits(root string) []string {
+	openEdits.Lock()
+	defer openEdits.Unlock()
+	var paths []string
+	for path, edit := range openEdits.roots[root] {
+		if edit.state.Buffer.Modified() {
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// dropEdits forgets the open edits of a folder that was removed on purpose.
+func dropEdits(root string) {
+	openEdits.Lock()
+	defer openEdits.Unlock()
+	delete(openEdits.roots, root)
+}
+
+// editable reports whether the editor may change a file: a text file of a real
+// folder that could be read whole.
+func (b *deckBuffers) editable(path string) bool {
+	if b.root == "" || path == "" || workspace.IsImagePath(path) {
+		return false
+	}
+	text := b.text(path)
+	return !b.unreadable[path] && utf8.ValidString(text)
+}
+
+// editGen is the generation of the text the code view shows. A file that
+// changed on disk replaces the text of an editor nobody typed in; text that was
+// not saved stays, and the save tells about the change.
+func (b *deckBuffers) editGen(path string) uint64 {
+	edit := b.edit(path)
+	if edit == nil {
+		return b.gen
+	}
+	disk := b.text(path)
+	if disk == edit.disk || edit.state.Buffer.Modified() {
+		return edit.gen
+	}
+	if !b.editable(path) {
+		b.setEdit(path, nil)
+		return b.gen
+	}
+	edit.state.Buffer.Reset(disk)
+	edit.disk, edit.problem, edit.conflict = disk, "", false
+	edit.gen++
+	return edit.gen
+}
+
+// editState is the editor over one file, kept while the file stays open.
+func (b *deckBuffers) editState(path string, theme *editor.Theme) *editor.State {
+	edit := b.edit(path)
+	if edit == nil {
+		if !b.editable(path) {
+			return b.codeState(path, theme)
+		}
+		state := b.codeState(path, theme)
+		state.ReadOnly = false
+		edit = &fileEdit{state: state, disk: b.text(path), gen: b.gen}
+		b.setEdit(path, edit)
+	}
+	edit.state.Theme = theme
+	return edit.state
+}
+
+// save writes the open edit of a file to disk. force writes over a file that
+// changed there since it was read.
+func (b *deckBuffers) save(path string, force bool) error {
+	edit := b.edit(path)
+	if edit == nil || !edit.state.Buffer.Modified() && !force {
+		return nil
+	}
+	// WriteTo keeps the line ending every line of the file had.
+	var text strings.Builder
+	if _, err := edit.state.Buffer.WriteTo(&text); err != nil {
+		return err
+	}
+	expected := &edit.disk
+	if force {
+		expected = nil
+	}
+	if err := workspace.WriteText(b.root, path, text.String(), expected); err != nil {
+		return err
+	}
+	edit.state.Buffer.MarkSaved()
+	edit.disk, edit.problem, edit.conflict = text.String(), "", false
+	b.contents[path] = edit.disk
+	delete(b.unreadable, path)
+	return nil
 }
 
 // text reports the contents of one file, reading it from the project root
@@ -62,7 +212,12 @@ func (b *deckBuffers) text(path string) string {
 		return ""
 	}
 	text, err := workspace.ReadText(b.root, path)
+	if b.unreadable == nil {
+		b.unreadable = map[string]bool{}
+	}
+	delete(b.unreadable, path)
 	if err != nil {
+		b.unreadable[path] = true
 		text = "// " + path + ": " + err.Error() + "\n"
 	}
 	b.contents[path] = text
@@ -189,6 +344,8 @@ type deckKey struct {
 	// the key so a font change remakes them instead of the pane
 	// reading the settings in its own body.
 	font editor.Font
+	// term names the terminal tab the terminal panel shows.
+	term string
 	// gone is why the folder the deck shows cannot be read any more. A pane
 	// says so instead of keeping what it read from a folder that is not there,
 	// and starts over once the folder is back.
@@ -218,6 +375,7 @@ func (m *Model) deckView() {
 		m.read()
 		m.syncDeckArtifacts()
 	})
+	m.worktreePanelView()
 	surfaceMenu := m.surfaceMenuOpen
 	tb := ui.Current().TitleBar()
 	ui.Column().Label("Workspace deck").Hidden(func() bool { return m.read().DeckHidden() || m.newConversationOpen() }).Style(
@@ -273,6 +431,13 @@ func (m *Model) deckContentKey() deckKey {
 		key.layout = shell.Deck().Editor().DiffLayout()
 		key.diffPath = m.files.diffPath
 		key.textGen = m.files.gen
+		if key.mode == deck.EditorModeCode {
+			key.textGen = m.files.editGen(key.path)
+			key.diffPath = ""
+		}
+	}
+	if key.tab == deck.TabTerminal {
+		key.term = m.terminalTabShown()
 	}
 	if key.tab != deck.TabBrowser {
 		// The browser keeps its page, and says it in the preview itself.
@@ -471,6 +636,7 @@ func (m *Model) filesPane() {
 	ui.Dynamic(func() {
 		level := size.Get()
 
+		m.worktreePanelEntry()
 		ui.ScrollView().Label("Files tree").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
 			ui.Dynamic(func() {
 				shell := m.read()
@@ -739,6 +905,9 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 			color = string(row.Token)
 		}
 		ui.Text(row.Name).Tooltip(path).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
+		if !row.IsDir && m.files.unsaved(path) {
+			ui.Box().Label(m.t("Unsaved changes")).Tooltip(m.tDyn("Unsaved changes")).Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(99), s.Background(m.tok("accentHoney")))
+		}
 		if row.Badge != "" {
 			ui.Text(row.Badge).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(16), s.NoShrink(true), s.TextAlign(s.Center), s.FontWeight(s.Bold), s.TextColor(m.tok(string(row.Token))))
 		}
@@ -892,7 +1061,7 @@ func (m *Model) editorPane(key deckKey) {
 				return title
 			}
 			deckW := float32(m.read().Layout().DeckWidth)
-			avail := deckW - 180
+			avail := deckW - 300
 			charW := max(6.0, m.codeFontSize(11)*0.62)
 			budget := int(avail / charW)
 			if budget < 14 {
@@ -919,6 +1088,13 @@ func (m *Model) editorPane(key deckKey) {
 			m.textButton(label, never, func() {
 				m.act(func() error { return m.shell.Deck().Editor().SetDiffLayout(next) })
 			}).Label("Toggle diff layout")
+		}
+		shown := key.path
+		if key.mode == deck.EditorModeDiff {
+			shown = m.files.diffPath
+		}
+		if shown != "" && m.ws.root != "" && key.gone == "" {
+			m.iconButton("external-link", m.t("Open externally"), never, func() { m.openDeckFileExternally(shown) })
 		}
 	})
 	if reason := m.worktreeMissingReason(); reason != "" {
@@ -986,9 +1162,118 @@ func (m *Model) editorPane(key deckKey) {
 		m.workspaceImageView(key.path, false)
 		return
 	}
-	state := m.files.codeState(key.path, theme)
+	state := m.files.editState(key.path, theme)
 	state.Font = key.font
-	editor.View(state).Label("Code editor").Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
+	if edit := m.files.edit(key.path); edit != nil {
+		m.editorSaveRow(key.path, edit)
+	}
+	view := editor.View(state).Label("Code editor").Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
+	if !state.ReadOnly {
+		path := key.path
+		// The editor has no command on this key, so it reaches the pane.
+		view.OnKey(func(k ui.KeyEvent) bool {
+			if k.Key != ui.KeyS || k.Mods != ui.Cmd {
+				return false
+			}
+			m.saveDeckFile(path, false)
+			return true
+		})
+	}
+}
+
+// editorSaveRow says whether the open file holds text that is not on disk and
+// saves it. A file that changed on disk meanwhile is the person's to settle.
+func (m *Model) editorSaveRow(path string, edit *fileEdit) {
+	dirty := func() bool {
+		m.rev.Get()
+		edit.state.Version()
+		return edit.state.Buffer.Modified()
+	}
+	ui.Row().Label("Editor file state").Style(s.MinHeight(38), s.NoShrink(true), s.Padding(4, 12), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(99), s.Background(func() s.Color {
+			if dirty() {
+				return m.tok("accentHoney")()
+			}
+			return m.tok("borderDefault")()
+		}))
+		ui.Text(func() string {
+			if dirty() {
+				return m.t("Unsaved changes")
+			}
+			return m.t("All changes saved")
+		}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+		m.textButtonDyn(m.tDyn("Save"), dirty, func() { m.saveDeckFile(path, false) }).Label(m.t("Save file")).
+			Disabled(func() bool { return !dirty() })
+	})
+	ui.Dynamic(func() {
+		m.read()
+		if edit.problem == "" {
+			return
+		}
+		ui.Row().Label("Save problem").Style(s.NoShrink(true), s.Padding(8, 12), s.Gap(8), s.Align(s.Center), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+			ui.Text(edit.problem).Style(m.metaText(), s.SingleLine(false), s.Grow(1), s.MinWidth(160), s.TextColor(m.tok("signalRed")))
+			if !edit.conflict {
+				return
+			}
+			m.textButtonDyn(m.tDyn("Reload from disk"), never, func() {
+				m.files.setEdit(path, nil)
+				delete(m.files.contents, path)
+				m.files.gen++
+				m.invalidateWorkspace()
+				m.refresh()
+			}).Label(m.t("Reload from disk"))
+			m.textButtonDyn(m.tDyn("Overwrite"), never, func() { m.saveDeckFile(path, true) }).Label(m.t("Overwrite the file on disk"))
+		})
+	})
+}
+
+// saveDeckFile writes the open edit of a file of the shown folder to disk and
+// reads what git makes of it.
+func (m *Model) saveDeckFile(path string, force bool) {
+	ws := m.ws
+	if ws == nil || ws.root == "" || ws.gone {
+		return
+	}
+	edit := ws.files.edit(path)
+	if edit == nil {
+		return
+	}
+	if err := ws.files.save(path, force); err != nil {
+		edit.conflict = errors.Is(err, workspace.ErrChangedOnDisk)
+		if edit.conflict {
+			edit.problem = m.t("This file changed on disk after you opened it, so it was not saved. Reload it and lose your edits, or overwrite what is on disk.")
+		} else {
+			edit.problem = m.tf("Could not save %s: %s", path, strings.TrimPrefix(err.Error(), "workspace: "))
+		}
+		m.refresh()
+		return
+	}
+	m.shell.Deck().SetFileContent(path, edit.disk)
+	m.status.Set(m.tf("Saved %s.", path))
+	if ws.files.diffPath == path {
+		m.selectDiffFor(ws, path)
+	}
+	m.invalidateWorkspaceFor(ws)
+	m.refresh()
+}
+
+// deckOpenExternally opens a file in the program the system keeps for it. Tests
+// replace it, so none opens a window on the desk of whoever runs them.
+var deckOpenExternally = workspace.OpenExternally
+
+// openDeckFileExternally opens one file of the shown folder outside Studio, off
+// the thread that draws the window.
+func (m *Model) openDeckFileExternally(path string) {
+	root := m.ws.root
+	m.status.Set("")
+	m.async(func() func() {
+		err := deckOpenExternally(root, path)
+		return func() {
+			if err != nil {
+				m.status.Set(m.tf("Could not open %s: %s", path, strings.TrimPrefix(err.Error(), "workspace: ")))
+			}
+		}
+	})
 }
 
 // workspaceImageView renders a native raster or SVG preview for a workspace

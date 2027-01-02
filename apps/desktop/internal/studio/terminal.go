@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
@@ -78,7 +80,35 @@ type terminalSession struct {
 	termKey   string
 	sessionID string
 	root      string
+	// tab numbers the terminal among the ones of its session, and shownAt is
+	// when the pane last turned to it, so a session comes back to the tab it
+	// was left on.
+	tab     int
+	shownAt uint64
+
+	// anchor and head are the ends of the selection, the cell the drag began on
+	// and the one it is at. selected is false while nothing is selected.
+	anchor, head workspace.CellPos
+	selected     bool
+	dragging     bool
+	// pasting is a paste of several lines that waits for a yes: the program did
+	// not ask for bracketed paste, so each line would run as it lands.
+	pasting string
+
+	// outbox holds what is on its way to the shell, in the order it was typed.
+	outbox  []outgoing
+	sending bool
 }
+
+// outgoing is one piece of input and the pseudo-terminal it is for.
+type outgoing struct {
+	pty  *daemonlink.PTY
+	data []byte
+}
+
+// maxInputFrame bounds one frame of input: a longer one is refused by the
+// daemon, which ends the terminal.
+const maxInputFrame = 16 << 10
 
 // termSize is the size of a terminal in cells.
 type termSize struct{ cols, rows int }
@@ -146,37 +176,124 @@ func (m *Model) terminalKey() string {
 	return "dir:" + m.ws.root
 }
 
-// Terminal reports the terminal of the open session, creating it on first use.
-func (m *Model) Terminal() *terminalSession {
+// terminalTabs lists the terminals of one session, or of one folder, in the
+// order they were opened.
+func (m *Model) terminalTabs(key string) []*terminalSession {
+	var tabs []*terminalSession
+	for _, t := range m.terms {
+		if t.termKey == key {
+			tabs = append(tabs, t)
+		}
+	}
+	slices.SortFunc(tabs, func(a, b *terminalSession) int { return a.tab - b.tab })
+	return tabs
+}
+
+// lastTerminal is the terminal of key the pane showed last, nil when it has none.
+func (m *Model) lastTerminal(key string) *terminalSession {
+	var last *terminalSession
+	for _, t := range m.terminalTabs(key) {
+		if last == nil || t.shownAt > last.shownAt {
+			last = t
+		}
+	}
+	return last
+}
+
+// showTerminal turns the pane to one terminal.
+func (m *Model) showTerminal(t *terminalSession) {
+	var newest uint64
+	for _, other := range m.terms {
+		newest = max(newest, other.shownAt)
+	}
+	t.shownAt = newest + 1
+	m.term = t
+}
+
+// addTerminal makes another terminal of the open session and turns to it.
+func (m *Model) addTerminal() *terminalSession {
 	key := m.terminalKey()
-	if m.term != nil && m.term.termKey == key {
-		return m.term
-	}
-	if t := m.terms[key]; t != nil {
-		m.term = t
-		return t
-	}
 	t := newTerminal(m)
-	t.termKey = key
-	t.root = m.ws.root
+	t.termKey, t.root, t.tab = key, m.ws.root, 1
+	if tabs := m.terminalTabs(key); len(tabs) > 0 {
+		t.tab = tabs[len(tabs)-1].tab + 1
+	}
 	if session, ok := m.selectedSession(); ok {
 		t.sessionID = session.ID
 	}
 	if m.terms == nil {
 		m.terms = map[string]*terminalSession{}
 	}
-	m.terms[key] = t
-	m.term = t
+	m.terms[t.mapKey()] = t
+	m.showTerminal(t)
 	return t
+}
+
+// mapKey is the key of the terminal among all terminals of the window.
+func (t *terminalSession) mapKey() string {
+	if t.tab <= 1 {
+		return t.termKey
+	}
+	return fmt.Sprintf("%s#%d", t.termKey, t.tab)
+}
+
+// Terminal reports the terminal of the open session, creating it on first use.
+func (m *Model) Terminal() *terminalSession {
+	key := m.terminalKey()
+	if m.term != nil && m.term.termKey == key {
+		return m.term
+	}
+	if t := m.lastTerminal(key); t != nil {
+		m.term = t
+		return t
+	}
+	return m.addTerminal()
 }
 
 // syncTerminal points the deck at the terminal of the open session without
 // creating one: a terminal the window opened before is shown again.
 func (m *Model) syncTerminal() {
-	if m.term != nil && m.term.termKey == m.terminalKey() {
+	key := m.terminalKey()
+	if m.term != nil && m.term.termKey == key {
 		return
 	}
-	m.term = m.terms[m.terminalKey()]
+	m.term = m.lastTerminal(key)
+}
+
+// terminalTabShown names the terminal the pane shows, for the key that remakes
+// the pane. It makes none.
+func (m *Model) terminalTabShown() string {
+	key, tab := m.terminalKey(), 1
+	if m.term != nil && m.term.termKey == key {
+		tab = m.term.tab
+	}
+	return fmt.Sprintf("%s#%d", key, tab)
+}
+
+// closeTerminalTab ends the shell of one terminal and takes its tab away. The
+// pane turns to the tab beside it; without one the terminal surface closes, and
+// opening it again starts a new shell.
+func (m *Model) closeTerminalTab(t *terminalSession) {
+	tabs := m.terminalTabs(t.termKey)
+	at := slices.Index(tabs, t)
+	if at < 0 {
+		return
+	}
+	t.close()
+	delete(m.terms, t.mapKey())
+	tabs = slices.Delete(tabs, at, at+1)
+	if m.term == t {
+		m.term = nil
+		if len(tabs) > 0 {
+			m.showTerminal(tabs[min(at, len(tabs)-1)])
+		}
+	}
+	m.act(func() error {
+		if len(tabs) > 0 {
+			return nil
+		}
+		return m.shell.Deck().CloseTab(deck.TabTerminal)
+	})
 }
 
 // closeAllTerminals detaches and closes every terminal of the window.
@@ -188,15 +305,14 @@ func (m *Model) closeAllTerminals() {
 	m.term = nil
 }
 
-// closeTerminalForSession detaches and closes the terminal of one session.
+// closeTerminalForSession detaches and closes every terminal of one session.
 func (m *Model) closeTerminalForSession(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	key := "session:" + sessionID
-	if t := m.terms[key]; t != nil {
+	for _, t := range m.terminalTabs("session:" + sessionID) {
 		t.close()
-		delete(m.terms, key)
+		delete(m.terms, t.mapKey())
 		if m.term == t {
 			m.term = nil
 		}
@@ -211,7 +327,7 @@ func (m *Model) terminalsDaemonLost() {
 	if m.term == nil {
 		return
 	}
-	if _, ok := m.terms[m.term.termKey]; !ok {
+	if _, ok := m.terms[m.term.mapKey()]; !ok {
 		m.term.daemonLost()
 	}
 }
@@ -468,15 +584,243 @@ func (t *terminalSession) changed() {
 	})
 }
 
-// write sends bytes to the shell.
+// write sends bytes to the shell, after everything sent before.
 func (t *terminalSession) write(data []byte) {
 	t.mu.Lock()
-	pty := t.pty
-	t.mu.Unlock()
-	if pty == nil || len(data) == 0 {
+	defer t.mu.Unlock()
+	if t.pty == nil || len(data) == 0 {
 		return
 	}
-	go func() { _ = pty.Write(data) }()
+	for len(data) > 0 {
+		size := min(len(data), maxInputFrame)
+		t.outbox = append(t.outbox, outgoing{pty: t.pty, data: data[:size:size]})
+		data = data[size:]
+	}
+	if !t.sending {
+		t.sending = true
+		go t.send()
+	}
+}
+
+// send empties the outbox, one frame at a time.
+func (t *terminalSession) send() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for len(t.outbox) > 0 {
+		next := t.outbox[0]
+		t.outbox = t.outbox[1:]
+		if next.pty != t.pty {
+			// The shell it was typed for is gone.
+			continue
+		}
+		t.mu.Unlock()
+		_ = next.pty.Write(next.data)
+		t.mu.Lock()
+	}
+	t.outbox, t.sending = nil, false
+}
+
+// selection is the selected text, in the order it reads.
+func (t *terminalSession) selection() string {
+	if !t.selected {
+		return ""
+	}
+	return t.screen.TextBetween(t.anchor, t.head)
+}
+
+// deselect drops the selection.
+func (t *terminalSession) deselect() {
+	t.selected, t.dragging = false, false
+}
+
+// copyText puts the selected text on the clipboard or, when whole is set and
+// nothing is selected, everything the terminal keeps. It reports whether there
+// was something to copy.
+func (t *terminalSession) copyText(whole bool) bool {
+	m := t.m
+	text := t.selection()
+	if text == "" && whole {
+		text = t.screen.AllText()
+	}
+	if text == "" {
+		if whole {
+			m.status.Set(m.t("There is no terminal text to copy."))
+		}
+		return false
+	}
+	if m.ctx == nil {
+		m.status.Set(m.t("Could not copy the terminal text: this window has no clipboard."))
+		return true
+	}
+	m.status.Set("")
+	m.ctx.WriteClipboardThen(text, func(err error) {
+		if err != nil {
+			m.status.Set(m.tf("Could not copy the terminal text: %s", err.Error()))
+			return
+		}
+		m.status.Set(m.t("Copied the terminal text to the clipboard."))
+	})
+	return true
+}
+
+// pasteClipboard types the text of the clipboard into the shell.
+func (t *terminalSession) pasteClipboard() {
+	if t.m.ctx == nil {
+		t.m.status.Set(t.m.t("Could not paste: this window has no clipboard."))
+		return
+	}
+	t.paste(t.m.ctx.Clipboard().Text())
+}
+
+// paste types text into the shell. Several lines for a program that did not ask
+// for bracketed paste wait for a yes, because each of them would run at once.
+func (t *terminalSession) paste(text string) {
+	text = workspace.CleanPaste(text)
+	if status, _ := t.Status(); text == "" || status != termRunning {
+		return
+	}
+	bracketed := t.screen.BracketedPaste()
+	if !bracketed && strings.Contains(text, "\n") {
+		t.pasting = text
+		t.changed()
+		return
+	}
+	t.sendPaste(text, bracketed)
+}
+
+// answerPaste sends or drops the paste that waits for a yes.
+func (t *terminalSession) answerPaste(send bool) {
+	text := t.pasting
+	t.pasting = ""
+	if send && text != "" {
+		t.sendPaste(text, t.screen.BracketedPaste())
+	}
+	t.changed()
+	t.el.Focus()
+}
+
+func (t *terminalSession) sendPaste(text string, bracketed bool) {
+	t.m.noteIntellectInput(intellect.FocusTerminal)
+	t.scroll = 0
+	t.deselect()
+	t.write(workspace.PasteBytes(text, bracketed))
+	t.el.Repaint()
+}
+
+// Command takes the commands of the Edit menu, which on macOS has Cmd+C and
+// Cmd+V before the terminal hears the keys.
+func (t *terminalSession) Command(name string, run bool) bool {
+	switch name {
+	case "copy":
+		if !t.selected {
+			return false
+		}
+		if run {
+			t.copyText(false)
+		}
+	case "paste":
+		if status, _ := t.Status(); status != termRunning {
+			return false
+		}
+		if run {
+			t.pasteClipboard()
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+// clipboardKey takes the keys that copy and paste. Ctrl+C copies only while
+// something is selected: without a selection it stays the interrupt.
+func (t *terminalSession) clipboardKey(k ui.KeyEvent) bool {
+	if k.Mods&ui.Cmd == 0 || k.Mods&ui.Alt != 0 {
+		return false
+	}
+	switch k.Key {
+	case ui.KeyV:
+		t.pasteClipboard()
+		return true
+	case ui.KeyC:
+		shifted := k.Mods&ui.Shift != 0
+		if !t.copyText(false) {
+			return shifted || ui.Cmd == ui.Super
+		}
+		if ui.Cmd == ui.Ctrl {
+			t.deselect()
+			t.el.Repaint()
+		}
+		return true
+	}
+	return false
+}
+
+// cellAt is the cell of the screen under a point of the pane.
+func (t *terminalSession) cellAt(x, y float32) workspace.CellPos {
+	cols, rows := t.screen.Size()
+	col := int((x - terminalPadding) / t.cellW)
+	row := int((y - terminalPadding) / t.cellH)
+	return workspace.CellPos{
+		Line: t.screen.TopLine(t.scroll) + min(max(row, 0), rows-1),
+		Col:  min(max(col, 0), cols-1),
+	}
+}
+
+// pointer selects text: a drag by cells, a double click a word, a triple click a
+// line.
+func (t *terminalSession) pointer(e ui.PointerEvent) {
+	if t.cellW <= 0 || t.cellH <= 0 || e.Button != 0 {
+		return
+	}
+	switch e.Kind {
+	case ui.PointerPress:
+		at := t.cellAt(e.X, e.Y)
+		switch {
+		case e.Clicks == 2:
+			t.anchor, t.head = t.screen.WordAt(at)
+			t.selected, t.dragging = true, false
+		case e.Clicks >= 3:
+			cols, _ := t.screen.Size()
+			t.anchor, t.head = workspace.CellPos{Line: at.Line}, workspace.CellPos{Line: at.Line, Col: cols - 1}
+			t.selected, t.dragging = true, false
+		default:
+			t.anchor, t.head = at, at
+			t.selected, t.dragging = false, true
+		}
+	case ui.PointerMove:
+		if !t.dragging {
+			return
+		}
+		if at := t.cellAt(e.X, e.Y); at != t.head {
+			t.head, t.selected = at, true
+		}
+	case ui.PointerRelease, ui.PointerCancel:
+		t.dragging = false
+		return
+	}
+	t.el.Repaint()
+}
+
+// paintSelection tints the selected cells of one row of the view.
+func (t *terminalSession) paintSelection(p *ui.Painter, pal *Palette, line, cols int, left, top float32) {
+	if !t.selected {
+		return
+	}
+	from, to := t.anchor, t.head
+	if to.Before(from) {
+		from, to = to, from
+	}
+	if line < from.Line || line > to.Line {
+		return
+	}
+	start, end := 0, cols
+	if line == from.Line {
+		start = from.Col
+	}
+	if line == to.Line {
+		end = to.Col + 1
+	}
+	p.Fill(ui.Rect{X: left + float32(start)*t.cellW, Y: top, W: float32(end-start) * t.cellW, H: t.cellH}, pal.Honey.Alpha(0.32), 0)
 }
 
 // daemonLost ends a shell whose daemon is gone: it ended with it.
@@ -501,6 +845,7 @@ func (t *terminalSession) close() {
 	pty := t.pty
 	t.pty, t.sizer = nil, nil
 	t.mu.Unlock()
+	t.pasting = ""
 	if pty != nil {
 		_ = pty.Close()
 	}
@@ -549,6 +894,7 @@ func (t *terminalSession) fit(r ui.Rect) {
 		return
 	}
 	t.screen.Resize(cols, rows)
+	t.deselect()
 	t.mu.Lock()
 	t.size = size
 	if t.sizer != nil {
@@ -569,8 +915,10 @@ func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
 	p.Fill(r, pal.Token("bgSurface"), 0)
 	rows := t.screen.View(t.scroll)
 	ox, oy := t.origin.X, t.origin.Y
+	first := t.screen.TopLine(t.scroll)
 	for y, row := range rows {
 		top := oy + float32(y)*t.cellH
+		t.paintSelection(p, pal, first+y, len(row), ox, top)
 		for _, span := range workspace.Spans(row) {
 			fg, bg := t.spanColors(pal, span)
 			x := ox + float32(span.Col)*t.cellW
@@ -673,6 +1021,7 @@ func (t *terminalSession) InsertText(text string, _ bool, _, _ int) {
 	t.composing = ""
 	t.mu.Unlock()
 	t.scroll = 0
+	t.deselect()
 	t.write([]byte(strings.ReplaceAll(text, "\n", "\r")))
 	t.el.Repaint()
 }
@@ -724,6 +1073,9 @@ func (t *terminalSession) key(k ui.KeyEvent) bool {
 	if t.Composing() != "" {
 		return false
 	}
+	if t.clipboardKey(k) {
+		return true
+	}
 	name := ""
 	switch k.Key {
 	case ui.KeyEnter:
@@ -774,6 +1126,7 @@ func (t *terminalSession) key(k ui.KeyEvent) bool {
 	// never has the terminal taken away from it.
 	t.m.noteIntellectInput(intellect.FocusTerminal)
 	t.scroll = 0
+	t.deselect()
 	t.write(data)
 	return true
 }
@@ -801,6 +1154,7 @@ func (m *Model) terminalPane() {
 	}
 	term := m.Terminal()
 	term.start()
+	m.terminalTabStrip()
 	if status, detail := term.Status(); status == termUnavailable {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(18), s.Gap(12)).Children(func() {
 			ui.Text(detail).Style(m.uiText(15, s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
@@ -816,7 +1170,76 @@ func (m *Model) terminalPane() {
 			m.refresh()
 		}).Label("Restart terminal")
 	})
+	m.pasteQuestion(term)
 	m.terminalCanvas(term)
+}
+
+// terminalTabStrip draws the terminals of the open session, with a control that
+// opens another one.
+func (m *Model) terminalTabStrip() {
+	ui.Row().Style(s.MinHeight(38), s.NoShrink(true), s.Align(s.Center), s.Padding(4, 10), s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		tabRow().Label("Terminal tabs").Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Align(s.Center), s.Overflow(s.ClipX)).Children(func() {
+			ui.Dynamic(func() {
+				m.read()
+				for _, t := range m.terminalTabs(m.terminalKey()) {
+					m.terminalTab(t, t == m.term)
+				}
+			})
+		})
+		m.iconButton("plus", m.t("New terminal tab"), never, func() {
+			m.addTerminal()
+			m.refresh()
+		})
+	})
+}
+
+// terminalTab draws one tab of the strip and the control that ends its shell.
+func (m *Model) terminalTab(t *terminalSession, active bool) {
+	name := m.tf("Terminal %d", t.tab)
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(name).Style(
+		s.Height(28), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
+		s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
+	).OnClick(func() {
+		m.showTerminal(t)
+		m.refresh()
+	})
+	insetRing(el)
+	color := "textSecondary"
+	if active {
+		color = "textPrimary"
+		el.Style(s.NoShrink(true), s.Background(m.tok("bgActive")))
+	} else {
+		m.hoverFill(el, cornerControl)
+	}
+	el.ContextMenu(func(menu *ui.Menu) {
+		menu.Item(m.t("Close tab")).OnClick(func() { m.closeTerminalTab(t) })
+	})
+	el.Children(func() {
+		m.iconView("terminal", 13, color)
+		ui.Text(name).Style(m.uiText(12, s.SingleLine(true), s.Shrink(1), s.MinWidth(0)), s.TextColor(m.tok(color)))
+		closeTab := asButton(ui.Row()).Label(m.tf("Close %s", name)).Tooltip(m.tf("Close %s", name)).Style(
+			s.Width(16), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		).OnClick(func() { m.closeTerminalTab(t) })
+		closeTab.Children(func() { m.iconView("close", 11, "textSecondary") })
+	})
+}
+
+// pasteQuestion asks about a paste of several lines the program would run one by
+// one.
+func (m *Model) pasteQuestion(term *terminalSession) {
+	ui.Dynamic(func() {
+		term.statusRev.Get()
+		if term.pasting == "" {
+			return
+		}
+		lines := strings.Count(strings.TrimRight(term.pasting, "\n"), "\n") + 1
+		ui.Row().Label("Paste question").Style(s.NoShrink(true), s.Padding(8, 12), s.Gap(8), s.Align(s.Center), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+			ui.Text(m.tf("Paste %d lines? The program in this terminal runs each line as it arrives.", lines)).Style(
+				m.metaText(), s.SingleLine(false), s.Grow(1), s.MinWidth(160), s.TextColor(m.tok("textPrimary")))
+			m.textButtonDyn(m.tDyn("Cancel"), never, func() { term.answerPaste(false) }).Label(m.t("Cancel paste"))
+			m.textButtonDyn(m.tDyn("Paste"), never, func() { term.answerPaste(true) }).Label(m.t("Paste all lines"))
+		})
+	})
 }
 
 // terminalStatusRow draws the status line of a terminal: what it runs, how
@@ -842,6 +1265,11 @@ func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 			cols, rows := term.screen.Size()
 			return fmt.Sprintf("%dx%d", cols, rows)
 		}).Style(m.terminalText(11), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		m.iconButton("copy", m.t("Copy the selection or all terminal text"), never, func() { term.copyText(true) })
+		m.textButtonDyn(m.tDyn("Paste"), never, func() {
+			term.pasteClipboard()
+			term.el.Focus()
+		}).Label(m.t("Paste into the terminal"))
 		trailing()
 	})
 }
@@ -899,6 +1327,7 @@ func (m *Model) terminalCanvas(term *terminalSession) {
 		if e.Kind == ui.PointerPress {
 			el.Focus()
 		}
+		term.pointer(e)
 	}).OnScroll(func(e ui.ScrollEvent) bool {
 		if term.cellH <= 0 {
 			return false

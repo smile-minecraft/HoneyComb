@@ -69,8 +69,14 @@ type wtFake struct {
 	// ptySizes holds the sizes each terminal was told, by the id of the
 	// terminal, in the order they arrived.
 	ptySizes map[string][]termSize
-	block    chan struct{}
-	blocked  chan struct{}
+	// ptyInput holds what each terminal was typed, by the id of the terminal.
+	ptyInput map[string]string
+	// copies and the two errors answer the worktree list, merge and discard.
+	copies     daemonlink.SessionWorktreeList
+	mergeErr   string
+	discardErr string
+	block      chan struct{}
+	blocked    chan struct{}
 
 	rev int
 }
@@ -319,6 +325,12 @@ func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
 			Cols, Rows int
 		}
 		if kind != websocket.MessageText || json.Unmarshal(data, &control) != nil || control.Type != "resize" {
+			f.mu.Lock()
+			if f.ptyInput == nil {
+				f.ptyInput = map[string]string{}
+			}
+			f.ptyInput[strings.TrimPrefix(r.URL.Path, "/pty/")] += string(data)
+			f.mu.Unlock()
 			continue
 		}
 		f.mu.Lock()
@@ -329,6 +341,13 @@ func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
 		f.ptySizes[id] = append(f.ptySizes[id], termSize{control.Cols, control.Rows})
 		f.mu.Unlock()
 	}
+}
+
+// typed is what one terminal was typed.
+func (f *wtFake) typed(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ptyInput[id]
 }
 
 // toldSizes lists the sizes one terminal was told, in the order they arrived.
@@ -395,6 +414,27 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 			out.Session = &info
 		}
 		return out, nil
+	case daemonlink.MethodSessionWorktreeList:
+		return f.copies, nil
+	case daemonlink.MethodSessionWorktreeMerge:
+		if f.mergeErr != "" {
+			return nil, &daemonlink.RPCError{Code: -32009, Message: f.mergeErr}
+		}
+		for i, entry := range f.copies.Worktrees {
+			if entry.SessionID == stringParam(params, "sessionId") {
+				f.copies.Worktrees[i].Ahead = 0
+				return daemonlink.SessionWorktreeMerge{SessionID: entry.SessionID, Branch: entry.Branch, Target: f.copies.Target, Commits: entry.Ahead}, nil
+			}
+		}
+		return nil, wtErr("no such copy")
+	case daemonlink.MethodSessionWorktreeDiscard:
+		if f.discardErr != "" {
+			return nil, &daemonlink.RPCError{Code: -32009, Message: f.discardErr}
+		}
+		f.copies.Worktrees = slices.DeleteFunc(slices.Clone(f.copies.Worktrees), func(entry daemonlink.SessionWorktreeEntry) bool {
+			return entry.SessionID == stringParam(params, "sessionId")
+		})
+		return daemonlink.SessionWorktreeDiscarded{SessionID: stringParam(params, "sessionId")}, nil
 	case "session.create":
 		time.Sleep(f.createDelay)
 		if f.createHook != nil {
