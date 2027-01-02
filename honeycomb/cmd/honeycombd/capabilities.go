@@ -706,15 +706,45 @@ func (s *capabilitiesStore) UpstreamSpecs() ([]protocol.MCPServerSpec, error) {
 	return specs, nil
 }
 
-// skillSources returns the skill folders the compiler indexes. A path is used
-// as it is written: nothing here expands a home folder or reads one.
+// skillsRoot reports the canonical skill store of this data directory. It sits
+// beside capabilities.json, so it is derived from the path of the document the
+// store already owns.
+func (s *capabilitiesStore) skillsRoot() string {
+	return filepath.Join(filepath.Dir(s.path), skillDirName)
+}
+
+// skillSourceKey normalizes one skill folder into the key the deduplication of
+// skillSources compares, so the same folder written two ways is indexed once.
+func skillSourceKey(path string) string {
+	cleaned := filepath.Clean(path)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		return abs
+	}
+	return cleaned
+}
+
+// skillSources returns the skill folders the compiler indexes: the canonical
+// store the daemon owns first, so a skill hc skill add wrote is indexed without
+// a restart, then every folder the capability document names. A folder listed
+// twice is indexed once. A path is used as it is written: nothing here expands a
+// home folder or reads one.
 func (s *capabilitiesStore) skillSources() []capbroker.SkillSource {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sources := make([]capbroker.SkillSource, 0, len(s.state.Skills.Paths))
+	sources := make([]capbroker.SkillSource, 0, len(s.state.Skills.Paths)+1)
+	seen := make(map[string]bool, len(s.state.Skills.Paths)+1)
+	add := func(path string) {
+		key := skillSourceKey(path)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		sources = append(sources, capbroker.SkillSource{Root: path, Layer: protocol.KnowledgeLayerGlobal})
+	}
+	add(s.skillsRoot())
 	for _, path := range s.state.Skills.Paths {
 		if path = strings.TrimSpace(path); path != "" {
-			sources = append(sources, capbroker.SkillSource{Root: path, Layer: protocol.KnowledgeLayerGlobal})
+			add(path)
 		}
 	}
 	return sources

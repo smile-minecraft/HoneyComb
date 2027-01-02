@@ -256,6 +256,11 @@ type Daemon struct {
 	// virtual MCP server as every other capability.
 	firewall   *capbroker.Firewall
 	virtualMCP *capbroker.VirtualMCP
+	// skillCompiler is the one compiler the virtual MCP serves
+	// honeycomb_skill_load from. A skill the daemon writes or removes through
+	// skill.upsert and skill.remove reloads it, so a new skill is loadable
+	// without a restart.
+	skillCompiler *capbroker.SkillCompiler
 	// mergeTrain is the one merge train of this computer: the queue every Lead
 	// agent enqueues its reviewed pull requests into, the policy it runs with and
 	// the cleanup of the working copies of the tasks whose pull requests landed.
@@ -607,11 +612,19 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err := capbroker.RegisterMergeTrainTools(firewall, mergeTrainBackend{d: d}); err != nil {
 		return nil, fmt.Errorf("honeycombd: register the merge train tools: %w", err)
 	}
+	// honeycomb_checkpoint posts the one line a running dispatch reports while it
+	// works. The daemon is the sink: the line joins the checkpoints of its
+	// dispatch and is published to every screen that shows the run, so the tool
+	// never writes the dispatch store itself.
+	if err := capbroker.RegisterCheckpointTool(firewall, d); err != nil {
+		return nil, fmt.Errorf("honeycombd: register the checkpoint tool: %w", err)
+	}
 	compiler := capbroker.NewSkillCompiler(d.capabilities.skillSources(), capbroker.WithBuiltinSkills(capbroker.DefaultBuiltinSkills()...))
 	virtualMCP, err := capbroker.NewVirtualMCP(firewall, compiler, capbroker.WithVirtualMCPGenUI(genuiRuntime))
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build virtual MCP server: %w", err)
 	}
+	d.skillCompiler = compiler
 	d.firewall = firewall
 	// One merge train per daemon, over the queue file of this data directory.
 	d.mergeTrain = newMergeTrainService(d)
