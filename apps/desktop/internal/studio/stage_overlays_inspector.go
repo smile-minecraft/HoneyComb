@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	studioboard "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/board"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -19,7 +20,7 @@ const inspectorCardWidth = 480
 // inspectorCardHeight is the tallest the details card grows. A record that asks
 // for more lines than that keeps them in the scrolling body of the card instead
 // of pushing its close control off the board.
-const inspectorCardHeight = 380
+const inspectorCardHeight = 460
 
 // The Inspector reads on one type scale and one spacing grid: a panel title,
 // body sized checklist demands, 8px between the blocks of the card and 4px
@@ -110,6 +111,7 @@ func (m *Model) openInspector(workID string) {
 	if workID == "" {
 		return
 	}
+	m.taskBoardExtras().editingWorkID.Set("")
 	m.inspectorWorkID.Set(workID)
 	// The card takes the keyboard focus with it, so Escape closes it on the
 	// frame it was opened.
@@ -119,6 +121,7 @@ func (m *Model) openInspector(workID string) {
 
 // clearInspector closes the Inspector overlay.
 func (m *Model) clearInspector() {
+	m.taskBoardExtras().editingWorkID.Set("")
 	if m.inspectorWorkID.Peek() == "" {
 		return
 	}
@@ -168,6 +171,8 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 			m.textButton("Close", func() bool { return false }, m.clearInspector).Label("Close inspector")
 		})
 		m.inspectorStatusRow(item)
+		m.inspectorActionRow(item)
+		m.inspectorEditForm(item)
 		m.inspectorStatusButtons(item)
 		ui.ScrollView().Label("Inspector body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorGap)).Children(func() {
@@ -187,6 +192,65 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 			})
 		})
 	})
+	m.taskCancelDialogView()
+}
+
+// inspectorActionRow draws the primary task actions in the Inspector: editing
+// title/description/priority, launching a conversation session seeded from the
+// task, and cancelling the task with confirmation.
+func (m *Model) inspectorActionRow(item protocol.WorkItem) {
+	extras := m.taskBoardExtras()
+	editing := extras.editingWorkID.Get() == item.ID
+	ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap), s.Wrap(true)).Children(func() {
+		m.textButtonDyn(m.tDyn("Edit"), func() bool { return editing }, func() {
+			if editing {
+				m.cancelEditTask()
+				return
+			}
+			m.beginEditTask(item)
+		}).Label("Edit task")
+		m.textButtonDyn(m.tDyn("Start session for task"), never, func() {
+			m.startSessionForTask(item)
+		}).Label("Start session for task")
+		if item.Status != protocol.WorkStatusCancelled && item.Status != protocol.WorkStatusDone {
+			m.textButtonDyn(m.tDyn("Cancel task"), never, func() {
+				m.askCancelTask(item)
+			}).Label("Cancel task")
+		}
+	})
+}
+
+// inspectorEditForm renders the inline edit fields when the user clicks Edit
+// inside the Inspector.
+func (m *Model) inspectorEditForm(item protocol.WorkItem) {
+	extras := m.taskBoardExtras()
+	if extras.editingWorkID.Get() != item.ID {
+		return
+	}
+	ui.Column().Label("Edit task form").Style(
+		s.Width(s.Fill), s.Padding(10), s.Gap(inspectorGap), s.Radius(cornerControl),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.TextInput(extras.editTitle).Placeholder(m.tDyn("Task title")).
+			OnSubmit(func() { m.saveTaskEdit(item.ID) }).
+			Label("Edit task title").Style(s.Width(s.Fill), s.MinWidth(0))
+		ui.TextInput(extras.editDescription).Placeholder(m.tDyn("Description (optional)")).
+			Label("Edit task description").Style(s.Width(s.Fill), s.MinWidth(0))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap), s.Wrap(true)).Children(func() {
+			for _, opt := range studioboard.PriorityOptions() {
+				p := opt
+				m.textButtonDyn(
+					m.tDyn(studioboard.PriorityTitle(p)),
+					func() bool { return studioboard.NormalizePriority(extras.editPriority.Get()) == p },
+					func() { extras.editPriority.Set(string(p)) },
+				).Label("Edit priority " + studioboard.PriorityTitle(p))
+			}
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap), s.Justify(s.End)).Children(func() {
+			m.textButton("Cancel", never, m.cancelEditTask).Label("Cancel task edit")
+			m.primaryButton("Save", func() { m.saveTaskEdit(item.ID) }).Label("Save task changes")
+		})
+	})
 }
 
 // inspectorStatusRow draws what the inspected card is, where it stands and how
@@ -204,6 +268,9 @@ func (m *Model) inspectorStatusRow(item protocol.WorkItem) {
 			word = "In review"
 		}
 		chips = append(chips, chip{m.t(word), inspectorStatusToken(item.Status)})
+	}
+	if word := inspectorWordLabel(string(item.Priority)); word != "" {
+		chips = append(chips, chip{m.t(word), inspectorPriorityToken(item.Priority)})
 	}
 	if word := inspectorWordLabel(string(item.Risk)); word != "" {
 		chips = append(chips, chip{m.t(word + " risk"), inspectorRiskToken(item.Risk)})
@@ -264,6 +331,18 @@ func inspectorStatusToken(status protocol.WorkStatus) string {
 	case protocol.WorkStatusBlocked:
 		return "signalRed"
 	case protocol.WorkStatusInProgress:
+		return string(stage.TokenHoney)
+	default:
+		return "textMuted"
+	}
+}
+
+// inspectorPriorityToken is the palette token for a task priority chip.
+func inspectorPriorityToken(priority protocol.Priority) string {
+	switch priority {
+	case protocol.PriorityUrgent:
+		return "signalRed"
+	case protocol.PriorityHigh:
 		return string(stage.TokenHoney)
 	default:
 		return "textMuted"

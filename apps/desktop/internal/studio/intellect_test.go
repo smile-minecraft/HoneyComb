@@ -141,6 +141,7 @@ func TestIntellectAutoFollowIsOffUntilTheUserSwitchesItOn(t *testing.T) {
 func TestIntellectAutoFollowOpensTheSurfaceTheFindingNames(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
 	click(t, tt, "Task Board")
+	click(t, tt, "Toggle usage drawer")
 	click(t, tt, "Auto-follow toggle")
 	if !model.Shell().Intellect().AutoFollow() {
 		t.Fatal("the automatic follow switch did not turn on")
@@ -334,6 +335,7 @@ func TestIntellectMuteSilencesEverySurface(t *testing.T) {
 	}
 
 	click(t, tt, "Task Board")
+	click(t, tt, "Toggle usage drawer")
 	click(t, tt, "Mute Intellect")
 	tt.Frame()
 	if !model.Shell().Intellect().Muted() {
@@ -666,7 +668,7 @@ func TestStageHintStaysInTheHeader(t *testing.T) {
 		t.Fatalf("the board shows no hint: %q", tt.Texts())
 	}
 	header, _ := tt.Find("Stage header")
-	buttons, _ := tt.Find("Auto-follow toggle")
+	buttons, _ := tt.Find("New task")
 	if hint.W <= 0 || hint.Y < header.Y || hint.Y+hint.H > header.Y+header.H || hint.X+hint.W > buttons.X {
 		t.Errorf("hint at %+v, want it inside the header %+v and left of %+v", hint, header, buttons)
 	}

@@ -76,6 +76,20 @@ func (e *engine) RegisterProject(ctx context.Context, in RegisterProjectInput) (
 	return projectFromStore(stored), nil
 }
 
+// RemoveProject unregisters a project from the database without touching any
+// files on disk.
+func (e *engine) RemoveProject(ctx context.Context, in RemoveProjectInput) (Project, error) {
+	projectID := strings.TrimSpace(in.ProjectID)
+	if projectID == "" {
+		return Project{}, fmt.Errorf("engine: project id is required")
+	}
+	removed, err := e.store.RemoveProject(ctx, projectID)
+	if err != nil {
+		return Project{}, err
+	}
+	return projectFromStore(removed), nil
+}
+
 // ListProjects returns every registered project.
 func (e *engine) ListProjects(ctx context.Context) ([]Project, error) {
 	stored, err := e.store.ListProjects(ctx)

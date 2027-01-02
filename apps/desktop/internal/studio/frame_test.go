@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
@@ -67,7 +68,7 @@ func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 					}
 				}
 				inOrder(header.X, "Deck")
-				buttons := []string{"Auto-follow toggle", "Mute Intellect", "Deck"}
+				buttons := []string{"Branch diff", "Toggle terminal", "Deck"}
 				model.act(func() error {
 					_, err := model.Shell().SelectChannel(sessionNamed(t, model, "theme-engine-review"))
 					if err != nil {
@@ -81,6 +82,12 @@ func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 					if !model.shell.DeckHidden() || header.X+header.W < width-1 {
 						t.Fatalf("conversation did not reclaim deck space: %+v", header)
 					}
+				}
+				if _, found := tt.Find("Auto-follow toggle"); found {
+					t.Fatal("conversation topbar should not render persistent Auto-follow toggle")
+				}
+				if _, found := tt.Find("Mute Intellect"); found {
+					t.Fatal("conversation topbar should not render persistent Mute Intellect toggle")
 				}
 				title := box(t, tt, "Stage title")
 				inOrder(title.X+title.W, buttons...)
@@ -300,5 +307,43 @@ func TestCompactBoardJumpsAndConversationDeckOverride(t *testing.T) {
 	click(t, tt, "Deck")
 	if model.shell.DeckHidden() {
 		t.Fatal("explicit deck expansion was ignored")
+	}
+}
+
+func TestTopbarBranchDiffAndTerminalShortcuts(t *testing.T) {
+	model, tt := sizedWindow(t, 1280, 800)
+	click(t, tt, "studio-native-app")
+	tt.Frame()
+	if !model.shell.DeckHidden() {
+		click(t, tt, "Deck")
+		tt.Frame()
+	}
+
+	// Clicking the branch/diff capsule expands the Deck and opens Diff mode.
+	click(t, tt, "Branch diff")
+	tt.Frame()
+	if model.shell.DeckHidden() {
+		t.Fatal("Branch diff pill did not expand the deck")
+	}
+	if got := model.shell.Deck().Active(); got != deck.TabEditor {
+		t.Fatalf("deck active tab = %q, want %q", got, deck.TabEditor)
+	}
+	if got := model.shell.Deck().Editor().Mode(); got != deck.EditorModeDiff {
+		t.Fatalf("editor mode = %q, want %q", got, deck.EditorModeDiff)
+	}
+
+	// Clicking the terminal shortcut switches to Terminal, and clicking again collapses Deck.
+	click(t, tt, "Toggle terminal")
+	tt.Frame()
+	if model.shell.DeckHidden() {
+		t.Fatal("Toggle terminal button hid the deck instead of opening Terminal")
+	}
+	if got := model.shell.Deck().Active(); got != deck.TabTerminal {
+		t.Fatalf("deck active tab = %q, want %q", got, deck.TabTerminal)
+	}
+	click(t, tt, "Toggle terminal")
+	tt.Frame()
+	if !model.shell.DeckHidden() {
+		t.Fatal("second click on Toggle terminal did not collapse the deck")
 	}
 }

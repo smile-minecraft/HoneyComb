@@ -970,3 +970,33 @@ func TestSessionStoreCloseFlushesTheTranscript(t *testing.T) {
 		t.Fatalf("Messages() = %+v, want the message that was flushed", messages)
 	}
 }
+
+func TestStudioProjectRemoveUnregistersOnlyAndEmitsEvent(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	root := projectFolder(t, "orchard")
+	sentinel := filepath.Join(root, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("intact"), 0o600); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+	var project engine.Project
+	call(t, started, client.MethodProjectRegister, map[string]string{"name": "orchard", "rootPath": root}, &project)
+
+	var removed client.ProjectRemoveResult
+	call(t, started, client.MethodProjectRemove, client.ProjectRemoveParams{ProjectID: project.ID}, &removed)
+	if !removed.OK || removed.ID != project.ID {
+		t.Fatalf("project.remove = %+v", removed)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("project.remove touched local file %q: %v", sentinel, err)
+	}
+	if !containsType(eventTypes(t, started, 0), eventProjectRemoved) {
+		t.Fatal("project.remove published no project.removed event")
+	}
+	var projects []engine.Project
+	call(t, started, client.MethodProjectList, nil, &projects)
+	for _, p := range projects {
+		if p.ID == project.ID {
+			t.Fatalf("removed project %q still returned by project.list", project.ID)
+		}
+	}
+}

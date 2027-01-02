@@ -55,6 +55,7 @@ type Engine interface {
 	EnsureDomain(ctx context.Context, in EnsureDomainInput) (Domain, error)
 	ListDomains(ctx context.Context) ([]Domain, error)
 	RegisterProject(ctx context.Context, in RegisterProjectInput) (Project, error)
+	RemoveProject(ctx context.Context, in RemoveProjectInput) (Project, error)
 	ListProjects(ctx context.Context) ([]Project, error)
 	RegisterWorktree(ctx context.Context, in RegisterWorktreeInput) (Worktree, error)
 

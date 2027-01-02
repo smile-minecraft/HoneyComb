@@ -87,6 +87,29 @@ func (l *Link) RegisterProject(ctx context.Context, name, root string) (Project,
 	return out, err
 }
 
+// RemoveProject unregisters a project from the daemon database without touching
+// any files on disk.
+func (l *Link) RemoveProject(ctx context.Context, projectID string) (ProjectRemoveResult, error) {
+	var out ProjectRemoveResult
+	err := l.Call(ctx, MethodProjectRemove, map[string]string{"projectId": projectID}, &out)
+	return out, err
+}
+
+// CreateWorkWithDetails creates one HiveWork task with optional description
+// (objective) and priority.
+func (l *Link) CreateWorkWithDetails(ctx context.Context, in WorkCreateInput) (Work, error) {
+	var out Work
+	err := l.Call(ctx, MethodWorkCreate, in, &out)
+	return out, err
+}
+
+// UpdateWork updates fields of an existing HiveWork item through work.update.
+func (l *Link) UpdateWork(ctx context.Context, in WorkUpdateInput) (Work, error) {
+	var out Work
+	err := l.Call(ctx, MethodWorkUpdate, in, &out)
+	return out, err
+}
+
 // CreateSession opens a session with one agent in a project.
 func (l *Link) CreateSession(ctx context.Context, projectID, title, agent string) (Session, error) {
 	return l.CreateSessionWithOptions(ctx, projectID, title, agent, nil)

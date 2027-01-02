@@ -5,7 +5,10 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
@@ -85,6 +88,127 @@ func (m *Model) addProject() {
 				}
 				return m.startNewSession()
 			})
+		}
+	})
+}
+
+// projectRemoveState holds the confirmation dialog state for unregistering one
+// project from the left rail without modifying struct Model.
+type projectRemoveState struct {
+	asking    *ui.Signal[bool]
+	projectID *ui.Signal[string]
+	name      *ui.Signal[string]
+	busy      bool
+}
+
+var (
+	projectRemoveMu    sync.Mutex
+	projectRemoveStore = map[*Model]*projectRemoveState{}
+)
+
+func (m *Model) projectRemoveDialog() *projectRemoveState {
+	projectRemoveMu.Lock()
+	defer projectRemoveMu.Unlock()
+	st, ok := projectRemoveStore[m]
+	if !ok {
+		st = &projectRemoveState{
+			asking:    ui.NewSignal(false),
+			projectID: ui.NewSignal(""),
+			name:      ui.NewSignal(""),
+		}
+		projectRemoveStore[m] = st
+	}
+	return st
+}
+
+// projectMenu fills the context menu of a project slot in the rail.
+func (m *Model) projectMenu(projectID, label string) func(*ui.Menu) {
+	return func(menu *ui.Menu) {
+		menu.Item(m.t("Remove project...")).Danger().OnClick(func() {
+			m.askRemoveProject(projectID, label)
+		})
+	}
+}
+
+// askRemoveProject opens the confirmation dialog for unregistering a project.
+func (m *Model) askRemoveProject(projectID, label string) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return
+	}
+	st := m.projectRemoveDialog()
+	st.projectID.Set(projectID)
+	name := strings.TrimSpace(label)
+	if name == "" {
+		name = projectID
+	}
+	st.name.Set(name)
+	st.asking.Set(true)
+}
+
+// projectRemoveDialogView mounts the two-step confirmation dialog for
+// unregistering a project. It explicitly states that local files are untouched.
+func (m *Model) projectRemoveDialogView() {
+	st := m.projectRemoveDialog()
+	ui.AlertDialog(st.asking, func() string {
+		return m.tf("Remove \"%s\"?", st.name.Get())
+	}, func() string {
+		return m.t("This only unregisters the project from HoneyComb. No local folders or source files on disk will be deleted.")
+	},
+		ui.AlertButton{Label: "Cancel"},
+		ui.AlertButton{Label: "Remove", Destructive: true, OnClick: func() {
+			m.removeProject(st.projectID.Peek())
+		}})
+}
+
+// removeProject unregisters projectID through project.remove and switches
+// safely to another registered project or to the empty state.
+func (m *Model) removeProject(projectID string) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return
+	}
+	if m.mode != ModeLive || m.live.link == nil {
+		m.status.Set(m.t(errNoDaemon.Error()))
+		return
+	}
+	st := m.projectRemoveDialog()
+	if st.busy {
+		return
+	}
+	st.busy = true
+	link := m.live.link
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		_, err := link.RemoveProject(ctx, projectID)
+		var snap daemonlink.Snapshot
+		var gen uint64
+		if err == nil {
+			gen = m.beginAccountsRead()
+			snap, err = link.Load(ctx)
+		}
+		return func() {
+			st.busy = false
+			if err != nil {
+				m.status.Set(m.tf("Could not remove the project: %s", reason(err)))
+				m.refresh()
+				return
+			}
+			m.act(func() error {
+				if err := m.applySnapshotAt(snap, gen); err != nil {
+					return err
+				}
+				if len(snap.Projects) == 0 {
+					m.projectRoot = ""
+					m.clearInspector()
+					m.closeTaskComposer()
+					_ = m.shell.StartConversation()
+				}
+				return nil
+			})
+			m.status.Set(m.t("Project removed from HoneyComb. Local files were not modified."))
+			m.refresh()
 		}
 	})
 }

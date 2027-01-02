@@ -29,6 +29,7 @@ import (
 // arrives, so every list stays live without polling.
 const (
 	eventProjectRegistered   = "project.registered"
+	eventProjectRemoved      = "project.removed"
 	eventWorkChanged         = "work.changed"
 	eventSessionCreated      = "session.created"
 	eventSessionRenamed      = "session.renamed"
@@ -101,6 +102,7 @@ func (d *Daemon) registerStudioMethods() error {
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectRegister:  d.handleProjectRegister,
+		client.MethodProjectRemove:    d.handleProjectRemove,
 		client.MethodWorkCreate:       d.handleWorkCreate,
 		client.MethodWorkUpdate:       d.handleWorkUpdate,
 		client.MethodSessionRename:    d.handleSessionRename,
@@ -293,6 +295,40 @@ func (d *Daemon) handleProjectRegister(ctx context.Context, params json.RawMessa
 	}
 	d.publish(eventProjectRegistered, map[string]string{"projectId": project.ID})
 	return project, nil
+}
+
+// handleProjectRemove answers project.remove on the trusted local socket only:
+// it unregisters the project from HiveWork without touching any files on disk.
+func (d *Daemon) handleProjectRemove(ctx context.Context, params json.RawMessage) (any, error) {
+	var p client.ProjectRemoveParams
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(p.ProjectID)
+	if id == "" {
+		id = strings.TrimSpace(p.ID)
+	}
+	if id == "" {
+		return nil, invalidParams("projectId is required")
+	}
+	hive, err := d.engine()
+	if err != nil {
+		return nil, err
+	}
+	removed, err := hive.RemoveProject(ctx, engine.RemoveProjectInput{ProjectID: id})
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return nil, notFound("project %q is not registered", id)
+		}
+		return nil, internalError(err)
+	}
+	d.publish(eventProjectRemoved, map[string]string{"projectId": removed.ID, "name": removed.Name})
+	return client.ProjectRemoveResult{
+		OK:       true,
+		ID:       removed.ID,
+		Name:     removed.Name,
+		RootPath: removed.RootPath,
+	}, nil
 }
 
 // freeProjectID picks the id of a project registered without one. A directory

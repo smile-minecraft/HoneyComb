@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -515,4 +516,63 @@ func decodePayload(t *testing.T, ev EventRecord) map[string]any {
 		t.Fatalf("decode payload %q: %v", ev.Payload, err)
 	}
 	return payload
+}
+
+func TestRemoveProjectUnregistersWithoutTouchingDisk(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := newEventTestStore(t)
+
+	rootDir := t.TempDir()
+	sentinel := rootDir + "/keep.txt"
+	if err := os.WriteFile(sentinel, []byte("do not delete"), 0o600); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+	dom, err := s.EnsureDomain(ctx, Domain{DomainID: "dom-rm", Slug: "rm", Name: "RM"})
+	if err != nil {
+		t.Fatalf("EnsureDomain: %v", err)
+	}
+	proj, err := s.RegisterProject(ctx, Project{
+		ProjectID: "proj-rm",
+		DomainID:  dom.DomainID,
+		CommonDir: rootDir + "/.git",
+		RootPath:  rootDir,
+		Name:      "rm-repo",
+	})
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+	stream, err := s.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+
+	removed, err := s.RemoveProject(ctx, proj.ProjectID)
+	if err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	if removed.ProjectID != proj.ProjectID {
+		t.Fatalf("removed.ProjectID = %q, want %q", removed.ProjectID, proj.ProjectID)
+	}
+	if _, err := s.GetProject(ctx, proj.ProjectID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetProject after remove = %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("RemoveProject touched disk file %q: %v", sentinel, err)
+	}
+	if _, err := s.RemoveProject(ctx, proj.ProjectID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second RemoveProject = %v, want ErrNotFound", err)
+	}
+	found := false
+	deadline := time.After(2 * time.Second)
+	for !found {
+		select {
+		case ev := <-stream:
+			if ev.Kind == EventProjectRemoved && ev.ProjectID == proj.ProjectID {
+				found = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q event for %q", EventProjectRemoved, proj.ProjectID)
+		}
+	}
 }

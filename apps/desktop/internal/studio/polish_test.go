@@ -38,7 +38,7 @@ func TestDesktopUIPolishAnnotations(t *testing.T) {
 		t.Fatalf("gap between Usage and docs-hub = %.1f, want <= 4", gap)
 	}
 
-	// 4. Hex Map header hides Auto-follow and Hints; Task Board still offers them.
+	// 4. Main topbar keeps Intellect toggles out of the header; secondary usage drawer holds them.
 	if _, found := tt.Find("Auto-follow toggle"); found {
 		t.Fatal("Hex Map header should not render Auto-follow toggle")
 	}
@@ -46,12 +46,20 @@ func TestDesktopUIPolishAnnotations(t *testing.T) {
 		t.Fatal("Hex Map header should not render Hints toggle")
 	}
 	click(t, tt, "Task Board")
+	if _, found := tt.Find("Auto-follow toggle"); found {
+		t.Fatal("Task Board header should not render persistent Auto-follow toggle")
+	}
+	if _, found := tt.Find("Mute Intellect"); found {
+		t.Fatal("Task Board header should not render persistent Hints toggle")
+	}
+	click(t, tt, "Toggle usage drawer")
 	if _, found := tt.Find("Auto-follow toggle"); !found {
-		t.Fatal("Task Board header should keep Auto-follow toggle")
+		t.Fatal("Usage drawer should expose Auto-follow toggle")
 	}
 	if _, found := tt.Find("Mute Intellect"); !found {
-		t.Fatal("Task Board header should keep Hints toggle")
+		t.Fatal("Usage drawer should expose Mute Intellect toggle")
 	}
+	click(t, tt, "Toggle usage drawer")
 
 	// 5. Inline file preview toggle uses vector chevron icons rather than Unicode glyphs.
 	// Return to Hex Map where the right-hand code deck is permitted.

@@ -26,6 +26,8 @@ func runProject(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	switch args[0] {
 	case "register":
 		return runProjectRegister(ctx, args[1:], stdout, stderr)
+	case "remove", "unregister":
+		return runProjectRemove(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return exitOK
@@ -116,6 +118,49 @@ func runProjectRegister(ctx context.Context, args []string, stdout, stderr io.Wr
 	fmt.Fprintf(writer, "domain\t%s\n", project.DomainID)
 	fmt.Fprintf(writer, "root\t%s\n", project.RootPath)
 	fmt.Fprintf(writer, "common\t%s\n", project.CommonDir)
+	if err := writer.Flush(); err != nil {
+		return fail(stderr, "write project: %v", err)
+	}
+	return exitOK
+}
+
+// runProjectRemove implements "hivework project remove" (and "unregister").
+// It removes the project record from the HiveWork database only and never
+// deletes or modifies files on disk.
+func runProjectRemove(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := newFlagSet("project remove", stderr)
+	db := flags.String("db", "", "path of the HiveWork database")
+	projectID := flags.String("id", "", "project identifier to unregister")
+	asJSON := flags.Bool("json", false, "print the removed project as JSON")
+	if code, ok := parseArgs(flags, args, stderr); !ok {
+		return code
+	}
+	id := strings.TrimSpace(*projectID)
+	if id == "" {
+		fmt.Fprintln(stderr, "hivework: project remove needs --id")
+		return exitUsage
+	}
+
+	eng, err := openEngine(ctx, databasePath(*db))
+	if err != nil {
+		return fail(stderr, "open database: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	removed, err := eng.RemoveProject(ctx, engine.RemoveProjectInput{ProjectID: id})
+	if err != nil {
+		return fail(stderr, "remove project: %v", err)
+	}
+	if *asJSON {
+		if err := printJSON(stdout, removed); err != nil {
+			return fail(stderr, "write project: %v", err)
+		}
+		return exitOK
+	}
+	writer := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(writer, "removed\t%s\n", removed.ID)
+	fmt.Fprintf(writer, "name\t%s\n", removed.Name)
+	fmt.Fprintf(writer, "root\t%s\n", removed.RootPath)
 	if err := writer.Flush(); err != nil {
 		return fail(stderr, "write project: %v", err)
 	}
