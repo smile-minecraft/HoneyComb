@@ -392,8 +392,8 @@ func (m *Model) activityStepDetails(key string, step protocol.TurnWorkStep, deck
 			}
 			m.stepCodeSection(heading, "", output, tone, workgroupOutputMaxHeight)
 		}
-		if diff := strings.TrimSpace(step.Diff); diff != "" {
-			m.stepDiffSection(key+":diff", diff, deckPath)
+		if strings.TrimSpace(step.Diff) != "" {
+			m.stepDiffSection(key+":diff", step.Diff, deckPath)
 		}
 	})
 }

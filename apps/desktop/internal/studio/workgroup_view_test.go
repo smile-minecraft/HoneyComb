@@ -244,7 +244,7 @@ func TestWorkGroupExpandableStepShowsInputOutputDiffCopyAndDeckLink(t *testing.T
 	}
 	tt.Frame()
 
-	diffText := "@@ -1,2 +1,3 @@\n-oldLine()\n+newLine()\n context()"
+	diffText := "@@ -1,2 +1,3 @@\n-oldLine()\n+newLine()\n context()\n"
 	longThought := "First line of deep reasoning about the refactor.\nSecond line with the complete plan that must not be cut off into half a sentence."
 	model.Shell().Stage().UpsertWorkGroup(protocol.TurnWorkGroup{
 		ID: "turn-expand", SessionID: demoGenUIConversationSession, TurnID: "turn-expand",
