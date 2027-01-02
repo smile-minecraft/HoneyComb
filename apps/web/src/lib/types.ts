@@ -247,6 +247,8 @@ export interface UIResolvedAction {
 export interface DeclarativeUINode {
   id?: string;
   type: string;
+  text?: string;
+  actionId?: string;
   props?: Record<string, unknown>;
   children?: DeclarativeUINode[];
 }

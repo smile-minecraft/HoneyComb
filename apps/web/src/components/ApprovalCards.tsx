@@ -18,16 +18,59 @@ interface ApprovalCardsProps {
   ) => Promise<void>;
 }
 
-function findApprovalNodeId(node: DeclarativeUINode | undefined): string {
-  if (!node) return 'root';
-  if (node.type === 'approval' && node.id) return node.id;
-  if (Array.isArray(node.children)) {
-    for (const child of node.children) {
-      const found = findApprovalNodeId(child);
-      if (found !== 'root') return found;
+interface ActionBinding {
+  nodeId: string;
+  approvalStatus?: string;
+}
+
+function collectActionBindings(
+  node: DeclarativeUINode | undefined,
+  out: Map<string, ActionBinding> = new Map(),
+): Map<string, ActionBinding> {
+  if (!node) return out;
+  const nodeId = node.id || 'root';
+  if (typeof node.actionId === 'string' && node.actionId.trim()) {
+    out.set(node.actionId.trim(), { nodeId });
+  }
+  if (node.type === 'approval' && node.props) {
+    const status =
+      typeof node.props.status === 'string'
+        ? node.props.status.trim().toLowerCase()
+        : undefined;
+    const approveId = node.props.approveActionId;
+    if (typeof approveId === 'string' && approveId.trim()) {
+      out.set(approveId.trim(), { nodeId, approvalStatus: status });
+    }
+    const rejectId = node.props.rejectActionId;
+    if (typeof rejectId === 'string' && rejectId.trim()) {
+      out.set(rejectId.trim(), { nodeId, approvalStatus: status });
     }
   }
-  return node.id || 'root';
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      collectActionBindings(child, out);
+    }
+  }
+  return out;
+}
+
+function collectSettledApprovalStatuses(
+  node: DeclarativeUINode | undefined,
+  out: string[] = [],
+): string[] {
+  if (!node) return out;
+  if (node.type === 'approval' && node.props && typeof node.props.status === 'string') {
+    const s = node.props.status.trim().toLowerCase();
+    if (s && s !== 'pending') {
+      out.push(s);
+    }
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      collectSettledApprovalStatuses(child, out);
+    }
+  }
+  return out;
 }
 
 function extractApprovalSummary(node: DeclarativeUINode | undefined): string {
@@ -87,13 +130,13 @@ export function ApprovalCards({
 
   async function handleArtifactAction(
     artifact: UIArtifact,
+    nodeId: string,
     action: UIResolvedAction,
   ) {
     const key = `art:${artifact.id}:${action.actionId}`;
     setBusyKey(key);
     setActionError(null);
     try {
-      const nodeId = findApprovalNodeId(artifact.tree);
       await onDispatchArtifactAction(artifact, nodeId, action);
     } catch (err) {
       setActionError(
@@ -210,9 +253,23 @@ export function ApprovalCards({
 
       {approvalArtifacts.map((artifact) => {
         const summary = extractApprovalSummary(artifact.tree);
-        const actions = (artifact.resolvedActions ?? []).filter(
-          (a) => a.target === 'approval_decision' || a.target === 'agent_reply',
-        );
+        const bindings = collectActionBindings(artifact.tree);
+        const settledStatuses = collectSettledApprovalStatuses(artifact.tree);
+        const actions = (artifact.resolvedActions ?? []).filter((a) => {
+          if (a.target !== 'approval_decision' && a.target !== 'agent_reply') {
+            return false;
+          }
+          const binding = bindings.get(a.actionId);
+          if (
+            binding?.approvalStatus &&
+            binding.approvalStatus !== 'pending'
+          ) {
+            return false;
+          }
+          return true;
+        });
+        const settledLabel =
+          settledStatuses.length > 0 ? settledStatuses[0] : null;
         return (
           <div
             key={artifact.id}
@@ -262,48 +319,78 @@ export function ApprovalCards({
                     {summary}
                   </p>
                 )}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {actions.map((action) => {
-                    const key = `art:${artifact.id}:${action.actionId}`;
-                    const label = action.label || action.actionId;
-                    const isReject = /reject|deny|cancel/i.test(
-                      action.actionId + ' ' + label,
-                    );
-                    const isApprove = /approve|accept|confirm/i.test(
-                      action.actionId + ' ' + label,
-                    );
-                    return (
-                      <button
-                        key={action.actionId}
-                        type="button"
-                        disabled={busyKey !== null}
-                        onClick={() => handleArtifactAction(artifact, action)}
-                        className="rounded-xl border px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
-                        style={
-                          isApprove
-                            ? {
-                                backgroundColor: 'var(--accent-honey)',
-                                borderColor: 'var(--accent-honey)',
-                                color: 'var(--accent-honey-contrast)',
-                              }
-                            : isReject
+                {settledLabel && actions.length === 0 ? (
+                  <div className="mt-3">
+                    <span
+                      data-testid={`artifact-settled-${artifact.id}`}
+                      className="inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold capitalize"
+                      style={
+                        settledLabel === 'approved'
+                          ? {
+                              backgroundColor: 'var(--status-success-soft)',
+                              borderColor: 'var(--status-success)',
+                              color: 'var(--status-success)',
+                            }
+                          : {
+                              backgroundColor: 'var(--signal-red-soft)',
+                              borderColor: 'var(--signal-red)',
+                              color: 'var(--signal-red)',
+                            }
+                      }
+                    >
+                      {settledLabel}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {actions.map((action) => {
+                      const key = `art:${artifact.id}:${action.actionId}`;
+                      const boundNodeId =
+                        bindings.get(action.actionId)?.nodeId ||
+                        artifact.tree?.id ||
+                        'root';
+                      const label = action.label || action.actionId;
+                      const isReject = /reject|deny|cancel/i.test(
+                        action.actionId + ' ' + label,
+                      );
+                      const isApprove = /approve|accept|confirm/i.test(
+                        action.actionId + ' ' + label,
+                      );
+                      return (
+                        <button
+                          key={action.actionId}
+                          type="button"
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            handleArtifactAction(artifact, boundNodeId, action)
+                          }
+                          className="rounded-xl border px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
+                          style={
+                            isApprove
                               ? {
-                                  backgroundColor: 'var(--signal-red-soft)',
-                                  borderColor: 'var(--signal-red)',
-                                  color: 'var(--text-primary)',
+                                  backgroundColor: 'var(--accent-honey)',
+                                  borderColor: 'var(--accent-honey)',
+                                  color: 'var(--accent-honey-contrast)',
                                 }
-                              : {
-                                  backgroundColor: 'var(--bg-elevated)',
-                                  borderColor: 'var(--border-default)',
-                                  color: 'var(--text-primary)',
-                                }
-                        }
-                      >
-                        {busyKey === key ? 'Applying...' : label}
-                      </button>
-                    );
-                  })}
-                </div>
+                              : isReject
+                                ? {
+                                    backgroundColor: 'var(--signal-red-soft)',
+                                    borderColor: 'var(--signal-red)',
+                                    color: 'var(--text-primary)',
+                                  }
+                                : {
+                                    backgroundColor: 'var(--bg-elevated)',
+                                    borderColor: 'var(--border-default)',
+                                    color: 'var(--text-primary)',
+                                  }
+                          }
+                        >
+                          {busyKey === key ? 'Applying...' : label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </div>
