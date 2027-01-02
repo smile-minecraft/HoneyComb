@@ -32,6 +32,7 @@ type taskBoardState struct {
 	editTitle       *ui.Signal[string]
 	editDescription *ui.Signal[string]
 	editPriority    *ui.Signal[string]
+	editVersion     int
 	cancelAsking    *ui.Signal[bool]
 	cancelWorkID    *ui.Signal[string]
 	cancelWorkTitle *ui.Signal[string]
@@ -311,6 +312,13 @@ func (m *Model) beginEditTask(item protocol.WorkItem) {
 	extras.editTitle.Set(item.Title)
 	extras.editDescription.Set(item.Objective)
 	extras.editPriority.Set(string(studioboard.NormalizePriority(string(item.Priority))))
+	extras.editVersion = 0
+	for _, work := range m.Snapshot().Work {
+		if work.WorkID == item.ID {
+			extras.editVersion = work.Version
+			break
+		}
+	}
 	extras.editingWorkID.Set(item.ID)
 	m.refresh()
 }
@@ -321,6 +329,7 @@ func (m *Model) cancelEditTask() {
 	if extras.editingWorkID.Peek() == "" {
 		return
 	}
+	extras.editVersion = 0
 	extras.editingWorkID.Set("")
 	m.refresh()
 }
@@ -351,10 +360,13 @@ func (m *Model) saveTaskEdit(workID string) {
 	if link == nil || m.taskSaving {
 		return
 	}
-	version, known := 0, false
+	version, known := extras.editVersion, false
 	for _, work := range m.Snapshot().Work {
 		if work.WorkID == workID {
-			version, known = work.Version, true
+			if version == 0 {
+				version = work.Version
+			}
+			known = true
 			break
 		}
 	}
