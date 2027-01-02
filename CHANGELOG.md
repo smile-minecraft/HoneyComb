@@ -6,6 +6,15 @@ All notable changes to HoneyComb are documented in this file.
 
 User-visible changes on `main` after `0.3.1`.
 
+### Changed
+
+- The README now documents desktop prerequisites for macOS, Windows, and Linux, including Windows WebView2 and Ubuntu 24.04+ with GTK 4.14 and WebKitGTK 6.0, and walks through starting Studio, opening a project, and running a first coding session.
+
+### Fixed
+
+- When the data directory makes the default daemon socket path too long, Studio, `honeycombd`, and `hc` now explain the platform limit and how to set a shorter `HONEYCOMB_SOCKET` without moving the data directory.
+- WorkBee sessions can start with HoneyComb's MCP tools and resume after a failed run using the current connection to those tools.
+
 ## [0.3.1] - 2027-01-01
 
 ### Added
