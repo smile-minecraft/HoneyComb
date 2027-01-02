@@ -2,6 +2,7 @@ import {
   GatewayRPCError,
   REMOTE_METHODS,
   RPC_ERROR_CODES,
+  type ACPAgentInfo,
   type GenUISnapshot,
   type GatewayEvent,
   type HealthResult,
@@ -13,6 +14,7 @@ import {
   type Session,
   type SessionMessage,
   type SessionState,
+  type SteerDeliveryMode,
   type ThemeState,
   type UIActionAck,
   type UIActionEvent,
@@ -152,10 +154,19 @@ export class GatewayClient {
     return Array.isArray(res) ? res : [];
   }
 
-  async createSession(projectId: string, title?: string): Promise<Session> {
+  async createSession(
+    projectId: string,
+    title?: string,
+    agent?: string,
+  ): Promise<Session> {
     const payload: Record<string, string> = { projectId };
     if (title && title.trim()) {
       payload.title = title.trim();
+    }
+    // An empty agent leaves the pick to the host, which is what a session
+    // opened without a catalog answer does.
+    if (agent && agent.trim()) {
+      payload.agent = agent.trim();
     }
     return this.call<Session>(REMOTE_METHODS.SESSION_CREATE, payload);
   }
@@ -192,9 +203,15 @@ export class GatewayClient {
     });
   }
 
-  async steerSession(sessionId: string, text: string, runId?: string): Promise<unknown> {
+  async steerSession(
+    sessionId: string,
+    text: string,
+    runId?: string,
+    mode?: SteerDeliveryMode,
+  ): Promise<unknown> {
     const params: Record<string, string> = { sessionId, text };
     if (runId) params.runId = runId;
+    if (mode) params.mode = mode;
     return this.call<unknown>(REMOTE_METHODS.SESSION_STEER, params);
   }
 
@@ -217,6 +234,24 @@ export class GatewayClient {
         choiceId,
       },
     );
+  }
+
+  // listAgents reads the agent catalog of the host (acp.list, in the paired
+  // device allow-list). A gateway that does not serve it answers with an empty
+  // catalog, so a new session simply falls back to the default agent.
+  async listAgents(): Promise<ACPAgentInfo[]> {
+    try {
+      const res = await this.call<ACPAgentInfo[] | null>(REMOTE_METHODS.ACP_LIST);
+      return Array.isArray(res) ? res : [];
+    } catch (err) {
+      if (
+        err instanceof GatewayRPCError &&
+        (err.isRefused || err.isNotFound || err.isMethodNotFound)
+      ) {
+        return [];
+      }
+      throw err;
+    }
   }
 
   async listWork(projectId?: string, limit = 10000): Promise<WorkItem[]> {

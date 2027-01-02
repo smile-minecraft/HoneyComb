@@ -246,6 +246,9 @@ test('desktop (1280x800): pairing, chat, code copy, draft preservation, kanban, 
   // Switch to Task Kanban Board & inspect card detail drawer.
   await page.getByTestId('nav-desktop-board').click();
   await expect(page.getByTestId('kanban-view')).toBeVisible();
+  await expect(page.getByTestId('kanban-readonly-notice')).toContainText(
+    'Read-only view on this device',
+  );
   await expect(page.getByTestId('kanban-col-in_progress')).toContainText(
     'Verify WebSocket first-frame auth handshake',
   );
@@ -319,6 +322,7 @@ test('mobile (390x844): pairing, responsive drawer, new session, kanban, zero ov
   await page.getByTestId('mobile-drawer-btn').click();
   await page.getByRole('button', { name: 'New' }).click();
   await expect(page.getByTestId('new-session-dialog')).toBeVisible();
+  await expect(page.getByTestId('new-session-agent-select')).toBeVisible();
   await page.getByTestId('new-session-title-input').fill('Mobile Quick Check');
   await page.getByTestId('confirm-new-session-btn').click();
   await expect(page.getByTestId('active-session-title')).toContainText(
@@ -387,6 +391,34 @@ test('streaming session.state updates and in-flight draft preservation', async (
             agentName: 'HoneyComb Lead',
             status: 'running',
             draft: streamingDraft,
+            turn: {
+              id: 'turn-live',
+              sessionId: seededSessionId,
+              title: 'Gateway audit',
+              status: 'running',
+              durationMs: 2400,
+              steps: [
+                {
+                  id: 'step-read',
+                  label: 'Read gateway client',
+                  toolName: 'read_file',
+                  status: 'completed',
+                  durationMs: 800,
+                  filePath: 'apps/web/src/lib/gateway.ts',
+                  input: '{"path":"apps/web/src/lib/gateway.ts"}',
+                  output: 'export class GatewayClient {}',
+                },
+                {
+                  id: 'step-patch',
+                  label: 'Patch gateway client',
+                  toolName: 'apply_patch',
+                  status: 'completed',
+                  durationMs: 1600,
+                  filePath: 'apps/web/src/lib/gateway.ts',
+                  diff: '@@ -1,1 +1,2 @@\n+const guarded = true;',
+                },
+              ],
+            },
           },
         }),
       });
@@ -420,6 +452,23 @@ test('streaming session.state updates and in-flight draft preservation', async (
   await expect(page.getByTestId('streaming-draft')).toContainText(
     'Live streaming chunk from session.state event',
   );
+
+  // The running turn renders as a collapsed work group whose steps open into
+  // their input, output and diff.
+  await expect(page.getByTestId('turn-work-group-toggle')).toContainText('2 steps');
+  await page.getByTestId('turn-work-group-toggle').click();
+  await expect(page.getByTestId('turn-work-step-list')).toBeVisible();
+  await page.getByTestId('turn-work-step-toggle-0').click();
+  await expect(page.getByTestId('turn-work-step-detail-0')).toContainText(
+    'export class GatewayClient {}',
+  );
+  await page.getByTestId('turn-work-step-toggle-1').click();
+  await expect(page.getByTestId('turn-work-step-detail-1')).toContainText(
+    'const guarded = true;',
+  );
+
+  // A running session offers the steering controls next to the composer.
+  await expect(page.getByTestId('chat-steer-hint')).toBeVisible();
 
   // Clear mock streaming state and verify newly typed draft survives an in-flight send.
   streamingDraft = '';
