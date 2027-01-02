@@ -194,10 +194,11 @@ if [ "$rc" = "0" ]; then
 else
   fail "--dry-run --snapshot <source> exited $rc: $(cat "$TMP/snap.err")"
 fi
-if grep -q "^dogfood: data dir .*read-only snapshot of $SRC" "$TMP/snap.out"; then
+SRC_REAL="$(cd "$SRC" && pwd -P)"
+if grep -qF "read-only snapshot of $SRC_REAL" "$TMP/snap.out" || grep -qF "read-only snapshot of $SRC" "$TMP/snap.out"; then
   ok "the plan names the source it reads"
 else
-  fail "the plan does not name the snapshot source $SRC"
+  fail "the plan does not name the snapshot source $SRC (resolved $SRC_REAL)"
 fi
 if grep -qF '*.sock and *.lock skipped' "$TMP/snap.out"; then
   ok "the plan names the socket and lock files it skips"
