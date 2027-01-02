@@ -67,16 +67,58 @@ func nameValues(values map[string]string) []mcpNameValue {
 	return out
 }
 
+// MCPDeliveryMode reports whether and how profile MCP servers were delivered to
+// the agent.
+type MCPDeliveryMode string
+
+const (
+	// MCPDeliveryNone reports that the profile declared no MCP servers.
+	MCPDeliveryNone MCPDeliveryMode = "none"
+	// MCPDeliveryPending reports that the profile declared MCP servers, no
+	// isolated config was written, and no session has opened yet.
+	MCPDeliveryPending MCPDeliveryMode = "pending"
+	// MCPDeliveryDynamic reports that MCP servers were sent in session/new or
+	// session/load over the ACP protocol.
+	MCPDeliveryDynamic MCPDeliveryMode = "dynamic"
+	// MCPDeliveryIsolatedConfig reports that MCP servers were written to a
+	// temporary file for a provider that explicitly supports
+	// HONEYCOMB_ACP_MCP_CONFIG.
+	MCPDeliveryIsolatedConfig MCPDeliveryMode = "isolated_config"
+	// MCPDeliveryUnsupported reports that the profile declared MCP servers,
+	// but the provider neither supports dynamic MCP nor declared support for
+	// an isolated MCP configuration file, so no MCP servers were mounted.
+	MCPDeliveryUnsupported MCPDeliveryMode = "unsupported"
+)
+
+// MCPDeliveryStatus describes how profile MCP servers were mounted on a client.
+type MCPDeliveryStatus struct {
+	Mode    MCPDeliveryMode
+	Mounted []string
+}
+
+// mcpServerNames returns the names of specs in order.
+func mcpServerNames(specs []protocol.MCPServerSpec) []string {
+	if len(specs) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	return names
+}
+
 // checkMCPTransports refuses a server the agent can not reach. Every agent
 // starts stdio servers; one that takes HTTP servers says so in its handshake.
 func (c *Client) checkMCPTransports() error {
 	handshake, _ := c.Handshake()
-	if !c.caps.SupportsDynamicMCP || handshake.AgentCapabilities.MCPCapabilities.HTTP {
+	caps := c.NegotiatedCapabilities()
+	if !caps.SupportsDynamicMCP || handshake.AgentCapabilities.MCPCapabilities.HTTP {
 		return nil
 	}
 	for _, spec := range c.profile.MCPServers {
 		if isHTTPServer(spec) {
-			return fmt.Errorf("%w: provider %q does not take MCP servers over HTTP, which %q needs", ErrUnsupported, c.caps.ID, spec.Name)
+			return fmt.Errorf("%w: provider %q does not take MCP servers over HTTP, which %q needs", ErrUnsupported, caps.ID, spec.Name)
 		}
 	}
 	return nil

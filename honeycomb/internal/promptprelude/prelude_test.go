@@ -73,10 +73,12 @@ func languageReminder(label string) string {
 
 func TestBuildLeadPrelude(t *testing.T) {
 	input := Input{
-		Role:        protocol.RunRoleLead,
-		Policy:      protocol.DefaultPromptInjectionPolicy(),
-		Concurrency: protocol.DefaultSwarmConcurrencyPolicy(),
-		Skills:      testSkills(),
+		Role:         protocol.RunRoleLead,
+		Policy:       protocol.DefaultPromptInjectionPolicy(),
+		Concurrency:  protocol.DefaultSwarmConcurrencyPolicy(),
+		Skills:       testSkills(),
+		HasCapBroker: true,
+		HasDispatch:  true,
 	}
 
 	result := Build(input)
@@ -171,9 +173,11 @@ func TestBuildLeadPrelude(t *testing.T) {
 
 func TestBuildSubagentPrelude(t *testing.T) {
 	lead := Build(Input{
-		Role:   protocol.RunRoleLead,
-		Policy: protocol.DefaultPromptInjectionPolicy(),
-		Skills: testSkills(),
+		Role:         protocol.RunRoleLead,
+		Policy:       protocol.DefaultPromptInjectionPolicy(),
+		Skills:       testSkills(),
+		HasCapBroker: true,
+		HasDispatch:  true,
 	})
 
 	for _, role := range []string{protocol.RunRoleWorker, protocol.RunRoleReviewer, protocol.RunRoleBot} {
@@ -622,9 +626,11 @@ func TestBuildSkillIndexBudget(t *testing.T) {
 	}
 
 	input := Input{
-		Role:   protocol.RunRoleLead,
-		Policy: protocol.DefaultPromptInjectionPolicy(),
-		Skills: capbroker.CompiledIndex{Manifests: manifests, Budget: capbroker.IndexTokenBudget},
+		Role:         protocol.RunRoleLead,
+		Policy:       protocol.DefaultPromptInjectionPolicy(),
+		Skills:       capbroker.CompiledIndex{Manifests: manifests, Budget: capbroker.IndexTokenBudget},
+		HasCapBroker: true,
+		HasDispatch:  true,
 	}
 	result := Build(input)
 
@@ -642,9 +648,11 @@ func TestBuildSkillIndexBudget(t *testing.T) {
 
 	t.Run("a catalog truncated upstream is reported", func(t *testing.T) {
 		upstream := Input{
-			Role:   protocol.RunRoleLead,
-			Policy: protocol.DefaultPromptInjectionPolicy(),
-			Skills: testSkills(),
+			Role:         protocol.RunRoleLead,
+			Policy:       protocol.DefaultPromptInjectionPolicy(),
+			Skills:       testSkills(),
+			HasCapBroker: true,
+			HasDispatch:  true,
 		}
 		upstream.Skills.Truncated = true
 
@@ -681,8 +689,9 @@ func TestBuildSkillIndexBudget(t *testing.T) {
 
 func TestBuildSkillLineSanitization(t *testing.T) {
 	input := Input{
-		Role:   protocol.RunRoleLead,
-		Policy: protocol.DefaultPromptInjectionPolicy(),
+		Role:         protocol.RunRoleLead,
+		Policy:       protocol.DefaultPromptInjectionPolicy(),
+		HasCapBroker: true,
 		Skills: capbroker.CompiledIndex{
 			Manifests: []protocol.SkillManifest{
 				{
@@ -754,4 +763,107 @@ func TestBuildDeterministic(t *testing.T) {
 	if input.Skills.Truncated {
 		t.Fatal("Build must not mutate the compiled catalog")
 	}
+}
+
+func TestBuildConditionalCapabilities(t *testing.T) {
+	t.Run("without cap broker or dispatch", func(t *testing.T) {
+		result := Build(Input{
+			Role:         protocol.RunRoleLead,
+			Policy:       protocol.DefaultPromptInjectionPolicy(),
+			Skills:       testSkills(),
+			HasCapBroker: false,
+			HasDispatch:  false,
+		})
+		requireContains(t, result.Text,
+			"## Role: lead",
+			"Verify from artifacts:",
+		)
+		requireAbsent(t, result.Text,
+			"hivework_",
+			"honeycomb_skill_load",
+			"honeycomb-swarm-decompose",
+			"honeycomb-lead-protocol",
+			"honeycomb-worker-protocol",
+			"honeycomb-verify-protocol",
+			"start_swarm_batch",
+			"wait_tasks",
+			"start_task",
+			"## Skill index",
+		)
+		if result.SkillCount != 0 {
+			t.Fatalf("SkillCount = %d, want 0 without cap broker", result.SkillCount)
+		}
+	})
+
+	t.Run("cap broker without dispatch", func(t *testing.T) {
+		result := Build(Input{
+			Role:         protocol.RunRoleLead,
+			Policy:       protocol.DefaultPromptInjectionPolicy(),
+			Skills:       testSkills(),
+			HasCapBroker: true,
+			HasDispatch:  false,
+		})
+		requireContains(t, result.Text,
+			"This session was launched through HoneyComb",
+			"`hivework_*`",
+			"Track tasks, decisions, and ready work with `hivework_*` tools.",
+			"## Skill index",
+		)
+		requireAbsent(t, result.Text,
+			"start_swarm_batch",
+			"wait_tasks",
+			"start_task",
+			"`honeycomb-lead-protocol`",
+			"honeycomb-swarm-decompose",
+		)
+		if result.SkillCount != 1 {
+			t.Fatalf("SkillCount = %d, want 1 with cap broker and dispatch off", result.SkillCount)
+		}
+	})
+
+	t.Run("dispatch without cap broker", func(t *testing.T) {
+		result := Build(Input{
+			Role:         protocol.RunRoleLead,
+			Policy:       protocol.DefaultPromptInjectionPolicy(),
+			Skills:       testSkills(),
+			HasCapBroker: false,
+			HasDispatch:  true,
+		})
+		requireContains(t, result.Text,
+			"start_swarm_batch",
+			"wait_tasks(mode: \"any\")",
+			"wait_tasks(mode: \"all\")",
+		)
+		requireAbsent(t, result.Text,
+			"hivework_",
+			"honeycomb_skill_load",
+			"honeycomb-swarm-decompose",
+			"honeycomb-lead-protocol",
+			"## Skill index",
+		)
+		if result.SkillCount != 0 {
+			t.Fatalf("SkillCount = %d, want 0 without cap broker", result.SkillCount)
+		}
+	})
+
+	t.Run("both cap broker and dispatch", func(t *testing.T) {
+		result := Build(Input{
+			Role:         protocol.RunRoleLead,
+			Policy:       protocol.DefaultPromptInjectionPolicy(),
+			Skills:       testSkills(),
+			HasCapBroker: true,
+			HasDispatch:  true,
+		})
+		requireContains(t, result.Text,
+			"This session was launched through HoneyComb",
+			"`hivework_*`",
+			"hivework_work_ready(disjointBatch: true)",
+			"start_swarm_batch",
+			"wait_tasks(mode: \"any\")",
+			"## Skill index",
+		)
+		if result.EstimatedTokens > LeadPreludeTokenBudget {
+			t.Fatalf("EstimatedTokens = %d, want at most %d", result.EstimatedTokens, LeadPreludeTokenBudget)
+		}
+	})
 }
