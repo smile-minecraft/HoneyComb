@@ -27,12 +27,12 @@ func TestDefaultMatrixProviders(t *testing.T) {
 	}{
 		{"claude", "Claude Code", "claude-agent-acp", true, false, true, true, true, "tool_use", protocol.StreamEventToolCall},
 		{"amp", "Amp", "amp-acp", true, false, true, true, true, "tool_execution", protocol.StreamEventToolCall},
-		{"antigravity", "Antigravity", "agy", true, false, false, true, false, "delegate", protocol.StreamEventSubagentReport},
+		{"antigravity", "Antigravity", "agy", true, false, true, true, true, "delegate", protocol.StreamEventSubagentReport},
 		{"opencode", "OpenCode", "opencode", true, false, true, true, false, "file.patch", protocol.StreamEventFileChange},
 		{"omp", "omp", "omp", true, false, true, true, true, "workspace.patch", protocol.StreamEventFileChange},
 		{"openclaw", "OpenClaw", "openclaw", true, false, false, true, false, "child_agent_report", protocol.StreamEventSubagentReport},
 		{"pi", "Pi", "pi-acp", false, false, false, false, true, "thinking_delta", protocol.StreamEventThinking},
-		{"codex", "Codex", "codex-acp", false, false, false, true, true, "apply_patch", protocol.StreamEventFileChange},
+		{"codex", "Codex", "codex-acp", false, false, true, true, true, "apply_patch", protocol.StreamEventFileChange},
 		{"workbee", "WorkBee", "workbee", true, true, true, true, true, "subagent.report", protocol.StreamEventSubagentReport},
 	}
 

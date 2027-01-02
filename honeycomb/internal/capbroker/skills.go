@@ -263,6 +263,30 @@ func (c *SkillCompiler) Scan() (ScanResult, error) {
 	return c.scanLocked(), nil
 }
 
+// SetSources replaces the directories the compiler indexes and marks the index
+// stale, so the next read rebuilds it from the new list. The list is copied, so
+// a caller that keeps changing its own slice never changes the compiler.
+func (c *SkillCompiler) SetSources(sources []SkillSource) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sources = append([]SkillSource(nil), sources...)
+	c.scanned = false
+}
+
+// Reload re-reads every source directory and rebuilds the in-memory index, so a
+// skill a host wrote or removed is served by the next load call without a
+// restart. The scan runs under the write lock, so a concurrent read waits for
+// the rebuilt index instead of reading a half-rebuilt one. Reload is safe on a
+// nil compiler: a host without one has nothing to re-index.
+func (c *SkillCompiler) Reload() ScanResult {
+	if c == nil {
+		return ScanResult{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.scanLocked()
+}
+
 func (c *SkillCompiler) scanLocked() ScanResult {
 	result := ScanResult{}
 	compiled := make([]*compiledSkill, 0, len(c.compiled)+len(c.builtins))

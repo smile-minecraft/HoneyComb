@@ -345,8 +345,8 @@ Authorization = "Bearer docs-capabilitiesTestHeader"
 		t.Fatal("the import lost lazy_load")
 	}
 	sources := store.skillSources()
-	if len(sources) != 1 || sources[0].Root != "/srv/honeycomb/skills" {
-		t.Fatalf("skillSources() = %+v, want the folder of the file", sources)
+	if len(sources) != 2 || sources[0].Root != filepath.Join(dir, skillDirName) || sources[1].Root != "/srv/honeycomb/skills" {
+		t.Fatalf("skillSources() = %+v, want the canonical store and then the folder of the file", sources)
 	}
 
 	// The unified store has a file of its own now, so the old one is not read

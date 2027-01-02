@@ -908,3 +908,151 @@ func TestTurnAggregatorConcurrentApplyAndSnapshot(t *testing.T) {
 		t.Fatalf("group failed validation: %v", err)
 	}
 }
+
+func TestTurnAggregatorPreservesStructuredToolInputAndOutput(t *testing.T) {
+	clock := newTestClock(time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC))
+	aggregator := NewTurnAggregator(clock.Now)
+
+	call := streamEvent("e1", 1, protocol.StreamEventToolCall, clock.Now())
+	call.ToolName = "bash"
+	call.ToolCallID = "call-1"
+	call.ToolInput = json.RawMessage(`{"command":"go test ./...","timeout":30}`)
+	if _, err := aggregator.Apply(call); err != nil {
+		t.Fatalf("Apply(call) error: %v", err)
+	}
+
+	clock.Advance(250 * time.Millisecond)
+	longOutput := strings.Repeat("line output 1234567890\n", 120) // > 2KB, > maxStepDetailRunes
+	result := streamEvent("e2", 2, protocol.StreamEventToolResult, clock.Now())
+	result.ToolName = "bash"
+	result.ToolCallID = "call-1"
+	result.ToolOutput = longOutput
+	result.IsError = true
+	group, err := aggregator.Apply(result)
+	if err != nil {
+		t.Fatalf("Apply(result) error: %v", err)
+	}
+	if len(group.Steps) != 1 {
+		t.Fatalf("steps = %d, want 1", len(group.Steps))
+	}
+	step := group.Steps[0]
+	if step.ToolName != "bash" {
+		t.Fatalf("ToolName = %q, want bash", step.ToolName)
+	}
+	wantInput := "{\n  \"command\": \"go test ./...\",\n  \"timeout\": 30\n}"
+	if step.Input != wantInput {
+		t.Fatalf("Input was lost or overwritten: got %q, want %q", step.Input, wantInput)
+	}
+	if step.Output != longOutput {
+		t.Fatalf("Output len = %d, want full %d bytes", len(step.Output), len(longOutput))
+	}
+	if !step.IsError || step.Status != protocol.TurnStatusFailed {
+		t.Fatalf("IsError/Status = (%v, %q), want (true, failed)", step.IsError, step.Status)
+	}
+	if len(step.Detail) > maxStepDetailRunes {
+		t.Fatalf("Detail len = %d, want <= %d", len(step.Detail), maxStepDetailRunes)
+	}
+}
+
+func TestTurnAggregatorPreservesFileDiffAndThinkingOutput(t *testing.T) {
+	clock := newTestClock(time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC))
+	aggregator := NewTurnAggregator(clock.Now)
+
+	part1 := strings.Repeat("reasoning part one ", 80)
+	part2 := strings.Repeat("reasoning part two ", 80)
+	t1 := streamEvent("e1", 1, protocol.StreamEventThinking, clock.Now())
+	t1.Text = part1
+	t2 := streamEvent("e2", 2, protocol.StreamEventThinking, clock.Now())
+	t2.Text = part2
+	if _, err := aggregator.Apply(t1); err != nil {
+		t.Fatalf("Apply(t1) error: %v", err)
+	}
+	if _, err := aggregator.Apply(t2); err != nil {
+		t.Fatalf("Apply(t2) error: %v", err)
+	}
+
+	fullDiff := "--- a/foo.go\n+++ b/foo.go\n@@ -1,2 +1,4 @@\n" + strings.Repeat("+added line\n", 150)
+	fc := streamEvent("e3", 3, protocol.StreamEventFileChange, clock.Now())
+	fc.FilePath = "foo.go"
+	fc.DiffSummary = fullDiff
+	group, err := aggregator.Apply(fc)
+	if err != nil {
+		t.Fatalf("Apply(fc) error: %v", err)
+	}
+	if len(group.Steps) != 2 {
+		t.Fatalf("steps = %d, want 2", len(group.Steps))
+	}
+	thinking := group.Steps[0]
+	if thinking.Output != part1+part2 {
+		t.Fatalf("thinking Output len = %d, want %d", len(thinking.Output), len(part1+part2))
+	}
+	if len(thinking.Detail) > maxStepDetailRunes {
+		t.Fatalf("thinking Detail len = %d, want <= %d", len(thinking.Detail), maxStepDetailRunes)
+	}
+	fileStep := group.Steps[1]
+	if fileStep.Diff != fullDiff {
+		t.Fatalf("fileStep Diff len = %d, want %d", len(fileStep.Diff), len(fullDiff))
+	}
+	if len(fileStep.Detail) > maxStepDetailRunes {
+		t.Fatalf("fileStep Detail len = %d, want <= %d", len(fileStep.Detail), maxStepDetailRunes)
+	}
+}
+
+func TestTurnAggregatorTruncatesOversizedStructuredPayloads(t *testing.T) {
+	clock := newTestClock(time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC))
+	aggregator := NewTurnAggregator(clock.Now)
+
+	hugeInputVal := strings.Repeat("你", maxStepInputBytes) // multibyte UTF-8 exceeding 32KB
+	rawInput, err := json.Marshal(map[string]string{"payload": hugeInputVal})
+	if err != nil {
+		t.Fatalf("marshal huge input: %v", err)
+	}
+	call := streamEvent("e1", 1, protocol.StreamEventToolCall, clock.Now())
+	call.ToolName = "write"
+	call.ToolCallID = "call-big"
+	call.ToolInput = rawInput
+	if _, err := aggregator.Apply(call); err != nil {
+		t.Fatalf("Apply(call) error: %v", err)
+	}
+
+	result := streamEvent("e2", 2, protocol.StreamEventToolResult, clock.Now())
+	result.ToolName = "write"
+	result.ToolCallID = "call-big"
+	result.ToolOutput = strings.Repeat("out", maxStepOutputBytes)
+	if _, err := aggregator.Apply(result); err != nil {
+		t.Fatalf("Apply(result) error: %v", err)
+	}
+
+	fc := streamEvent("e3", 3, protocol.StreamEventFileChange, clock.Now())
+	fc.FilePath = "big.go"
+	fc.Text = strings.Repeat("+diff\n", maxStepDiffBytes)
+	if _, err := aggregator.Apply(fc); err != nil {
+		t.Fatalf("Apply(fc) error: %v", err)
+	}
+
+	th := streamEvent("e4", 4, protocol.StreamEventThinking, clock.Now())
+	th.Text = strings.Repeat("思", maxStepThinkingBytes)
+	group, err := aggregator.Apply(th)
+	if err != nil {
+		t.Fatalf("Apply(th) error: %v", err)
+	}
+
+	toolStep := group.Steps[0]
+	if len(toolStep.Input) > maxStepInputBytes || !strings.HasSuffix(toolStep.Input, stepTruncatedMarker) {
+		t.Fatalf("tool Input not safely truncated: len=%d suffix=%v", len(toolStep.Input), strings.HasSuffix(toolStep.Input, stepTruncatedMarker))
+	}
+	if len(toolStep.Output) > maxStepOutputBytes || !strings.HasSuffix(toolStep.Output, stepTruncatedMarker) {
+		t.Fatalf("tool Output not safely truncated: len=%d suffix=%v", len(toolStep.Output), strings.HasSuffix(toolStep.Output, stepTruncatedMarker))
+	}
+	diffStep := group.Steps[1]
+	if len(diffStep.Diff) > maxStepDiffBytes || !strings.HasSuffix(diffStep.Diff, stepTruncatedMarker) {
+		t.Fatalf("file Diff not safely truncated: len=%d suffix=%v", len(diffStep.Diff), strings.HasSuffix(diffStep.Diff, stepTruncatedMarker))
+	}
+	thinkStep := group.Steps[2]
+	if len(thinkStep.Output) > maxStepThinkingBytes || !strings.HasSuffix(thinkStep.Output, stepTruncatedMarker) {
+		t.Fatalf("thinking Output not safely truncated: len=%d suffix=%v", len(thinkStep.Output), strings.HasSuffix(thinkStep.Output, stepTruncatedMarker))
+	}
+	if err := group.Validate(); err != nil {
+		t.Fatalf("group failed validation: %v", err)
+	}
+}

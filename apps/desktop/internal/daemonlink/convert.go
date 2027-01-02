@@ -283,7 +283,7 @@ func HexMapWithSessions(works []Work, sessions []Session, projectID string, now 
 	for i, task := range tasks {
 		state := tileState(task.Status)
 		tile := protocol.HexTile{Coord: coords[len(live)+i], WorkID: task.WorkID, ShortTitle: shortTitle(task.Title), State: state}
-		tile.Bee = beeFor(task, state, now)
+		tile.Bee = beeFor(task, state, live, now)
 		snap.Tiles = append(snap.Tiles, tile)
 	}
 	return snap, true
@@ -498,8 +498,12 @@ func tileState(status string) protocol.HexTileState {
 	}
 }
 
-// beeFor builds the bee that works a tile, or nil when nobody does.
-func beeFor(task Work, state protocol.HexTileState, now time.Time) *protocol.WorkBeeInstance {
+// beeFor builds the bee that works a tile, or nil when nobody does. A task
+// that still says in progress is only drawn as a bee at work while the session
+// it names is in the live sessions and is running: a row a closed session left
+// behind is a ghost, and the map shows it waiting to be picked up again instead
+// of a bee that keeps coding with nobody behind it.
+func beeFor(task Work, state protocol.HexTileState, sessions []Session, now time.Time) *protocol.WorkBeeInstance {
 	owner := strings.TrimSpace(task.Owner)
 	if owner == "" {
 		return nil
@@ -510,6 +514,11 @@ func beeFor(task Work, state protocol.HexTileState, now time.Time) *protocol.Wor
 	}
 	switch state {
 	case protocol.HexTileInProgress:
+		if !taskRunning(task, sessions) {
+			bee.Role, bee.Variant, bee.Status = protocol.RunRoleWorker, protocol.BeeVisualHaltedGray, protocol.WorkBeeStatusPaused
+			bee.CurrentStep, bee.Action = "Waiting for a session", "waiting"
+			return bee
+		}
 		bee.Role, bee.Variant, bee.Status, bee.CurrentStep, bee.Action = protocol.RunRoleWorker, protocol.BeeVisualWorkerAmber, protocol.WorkBeeStatusRunning, "Working on "+task.Title, "coding"
 	case protocol.HexTileReview:
 		bee.Role, bee.Variant, bee.Status, bee.CurrentStep, bee.Action = protocol.RunRoleReviewer, protocol.BeeVisualReviewerBlue, protocol.WorkBeeStatusReviewing, "Waiting for review", "inspecting"
@@ -519,6 +528,23 @@ func beeFor(task Work, state protocol.HexTileState, now time.Time) *protocol.Wor
 		return nil
 	}
 	return bee
+}
+
+// taskRunning reports whether a task is really being worked on: the session it
+// names is one of the live sessions and it is running. A task whose session is
+// gone, and a task that names no session at all, is only a database row that
+// still says in progress, and no bee is executing it.
+func taskRunning(task Work, sessions []Session) bool {
+	id := strings.TrimSpace(task.WorkerSessionID)
+	if id == "" {
+		return false
+	}
+	for _, session := range sessions {
+		if session.ID == id {
+			return session.Running
+		}
+	}
+	return false
 }
 
 // shortTitle trims a title to what fits on a hex tile.
