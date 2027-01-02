@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // newBoundedStore builds a store with its own data directory and a session
@@ -291,5 +293,170 @@ func TestSessionStoreEvictionStaysConsistentUnderLoad(t *testing.T) {
 	store.trim("")
 	if got := store.size(); got > limit {
 		t.Fatalf("in-memory sessions after trimming = %d, want at most %d", got, limit)
+	}
+}
+
+func TestSessionSnapshotDeepCopiesMCPServers(t *testing.T) {
+	created := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	updated := created.Add(5 * time.Minute)
+	initialServers := []protocol.MCPServerSpec{
+		{
+			Name:    "srv",
+			Command: "srv-bin",
+			Args:    []string{"--a", "--b"},
+			Scopes:  []string{"read"},
+			Env:     map[string]string{"K": "v1"},
+			Headers: map[string]string{"H": "h1"},
+		},
+	}
+
+	session := newSessionState(SessionSnapshot{
+		SessionID:  "session-deep",
+		MCPServers: initialServers,
+		CreatedAt:  created,
+		UpdatedAt:  created,
+	})
+
+	// Mutating caller slice/maps after newSessionState must not affect session.
+	initialServers[0].Args[0] = "mutated"
+	initialServers[0].Scopes[0] = "mutated"
+	initialServers[0].Env["K"] = "mutated"
+	initialServers[0].Headers["H"] = "mutated"
+
+	snap1 := session.Snapshot()
+	if snap1.MCPServers[0].Args[0] != "--a" || snap1.MCPServers[0].Scopes[0] != "read" ||
+		snap1.MCPServers[0].Env["K"] != "v1" || snap1.MCPServers[0].Headers["H"] != "h1" {
+		t.Fatalf("newSessionState did not deep copy MCPServers: %+v", snap1.MCPServers)
+	}
+
+	// Mutating Snapshot() result must not affect session.
+	snap1.MCPServers[0].Args[0] = "snap-mutated"
+	snap1.MCPServers[0].Env["K"] = "snap-mutated"
+	snap1.MCPServers[0].Headers["H"] = "snap-mutated"
+
+	snap2 := session.Snapshot()
+	if snap2.MCPServers[0].Args[0] != "--a" || snap2.MCPServers[0].Env["K"] != "v1" || snap2.MCPServers[0].Headers["H"] != "h1" {
+		t.Fatalf("Snapshot() shared mutable MCPServers references: %+v", snap2.MCPServers)
+	}
+
+	// setMCPServers deep copies input and updates UpdatedAt.
+	nextServers := []protocol.MCPServerSpec{
+		{
+			Name:    "srv2",
+			Command: "srv2-bin",
+			Args:    []string{"--x"},
+			Env:     map[string]string{"E": "1"},
+			Headers: map[string]string{"X": "2"},
+		},
+	}
+	returned := session.setMCPServers(nextServers, updated)
+	nextServers[0].Args[0] = "caller-mutated"
+	nextServers[0].Env["E"] = "caller-mutated"
+	nextServers[0].Headers["X"] = "caller-mutated"
+	returned.MCPServers[0].Env["E"] = "returned-mutated"
+
+	snap3 := session.Snapshot()
+	if !snap3.UpdatedAt.Equal(updated) {
+		t.Fatalf("setMCPServers UpdatedAt = %v, want %v", snap3.UpdatedAt, updated)
+	}
+	if snap3.MCPServers[0].Args[0] != "--x" || snap3.MCPServers[0].Env["E"] != "1" || snap3.MCPServers[0].Headers["X"] != "2" {
+		t.Fatalf("setMCPServers shared mutable references: %+v", snap3.MCPServers)
+	}
+
+	// buildRunSpec deep copies MCPServers from the snapshot.
+	srv := &Server{}
+	spec := srv.buildRunSpec(snap3, "hello", "run-1", "session-deep", nil)
+	spec.MCPServers[0].Args[0] = "run-mutated"
+	spec.MCPServers[0].Env["E"] = "run-mutated"
+	spec.MCPServers[0].Headers["X"] = "run-mutated"
+	if snap3.MCPServers[0].Args[0] != "--x" || snap3.MCPServers[0].Env["E"] != "1" || snap3.MCPServers[0].Headers["X"] != "2" {
+		t.Fatalf("buildRunSpec shared mutable references with snapshot: %+v", snap3.MCPServers)
+	}
+}
+
+func TestSessionStoreConcurrentSaveAndMCPUpdateRace(t *testing.T) {
+	store := newBoundedStore(t, 10)
+	session := sessionWithID("session-race")
+	session.setMCPServers([]protocol.MCPServerSpec{
+		{
+			Name:    "srv",
+			Command: "srv-bin",
+			Args:    []string{"--init"},
+			Env:     map[string]string{"KEY": "init"},
+			Headers: map[string]string{"X-Key": "init"},
+		},
+	}, time.Now())
+	store.add(session)
+	if err := store.save(session); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+
+	const iterations = 40
+	var wg sync.WaitGroup
+	wg.Add(3)
+
+	// Goroutine 1: repeatedly updates MCP servers and saves (simulating session/load).
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			session.setMCPServers([]protocol.MCPServerSpec{
+				{
+					Name:    "srv",
+					Command: "srv-bin",
+					Args:    []string{fmt.Sprintf("--iter=%d", i)},
+					Env:     map[string]string{"KEY": fmt.Sprintf("v-%d", i)},
+					Headers: map[string]string{"X-Key": fmt.Sprintf("h-%d", i)},
+				},
+			}, time.Now())
+			if err := store.save(session); err != nil {
+				t.Errorf("save after setMCPServers: %v", err)
+			}
+		}
+	}()
+
+	// Goroutine 2: repeatedly appends turns and saves (simulating prompt completion).
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			session.appendTurn(Turn{
+				Prompt: fmt.Sprintf("turn-%d", i),
+				RunID:  fmt.Sprintf("run-%d", i),
+				State:  "completed",
+			}, time.Now())
+			if err := store.save(session); err != nil {
+				t.Errorf("save after appendTurn: %v", err)
+			}
+		}
+	}()
+
+	// Goroutine 3: reads snapshots and mutates its own copies to expose any shared references under -race.
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			snap := session.Snapshot()
+			if len(snap.MCPServers) > 0 {
+				snap.MCPServers[0].Args[0] = "reader-mutated"
+				snap.MCPServers[0].Env["KEY"] = "reader-mutated"
+				snap.MCPServers[0].Headers["X-Key"] = "reader-mutated"
+			}
+		}
+	}()
+
+	wg.Wait()
+
+	// Evict from memory and reload from disk: disk must reflect all turns and the final MCP update.
+	if !store.evict("session-race") {
+		t.Fatal("evict failed")
+	}
+	reloaded, err := store.load("session-race")
+	if err != nil {
+		t.Fatalf("reload from disk: %v", err)
+	}
+	got := reloaded.Snapshot()
+	if len(got.Turns) != iterations {
+		t.Fatalf("reloaded turns = %d, want %d (older snapshot overwrote newer state)", len(got.Turns), iterations)
+	}
+	if len(got.MCPServers) != 1 || got.MCPServers[0].Env["KEY"] != fmt.Sprintf("v-%d", iterations-1) {
+		t.Fatalf("reloaded MCPServers = %+v, want final iteration value", got.MCPServers)
 	}
 }
