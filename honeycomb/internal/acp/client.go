@@ -402,6 +402,8 @@ type Client struct {
 	mcpMu         sync.Mutex
 	mcpDir        string
 	mcpConfigPath string
+	mcpDelivery   MCPDeliveryMode
+	mcpMounted    []string
 
 	turnSeq  atomic.Int64
 	turnMu   sync.Mutex
@@ -556,24 +558,30 @@ func newClient(caps ProviderCapabilities, profile AgentProfile, opts ...Option) 
 		cfg.resolvedEnv = resolved
 	}
 	capsCopy := caps.clone()
+	profileCopy := profile.clone()
+	initialDelivery := MCPDeliveryNone
+	if len(profileCopy.MCPServers) > 0 {
+		initialDelivery = MCPDeliveryPending
+	}
 	permCtx, permCancel := context.WithCancel(context.Background())
 	return &Client{
-		caps:       capsCopy,
-		profile:    profile.clone(),
-		cfg:        cfg,
-		stderr:     newTailBuffer(defaultStderrTailBytes),
-		pending:    make(map[string]chan *rpcMessage),
-		done:       make(chan struct{}),
-		normalizer: NewNormalizer(capsCopy, cfg.now),
-		aggregator: NewTurnAggregator(cfg.now),
-		events:     make(chan protocol.AgentStreamEvent, cfg.eventBuffer),
-		turns:      make(map[string]*turnState),
-		closing:    make(chan struct{}),
-		deliver:    make(chan struct{}),
-		perms:      make(map[string]*pendingPermission),
-		permCtx:    permCtx,
-		permCancel: permCancel,
-		terminals:  newTerminalManager(),
+		caps:        capsCopy,
+		profile:     profileCopy,
+		cfg:         cfg,
+		stderr:      newTailBuffer(defaultStderrTailBytes),
+		pending:     make(map[string]chan *rpcMessage),
+		done:        make(chan struct{}),
+		normalizer:  NewNormalizer(capsCopy, cfg.now),
+		aggregator:  NewTurnAggregator(cfg.now),
+		events:      make(chan protocol.AgentStreamEvent, cfg.eventBuffer),
+		mcpDelivery: initialDelivery,
+		turns:       make(map[string]*turnState),
+		closing:     make(chan struct{}),
+		deliver:     make(chan struct{}),
+		perms:       make(map[string]*pendingPermission),
+		permCtx:     permCtx,
+		permCancel:  permCancel,
+		terminals:   newTerminalManager(),
 	}, nil
 }
 
@@ -599,7 +607,11 @@ func (c *Client) deliverEvents() {
 }
 
 // Capabilities returns a copy of the provider capability declaration.
-func (c *Client) Capabilities() ProviderCapabilities { return c.caps.clone() }
+func (c *Client) Capabilities() ProviderCapabilities {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.caps.clone()
+}
 
 // Profile returns a copy of the agent profile the client was built with.
 func (c *Client) Profile() AgentProfile { return c.profile.clone() }
@@ -785,7 +797,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if err := c.checkEffectiveMCPTransports(); err != nil {
 		return "", err
 	}
-	params := c.sessionParams("")
+	params, sentServers, dynamicMCP := c.buildSessionParams("")
 	var result sessionResult
 	if err := c.call(ctx, "session/new", params, &result); err != nil {
 		return "", err
@@ -793,6 +805,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if strings.TrimSpace(result.SessionID) == "" {
 		return "", fmt.Errorf("%w: session/new returned an empty session id", ErrProtocol)
 	}
+	c.recordSessionMCPDelivery(sentServers, dynamicMCP)
 	c.notePrelude(result.SessionID, result.prelude())
 	// The conversation works without its options, so a list that can not be
 	// read only means that there is nothing to pick from.
@@ -809,13 +822,13 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: session id is required for session/load", ErrProtocol)
 	}
-	if !c.caps.SupportsSessionLoad {
+	if !c.NegotiatedCapabilities().SupportsSessionLoad {
 		return "", fmt.Errorf("%w: provider %q does not support session/load", ErrUnsupported, c.caps.ID)
 	}
 	if err := c.checkEffectiveMCPTransports(); err != nil {
 		return "", err
 	}
-	params := c.sessionParams(trimmed)
+	params, sentServers, dynamicMCP := c.buildSessionParams(trimmed)
 	var result sessionResult
 	if err := c.call(ctx, "session/load", params, &result); err != nil {
 		return "", err
@@ -823,6 +836,7 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	if strings.TrimSpace(result.SessionID) == "" {
 		result.SessionID = trimmed
 	}
+	c.recordSessionMCPDelivery(sentServers, dynamicMCP)
 	// The conversation works without its options, so a list that can not be
 	// read only means that there is nothing to pick from.
 	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
@@ -1023,22 +1037,66 @@ func isProcessExit(err error) bool {
 
 // sessionParams builds the session request payload from the client profile.
 func (c *Client) sessionParams(sessionID string) sessionParams {
+	params, _, _ := c.buildSessionParams(sessionID)
+	return params
+}
+
+// buildSessionParams builds the session request payload and reports the MCP
+// servers sent over the protocol and whether dynamic MCP was active.
+func (c *Client) buildSessionParams(sessionID string) (sessionParams, []protocol.MCPServerSpec, bool) {
+	caps := c.NegotiatedCapabilities()
 	params := sessionParams{
 		SessionID:  sessionID,
 		Cwd:        c.profile.WorkingDir,
 		MCPServers: []any{},
 	}
-	if c.caps.SupportsDynamicMCP {
+	var sentServers []protocol.MCPServerSpec
+	if caps.SupportsDynamicMCP {
 		servers, _ := c.effectiveMCPServers()
+		sentServers = servers
 		params.MCPServers = mcpServersOnTheWire(servers)
 	}
-	if c.caps.SupportsModelSelection {
+	if caps.SupportsModelSelection {
 		params.Model = c.profile.Model
 	}
-	if c.caps.SupportsThoughtLevel {
+	if caps.SupportsThoughtLevel {
 		params.ThoughtLevel = c.profile.ThoughtLevel
 	}
-	return params
+	return params, sentServers, caps.SupportsDynamicMCP
+}
+
+// recordSessionMCPDelivery updates the recorded MCP delivery status after
+// session/new or session/load succeeds.
+func (c *Client) recordSessionMCPDelivery(sentServers []protocol.MCPServerSpec, dynamicMCP bool) {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
+	if len(c.profile.MCPServers) == 0 {
+		c.mcpDelivery = MCPDeliveryNone
+		c.mcpMounted = nil
+		return
+	}
+	if dynamicMCP {
+		c.mcpDelivery = MCPDeliveryDynamic
+		c.mcpMounted = mcpServerNames(sentServers)
+		return
+	}
+	if c.mcpConfigPath != "" {
+		c.mcpDelivery = MCPDeliveryIsolatedConfig
+		return
+	}
+	c.mcpDelivery = MCPDeliveryUnsupported
+	c.mcpMounted = nil
+}
+
+// MCPDeliveryStatus reports whether and how the profile's MCP servers were
+// mounted on this client.
+func (c *Client) MCPDeliveryStatus() MCPDeliveryStatus {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
+	return MCPDeliveryStatus{
+		Mode:    c.mcpDelivery,
+		Mounted: append([]string(nil), c.mcpMounted...),
+	}
 }
 
 // requireInitialized enforces that the handshake completed before session calls.
@@ -1052,10 +1110,11 @@ func (c *Client) requireInitialized() error {
 }
 
 // prepareIsolation writes the temporary MCP configuration for providers that
-// cannot receive mcpServers over the protocol. It never touches the real home
-// directory.
+// explicitly declare support for HONEYCOMB_ACP_MCP_CONFIG when dynamic MCP is
+// not available. Providers without an isolated config adapter never receive an
+// orphan config file. It never touches the real home directory.
 func (c *Client) prepareIsolation() error {
-	if c.caps.SupportsDynamicMCP || len(c.profile.MCPServers) == 0 {
+	if c.caps.SupportsDynamicMCP || !c.caps.SupportsIsolatedMCPConfig || len(c.profile.MCPServers) == 0 {
 		return nil
 	}
 	dir, err := os.MkdirTemp(c.cfg.tempRoot, IsolationTempPrefix+"*")
@@ -1071,6 +1130,8 @@ func (c *Client) prepareIsolation() error {
 	c.mcpMu.Lock()
 	c.mcpDir = dir
 	c.mcpConfigPath = path
+	c.mcpDelivery = MCPDeliveryIsolatedConfig
+	c.mcpMounted = mcpServerNames(servers)
 	c.mcpMu.Unlock()
 	return nil
 }
@@ -1109,6 +1170,9 @@ func (c *Client) cleanupIsolation() error {
 	dir := c.mcpDir
 	c.mcpDir = ""
 	c.mcpConfigPath = ""
+	if c.mcpDelivery == MCPDeliveryIsolatedConfig {
+		c.mcpMounted = nil
+	}
 	c.mcpMu.Unlock()
 	if dir == "" {
 		return nil

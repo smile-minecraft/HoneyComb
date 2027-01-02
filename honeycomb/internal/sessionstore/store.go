@@ -39,6 +39,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 const (
@@ -98,10 +99,11 @@ type SharedCopy struct {
 }
 
 // Snapshot is one stored session together with the transcript its .jsonl file
-// holds.
+// holds and its persisted turn work groups.
 type Snapshot struct {
 	Record
-	Messages []client.SessionMessage
+	Messages   []client.SessionMessage
+	WorkGroups []protocol.TurnWorkGroup
 }
 
 // Store keeps the sessions of one data directory.
@@ -251,6 +253,11 @@ func (s *Store) Sessions(ctx context.Context) ([]Snapshot, error) {
 			return nil, err
 		}
 		snapshots[i].Messages = messages
+		workGroups, err := s.readWorkGroups(snapshots[i].Session.ID)
+		if err != nil {
+			return nil, err
+		}
+		snapshots[i].WorkGroups = workGroups
 	}
 	return snapshots, nil
 }
@@ -324,6 +331,7 @@ func (s *Store) Delete(ctx context.Context, sessionID string) error {
 	}
 
 	path := s.transcriptPath(sessionID)
+	wgPath := s.workGroupsPath(sessionID)
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	s.mu.Lock()
@@ -331,6 +339,9 @@ func (s *Store) Delete(ctx context.Context, sessionID string) error {
 	s.mu.Unlock()
 	if err := removeFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sessionstore: delete transcript of %q: %w", sessionID, err)
+	}
+	if err := removeFile(wgPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("sessionstore: delete work groups of %q: %w", sessionID, err)
 	}
 	return nil
 }

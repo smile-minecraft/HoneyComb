@@ -46,6 +46,12 @@ type ProviderCapabilities struct {
 	SupportsSessionSteer bool `json:"supportsSessionSteer"`
 	// SupportsDynamicMCP reports whether mcpServers can be sent in session/new.
 	SupportsDynamicMCP bool `json:"supportsDynamicMCP"`
+	// SupportsIsolatedMCPConfig reports whether the provider executable reads
+	// the temporary MCP configuration pointed to by HONEYCOMB_ACP_MCP_CONFIG
+	// when dynamic MCP is not supported. Real CLIs that have no adapter for
+	// HONEYCOMB_ACP_MCP_CONFIG leave this false so no orphan config file is
+	// written.
+	SupportsIsolatedMCPConfig bool `json:"supportsIsolatedMCPConfig,omitempty"`
 	// SupportsModelSelection reports whether a model can be selected per session.
 	SupportsModelSelection bool `json:"supportsModelSelection"`
 	// SupportsThoughtLevel reports whether a reasoning effort can be selected.
@@ -376,9 +382,9 @@ func standardProviders() []ProviderCapabilities {
 			Command:                "agy",
 			Args:                   []string{"acp"},
 			SupportsSessionLoad:    true,
-			SupportsDynamicMCP:     false,
+			SupportsDynamicMCP:     true,
 			SupportsModelSelection: true,
-			SupportsThoughtLevel:   false,
+			SupportsThoughtLevel:   true,
 			StreamingEventMap: map[string]protocol.AgentStreamEventKind{
 				"message":         protocol.StreamEventText,
 				"reasoning":       protocol.StreamEventThinking,
@@ -479,7 +485,7 @@ func standardProviders() []ProviderCapabilities {
 			DisplayName:            "Codex",
 			Command:                "codex-acp",
 			SupportsSessionLoad:    false,
-			SupportsDynamicMCP:     false,
+			SupportsDynamicMCP:     true,
 			SupportsModelSelection: true,
 			SupportsThoughtLevel:   true,
 			StreamingEventMap: map[string]protocol.AgentStreamEventKind{
