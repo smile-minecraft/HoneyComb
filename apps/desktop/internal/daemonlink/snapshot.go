@@ -56,8 +56,23 @@ func (l *Link) Load(ctx context.Context) (Snapshot, error) {
 	if err := optional("projects", MethodProjectList, nil, &snap.Projects); err != nil {
 		return snap, err
 	}
-	if err := l.Call(ctx, MethodWorkList, map[string]any{}, &snap.Work); err != nil {
-		return snap, fmt.Errorf("daemonlink: load work: %w", err)
+	// Project selection happens locally. Read every page before filtering.
+	const pageSize = 500
+	snap.Work = []Work{}
+	for {
+		var page []Work
+		params := map[string]int{"limit": pageSize, "offset": len(snap.Work)}
+		if err := l.Call(ctx, MethodWorkList, params, &page); err != nil {
+			return snap, fmt.Errorf("daemonlink: load work: %w", err)
+		}
+		// An older daemon ignores offset and repeats the first page.
+		if len(snap.Work) > 0 && len(page) > 0 && page[0].WorkID == snap.Work[0].WorkID {
+			break
+		}
+		snap.Work = append(snap.Work, page...)
+		if len(page) < pageSize {
+			break
+		}
 	}
 	for _, step := range []struct {
 		name, method string
