@@ -3,6 +3,7 @@ package studio
 import (
 	"encoding/json"
 	"fmt"
+	pathpkg "path"
 	"regexp"
 	"strings"
 	"unicode"
@@ -146,11 +147,43 @@ func stepHasExpandableDetails(step protocol.TurnWorkStep) bool {
 }
 
 // stepDeckPath converts a step's FilePath into a clean project-relative path
-// suitable for openProjectFileInDeck.
+// suitable for openProjectFileInDeck. Paths outside the project root (such as
+// absolute paths outside root, sibling directories sharing a prefix, or "../"
+// escapes) return "" so Deck never opens the wrong file.
 func stepDeckPath(filePath, root string) string {
-	cleaned := cleanActivityPath(strings.TrimSpace(filePath), root)
-	cleaned = strings.TrimPrefix(cleaned, "./")
-	return strings.TrimSpace(cleaned)
+	raw := strings.TrimSpace(filePath)
+	if raw == "" || strings.ContainsAny(raw, "\r\n\t") {
+		return ""
+	}
+	slash := strings.ReplaceAll(raw, `\`, "/")
+	// A session worktree checkout path explicitly maps into the project tree.
+	if loc := sessionPath.FindStringIndex(slash); loc != nil && loc[0] == 0 {
+		slash = slash[loc[1]:]
+	} else if isAbsSlashPath(slash) {
+		cleanRoot := pathpkg.Clean(strings.ReplaceAll(strings.TrimSpace(root), `\`, "/"))
+		if cleanRoot == "" || cleanRoot == "." || !isAbsSlashPath(cleanRoot) {
+			return ""
+		}
+		cleanPath := pathpkg.Clean(slash)
+		prefix := strings.TrimRight(cleanRoot, "/") + "/"
+		if !strings.HasPrefix(cleanPath, prefix) {
+			return ""
+		}
+		slash = cleanPath[len(prefix):]
+	}
+	cleaned := pathpkg.Clean(slash)
+	if cleaned == "" || cleaned == "." || cleaned == ".." ||
+		strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") || isAbsSlashPath(cleaned) {
+		return ""
+	}
+	return cleaned
+}
+
+func isAbsSlashPath(p string) bool {
+	if strings.HasPrefix(p, "/") {
+		return true
+	}
+	return len(p) >= 3 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' && p[2] == '/'
 }
 
 // stepThinkingText extracts the full thinking text while preserving line breaks

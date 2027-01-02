@@ -313,3 +313,25 @@ func TestWorkGroupExpandableStepShowsInputOutputDiffCopyAndDeckLink(t *testing.T
 		t.Errorf("Deck editor path = %q, want main.go", got)
 	}
 }
+
+func TestStepDeckPathRejectsPathsOutsideProjectRoot(t *testing.T) {
+	const root = "/repo/garden"
+	for _, tc := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{"relative in project", "apps/main.go", "apps/main.go"},
+		{"relative with dot prefix", "./Dockerfile", "Dockerfile"},
+		{"relative with space", "docs/Release Notes.md", "docs/Release Notes.md"},
+		{"absolute inside project", "/repo/garden/apps/main.go", "apps/main.go"},
+		{"session worktree path", "/Users/smile/.honeycomb/worktrees/sessions/s1/apps/main.go", "apps/main.go"},
+		{"parent escape", "../other/secret.txt", ""},
+		{"sibling prefix", "/repo/garden-other/apps/main.go", ""},
+		{"absolute outside", "/etc/hosts", ""},
+	} {
+		if got := stepDeckPath(tc.path, root); got != tc.want {
+			t.Errorf("%s: stepDeckPath(%q, %q) = %q, want %q", tc.name, tc.path, root, got, tc.want)
+		}
+	}
+}
