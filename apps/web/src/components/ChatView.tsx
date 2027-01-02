@@ -13,6 +13,7 @@ import type {
   Session,
   SessionMessage,
   SessionState,
+  SteerDeliveryMode,
   UIArtifact,
   UIResolvedAction,
 } from '../lib/types';
@@ -26,6 +27,7 @@ import {
   IconStop,
 } from './Icons';
 import { MarkdownContent } from './MarkdownContent';
+import { TurnWorkPanel } from './TurnWorkPanel';
 
 const WINDOW_PAGE_SIZE = 50;
 
@@ -37,7 +39,7 @@ interface ChatViewProps {
   artifacts: UIArtifact[];
   draftText: string;
   onDraftChange: (text: string) => void;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string, delivery?: SteerDeliveryMode) => Promise<void>;
   onStopTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, choiceId: string) => Promise<void>;
   onDispatchArtifactAction: (
@@ -155,6 +157,7 @@ export function ChatView({
   activeSessionIdRef.current = session?.id ?? null;
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [steerMode, setSteerMode] = useState<SteerDeliveryMode>('queued');
   const [sendError, setSendError] = useState<string | null>(null);
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [visibleCount, setVisibleCount] = useState(WINDOW_PAGE_SIZE);
@@ -190,6 +193,11 @@ export function ChatView({
   }, [session?.id]);
 
   const busy = isSessionBusy(sessionState);
+  // Joining the running turn needs its id, so a session whose state names no
+  // turn keeps the queued delivery the daemon defaults to.
+  const runningTurnId = sessionState?.turn?.id;
+  const steerModeEffective: SteerDeliveryMode =
+    steerMode === 'in_flight' && !runningTurnId ? 'queued' : steerMode;
 
   const hiddenCount = Math.max(0, messages.length - visibleCount);
   const visibleMessages = useMemo(() => {
@@ -234,7 +242,7 @@ export function ChatView({
     setSending(true);
     setSendError(null);
     try {
-      await onSendMessage(text);
+      await onSendMessage(text, busy ? steerModeEffective : undefined);
       if (activeSessionIdRef.current === targetSessionId) {
         const currentDraft = draftTextRef.current;
         if (currentDraft === rawSubmitted) {
@@ -465,6 +473,14 @@ export function ChatView({
             ))
           )}
 
+          {/* Collapsed turn work group with its steps */}
+          {sessionState?.turn && (
+            <TurnWorkPanel
+              key={sessionState.turn.id ?? 'active-turn'}
+              turn={sessionState.turn}
+            />
+          )}
+
           {/* Streaming assistant draft bubble */}
           {(renderedDraft || (busy && sessionState?.status !== 'awaiting_permission')) && (
             <div className="flex justify-start" data-testid="streaming-draft">
@@ -596,6 +612,85 @@ export function ChatView({
             </div>
           )}
 
+          {busy && (
+            <div
+              data-testid="chat-steer-hint"
+              className="flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[11px]"
+              style={{
+                backgroundColor: 'var(--accent-honey-soft)',
+                borderColor: 'var(--accent-honey-border)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span
+                className="inline-flex shrink-0 items-center gap-1.5 font-semibold"
+                style={{ color: 'var(--accent-honey)' }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full hc-pulse"
+                  style={{ backgroundColor: 'var(--accent-honey)' }}
+                />
+                <span>Steer</span>
+              </span>
+              <span className="min-w-0 flex-1">
+                {steerModeEffective === 'in_flight'
+                  ? 'Your message joins the turn that runs now.'
+                  : 'Your message waits for the next turn of this session.'}
+              </span>
+              <div
+                role="group"
+                aria-label="Steer delivery"
+                className="flex shrink-0 items-center gap-1"
+              >
+                <button
+                  type="button"
+                  data-testid="steer-mode-queued"
+                  aria-pressed={steerModeEffective === 'queued'}
+                  onClick={() => setSteerMode('queued')}
+                  className="rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer"
+                  style={
+                    steerModeEffective === 'queued'
+                      ? {
+                          backgroundColor: 'var(--accent-honey)',
+                          borderColor: 'var(--accent-honey)',
+                          color: 'var(--accent-honey-contrast)',
+                        }
+                      : {
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-default)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  Queue
+                </button>
+                <button
+                  type="button"
+                  data-testid="steer-mode-in-flight"
+                  aria-pressed={steerModeEffective === 'in_flight'}
+                  disabled={!runningTurnId}
+                  onClick={() => setSteerMode('in_flight')}
+                  className="rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer disabled:opacity-45"
+                  style={
+                    steerModeEffective === 'in_flight'
+                      ? {
+                          backgroundColor: 'var(--accent-honey)',
+                          borderColor: 'var(--accent-honey)',
+                          color: 'var(--accent-honey-contrast)',
+                        }
+                      : {
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-default)',
+                          color: 'var(--text-secondary)',
+                        }
+                  }
+                >
+                  Steer now
+                </button>
+              </div>
+            </div>
+          )}
+
           <div
             className="flex items-end gap-2 rounded-2xl border p-2 transition-colors"
             style={{
@@ -641,12 +736,13 @@ export function ChatView({
               type="submit"
               disabled={sending || !draftText.trim()}
               data-testid="chat-send-btn"
+              data-delivery={busy ? steerModeEffective : 'send'}
               className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition-opacity disabled:opacity-45 cursor-pointer"
               style={{
                 backgroundColor: 'var(--accent-honey)',
                 color: 'var(--accent-honey-contrast)',
               }}
-              aria-label="Send message"
+              aria-label={busy ? 'Steer running turn' : 'Send message'}
             >
               <IconSend size={14} />
               <span className="hidden sm:inline">

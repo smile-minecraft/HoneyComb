@@ -27,6 +27,7 @@ export const REMOTE_METHODS = {
   SESSION_STEER: 'session.steer',
   SESSION_CANCEL: 'session.cancel',
   SESSION_PERMISSION_RESPOND: 'session.permission.respond',
+  ACP_LIST: 'acp.list',
   GENUI_SNAPSHOT: 'genui.snapshot',
   GENUI_DISPATCH_ACTION: 'genui.dispatchAction',
   NOTIFICATIONS_LIST: 'notifications.list',
@@ -220,10 +221,81 @@ export type SessionAgentStatus =
   | 'failed'
   | string;
 
+// How a steering message reaches a session that is working. "queued" waits
+// for the next turn, "in_flight" joins the turn that runs now and
+// "interrupt_and_resume" cuts that turn short in a controlled way. The two
+// modes that touch a running turn have to name it.
+export type SteerDeliveryMode =
+  | 'queued'
+  | 'in_flight'
+  | 'interrupt_and_resume';
+
+export type TurnWorkStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | string;
+
+// One step of a collapsed turn work group. Tool steps carry the structured
+// toolName, input, output and diff the agent reported.
+export interface TurnWorkStep {
+  id?: string;
+  kind?: string;
+  label?: string;
+  detail?: string;
+  durationMs?: number;
+  status?: TurnWorkStatus;
+  filePath?: string;
+  toolName?: string;
+  input?: string;
+  output?: string;
+  diff?: string;
+  isError?: boolean;
+}
+
+export interface SubagentResultCard {
+  runId?: string;
+  workId?: string;
+  role?: string;
+  model?: string;
+  title?: string;
+  verdict?: string;
+  summary?: string;
+  branchName?: string;
+  prUrl?: string;
+  durationMs?: number;
+}
+
+// TurnWorkGroup is the collapsed action block of one turn in the transcript.
+// summary stays as the short line older daemons sent.
 export interface TurnWorkGroup {
   id?: string;
+  sessionId?: string;
+  turnId?: string;
+  title?: string;
   summary?: string;
-  status?: string;
+  status?: TurnWorkStatus;
+  startedAt?: string;
+  endedAt?: string;
+  durationMs?: number;
+  collapsed?: boolean;
+  steps?: TurnWorkStep[];
+  subagentResults?: SubagentResultCard[];
+}
+
+// ACPAgentInfo is one agent of acp.list: the read-only catalog of the coding
+// agents the daemon can drive on its host.
+export interface ACPAgentInfo {
+  id: string;
+  displayName?: string;
+  description?: string;
+  command?: string;
+  installed?: boolean;
+  custom?: boolean;
+  standard?: boolean;
+  source?: string;
+  category?: string;
 }
 
 export interface SessionState {

@@ -21,6 +21,7 @@ import { GatewayClient, isSessionBusy } from './lib/gateway';
 import { applyTheme, loadStoredTheme, type ThemeId } from './lib/theme';
 import {
   GatewayRPCError,
+  type ACPAgentInfo,
   type ConnectionState,
   type GatewayEvent,
   type HealthResult,
@@ -29,6 +30,7 @@ import {
   type Session,
   type SessionMessage,
   type SessionState,
+  type SteerDeliveryMode,
   type StoredDeviceAuth,
   type UIArtifact,
   type UIResolvedAction,
@@ -81,6 +83,8 @@ export function App() {
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [newSessionTitle, setNewSessionTitle] = useState('');
   const [newSessionProjectId, setNewSessionProjectId] = useState('');
+  const [newSessionAgent, setNewSessionAgent] = useState('');
+  const [agents, setAgents] = useState<ACPAgentInfo[]>([]);
   const [creatingSession, setCreatingSession] = useState(false);
   const [createSessionError, setCreateSessionError] = useState<string | null>(
     null,
@@ -194,6 +198,20 @@ export function App() {
     },
     [auth, gateway, handleRPCError],
   );
+
+  // The agent catalog of the host (acp.list). A gateway that serves no catalog
+  // leaves the picker empty and a session falls back to the host default.
+  const refreshAgents = useCallback(async () => {
+    if (!auth) return;
+    try {
+      const list = await gateway.listAgents();
+      setAgents(list.filter((agent) => agent.installed !== false));
+    } catch (err) {
+      if (!handleRPCError(err)) {
+        setAgents([]);
+      }
+    }
+  }, [auth, gateway, handleRPCError]);
 
   const refreshActiveSessionData = useCallback(
     async (sessionId: string) => {
@@ -463,11 +481,18 @@ export function App() {
     ? draftsBySession[activeSessionId] ?? ''
     : '';
 
-  async function handleSendMessage(text: string) {
+  async function handleSendMessage(text: string, delivery?: SteerDeliveryMode) {
     if (!activeSessionId) return;
     if (isSessionBusy(sessionState)) {
+      const runningTurnId = sessionState?.turn?.id;
+      // A delivery that touches the running turn has to name it, so a session
+      // whose state names no turn keeps the queued delivery instead of failing.
+      const mode: SteerDeliveryMode =
+        delivery === 'in_flight' && !runningTurnId
+          ? 'queued'
+          : delivery ?? 'queued';
       try {
-        await gateway.steerSession(activeSessionId, text, sessionState?.turn?.id);
+        await gateway.steerSession(activeSessionId, text, runningTurnId, mode);
       } catch (err) {
         if (err instanceof GatewayRPCError && err.isMethodNotFound) {
           try {
@@ -550,8 +575,10 @@ export function App() {
   function openNewSessionDialog() {
     setCreateSessionError(null);
     setNewSessionTitle('');
+    setNewSessionAgent('');
     setNewSessionProjectId(activeProjectId || projects[0]?.id || '');
     setNewSessionOpen(true);
+    void refreshAgents();
   }
 
   async function handleCreateSession() {
@@ -563,7 +590,11 @@ export function App() {
     setCreatingSession(true);
     setCreateSessionError(null);
     try {
-      const created = await gateway.createSession(projectId, newSessionTitle);
+      const created = await gateway.createSession(
+        projectId,
+        newSessionTitle,
+        newSessionAgent || undefined,
+      );
       setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
       setActiveSessionId(created.id);
       setActiveTab('chat');
@@ -1093,6 +1124,45 @@ export function App() {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-session-agent"
+                  className="mb-1 block text-xs font-medium"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Agent
+                </label>
+                <select
+                  id="new-session-agent"
+                  data-testid="new-session-agent-select"
+                  value={newSessionAgent}
+                  onChange={(e) => setNewSessionAgent(e.target.value)}
+                  className="w-full rounded-xl border px-3 py-2 text-xs outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-canvas)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <option value="">Host default</option>
+                  {agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.displayName || agent.id}
+                    </option>
+                  ))}
+                </select>
+                {agents.length === 0 && (
+                  <p
+                    data-testid="new-session-agent-fallback"
+                    className="mt-1 mb-0 text-[11px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    The host reported no agent catalog; the session uses the
+                    default agent.
+                  </p>
+                )}
               </div>
 
               <div>
