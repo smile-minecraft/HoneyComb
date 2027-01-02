@@ -219,8 +219,9 @@ export class GatewayClient {
     );
   }
 
-  async listWork(projectId?: string): Promise<WorkItem[]> {
-    const params = projectId ? { projectId } : {};
+  async listWork(projectId?: string, limit = 10000): Promise<WorkItem[]> {
+    const params: Record<string, unknown> = { limit };
+    if (projectId) params.projectId = projectId;
     const res = await this.call<WorkItem[] | null>(
       REMOTE_METHODS.WORK_LIST,
       params,

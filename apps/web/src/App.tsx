@@ -90,6 +90,8 @@ export function App() {
   const streamRef = useRef<GatewayEventStream | null>(null);
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
 
   // Coalesce bursty incoming session.message events via requestAnimationFrame.
   const queuedMessagesRef = useRef<SessionMessage[]>([]);
@@ -157,7 +159,9 @@ export function App() {
     setLoadingWork(true);
     setWorkError(null);
     try {
-      const list = await gateway.listWork();
+      const list = await gateway.listWork(
+        activeProjectIdRef.current ?? undefined,
+      );
       setWorkItems(list);
     } catch (err) {
       if (!handleRPCError(err)) {
@@ -353,6 +357,12 @@ export function App() {
     refreshProjectsAndSessions,
     refreshWork,
   ]);
+
+  // Refresh work list when project filter changes.
+  useEffect(() => {
+    if (!auth) return;
+    void refreshWork();
+  }, [auth, activeProjectId, refreshWork]);
 
   // Load messages and live state when switching active session.
   useEffect(() => {
