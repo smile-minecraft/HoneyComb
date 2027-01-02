@@ -33,8 +33,9 @@ const COLUMNS: ColumnDef[] = [
   { id: 'done', label: 'Done', dotColor: 'var(--status-success)' },
 ];
 
-function normalizeStatus(status: string): string {
+function normalizeStatus(status: string): string | null {
   const s = (status || '').trim().toLowerCase();
+  if (s === 'cancelled' || s === 'canceled') return null;
   if (COLUMNS.some((c) => c.id === s)) return s;
   if (s === 'todo' || s === 'queued' || s === 'pending') return 'open';
   if (s === 'running' || s === 'active') return 'in_progress';
@@ -123,6 +124,7 @@ export function KanbanView({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return workItems.filter((item) => {
+      if (normalizeStatus(item.status) === null) return false;
       if (activeProjectId && item.projectId !== activeProjectId) return false;
       if (!q) return true;
       return (
@@ -141,7 +143,9 @@ export function KanbanView({
     }
     for (const item of filtered) {
       const colId = normalizeStatus(item.status);
-      map.get(colId)?.push(item);
+      if (colId) {
+        map.get(colId)?.push(item);
+      }
     }
     return map;
   }, [filtered]);
