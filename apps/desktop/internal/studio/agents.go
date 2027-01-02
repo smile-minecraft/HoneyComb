@@ -76,6 +76,9 @@ func (m *Model) refreshAgents() {
 			return nil
 		}
 		return func() {
+			m.live.mu.Lock()
+			m.live.snapshot.Agents = slices.Clone(agents)
+			m.live.mu.Unlock()
 			if !reflect.DeepEqual(m.registry.agents.Peek(), agents) {
 				m.registry.agents.Set(agents)
 				m.refresh()

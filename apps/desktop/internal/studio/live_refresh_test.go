@@ -31,6 +31,7 @@ type fakeLiveStreamDaemon struct {
 	notifications []daemonlink.Notification
 	badge         protocol.NotificationBadgeState
 	theme         daemonlink.ThemeState
+	agents        []daemonlink.ACPAgent
 	subs          map[chan daemonlink.Event]struct{}
 	wsConnected   chan struct{}
 }
@@ -165,6 +166,11 @@ func (d *fakeLiveStreamDaemon) answer(method string) (any, map[string]any) {
 		return d.badge, nil
 	case daemonlink.MethodThemeGet:
 		return d.theme, nil
+	case daemonlink.MethodACPList:
+		if d.agents != nil {
+			return append([]daemonlink.ACPAgent(nil), d.agents...), nil
+		}
+		return nil, map[string]any{"code": daemonlink.CodeMethodNotFound, "message": "method not found"}
 	case daemonlink.MethodListEvents:
 		return []daemonlink.Event{}, nil
 	default:
@@ -348,5 +354,68 @@ func TestMergeSnapshotSectionsPreservesConcurrentWorkUpdates(t *testing.T) {
 	}
 	if len(merged.Notifications) != 2 || merged.Badge.TotalUnread != 2 {
 		t.Fatalf("merged notifications = %+v, badge = %+v, want refreshed notifications", merged.Notifications, merged.Badge)
+	}
+}
+
+func TestRefreshAgentsSurvivesNotificationIncrementalRefresh(t *testing.T) {
+	now := time.Date(2026, 4, 21, 10, 0, 0, 0, time.UTC)
+	daemon, link := newFakeLiveStreamDaemon(t, now)
+	daemon.mu.Lock()
+	daemon.agents = []daemonlink.ACPAgent{
+		{ID: "claude", DisplayName: "Claude Code", Installed: true},
+	}
+	daemon.mu.Unlock()
+
+	model, tt := openLiveWindow(t, Options{Link: link, Now: func() time.Time { return now }})
+	select {
+	case <-daemon.wsConnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for live websocket subscription")
+	}
+
+	// Simulate installing a new coding agent and returning to Studio.
+	daemon.mu.Lock()
+	daemon.agents = append(daemon.agents, daemonlink.ACPAgent{
+		ID: "codex", DisplayName: "Codex", Installed: true,
+	})
+	daemon.mu.Unlock()
+	model.refreshAgents()
+
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		for _, a := range model.registry.agents.Peek() {
+			if a.ID == "codex" {
+				return true
+			}
+		}
+		return false
+	}, "refreshAgents adds newly installed codex agent")
+
+	// Deliver an unrelated notification event that triggers a non-agent
+	// incremental refresh; the newly installed agent must remain visible.
+	daemon.mu.Lock()
+	daemon.notifications = append(daemon.notifications, daemonlink.Notification{
+		ID: "notif-after-install", Title: "After install", ProjectID: "proj-1", Level: "info", CreatedAt: now.Add(time.Minute),
+	})
+	daemon.badge = protocol.NotificationBadgeState{
+		TotalUnread: 2,
+		ByProject:   map[string]int64{"proj-1": 2},
+		UpdatedAt:   now.Add(time.Minute),
+	}
+	daemon.mu.Unlock()
+	daemon.broadcast(daemonlink.Event{Seq: 1, Type: "notification.created", Timestamp: now.Add(time.Minute)})
+
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(model.Snapshot().Notifications) == 2
+	}, "notification incremental refresh applies")
+
+	found := false
+	for _, a := range model.registry.agents.Peek() {
+		if a.ID == "codex" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("codex agent disappeared after notification incremental refresh: %+v", model.registry.agents.Peek())
 	}
 }
