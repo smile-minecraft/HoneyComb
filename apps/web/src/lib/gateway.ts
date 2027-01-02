@@ -160,7 +160,7 @@ export class GatewayClient {
     return this.call<Session>(REMOTE_METHODS.SESSION_CREATE, payload);
   }
 
-  async listMessages(sessionId: string, limit = 500): Promise<SessionMessage[]> {
+  async listMessages(sessionId: string, limit = 0): Promise<SessionMessage[]> {
     const res = await this.call<SessionMessage[] | null>(
       REMOTE_METHODS.SESSION_MESSAGES,
       { sessionId, limit },
