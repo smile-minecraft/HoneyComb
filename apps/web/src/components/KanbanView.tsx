@@ -7,6 +7,7 @@ import {
   IconGitBranch,
   IconKanban,
   IconRefresh,
+  IconShield,
 } from './Icons';
 
 interface KanbanViewProps {
@@ -221,6 +222,28 @@ export function KanbanView({
             <span className="hidden sm:inline">Refresh</span>
           </button>
         </div>
+      </div>
+
+      {/* The remote allow-list of a paired device reads work.list and work.get and
+          refuses work.create and work.update, so the board stays a read model. */}
+      <div
+        data-testid="kanban-readonly-notice"
+        className="flex items-center gap-2 border-b px-4 py-2 text-[11px] sm:px-6"
+        style={{
+          backgroundColor: 'var(--bg-sidebar)',
+          borderColor: 'var(--border-hairline)',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        <IconShield
+          size={13}
+          className="shrink-0"
+          style={{ color: 'var(--text-muted)' }}
+        />
+        <span>
+          Read-only view on this device. Creating and moving cards stays on the
+          host.
+        </span>
       </div>
 
       {/* Mobile column pills */}
