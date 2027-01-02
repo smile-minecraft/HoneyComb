@@ -140,6 +140,13 @@ func startDaemon(binary, dataDir string) (<-chan struct{}, error) {
 	if err := client.MakeDataDir(dataDir); err != nil {
 		return nil, fmt.Errorf("create the honeycomb data directory: %w", err)
 	}
+	socket, err := daemonSocketPath(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the honeycomb socket path: %w", err)
+	}
+	if err := client.CheckSocketPathLength(socket); err != nil {
+		return nil, err
+	}
 	log, err := os.OpenFile(daemonLogPath(dataDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the honeycombd log: %w", err)
@@ -247,7 +254,11 @@ func askToEnd(link *daemonlink.Link) {
 // daemonAnswers reports whether a daemon is on the socket of the data
 // directory, in whatever state.
 func daemonAnswers(dataDir string) bool {
-	link, err := daemonlink.Dial(app.Endpoint{SocketPath: filepath.Join(dataDir, "honeycombd.sock")}, autoProbeTimeout)
+	socket, err := daemonSocketPath(dataDir)
+	if err != nil || client.CheckSocketPathLength(socket) != nil {
+		return false
+	}
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: socket}, autoProbeTimeout)
 	if err != nil {
 		return false
 	}
@@ -256,6 +267,14 @@ func daemonAnswers(dataDir string) bool {
 	defer cancel()
 	_, err = link.Health(ctx)
 	return err == nil
+}
+
+func daemonSocketPath(dataDir string) (string, error) {
+	socket := strings.TrimSpace(os.Getenv("HONEYCOMB_SOCKET"))
+	if socket == "" {
+		socket = filepath.Join(dataDir, "honeycombd.sock")
+	}
+	return filepath.Abs(socket)
 }
 
 func isClosed(ch <-chan struct{}) bool {

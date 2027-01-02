@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,19 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
+
+func TestLongDataDirectoryNeedsShortSocket(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+	cfg := Config{DataDir: dir}
+	if _, err := cfg.normalized(); !errors.Is(err, client.ErrInvalidConfig) ||
+		!strings.Contains(err.Error(), "HONEYCOMB_SOCKET") {
+		t.Fatalf("default socket error = %v, want the socket override", err)
+	}
+	cfg.SocketPath = filepath.Join(shortSocketDir(t), testSocketName)
+	if normalized, err := cfg.normalized(); err != nil || normalized.SocketPath != cfg.SocketPath {
+		t.Fatalf("explicit socket = %q, %v; want %q", normalized.SocketPath, err, cfg.SocketPath)
+	}
+}
 
 // testTimeout bounds every wait of the suite.
 const testTimeout = 5 * time.Second

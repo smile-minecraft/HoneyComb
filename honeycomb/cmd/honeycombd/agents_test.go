@@ -20,7 +20,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == dispatchCommand {
+	if len(os.Args) > 1 && (os.Args[1] == dispatchCommand || os.Args[1] == capCommand) {
 		// The daemon of a test tells its agents to start this binary, which has
 		// to do then what honeycombd does.
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))

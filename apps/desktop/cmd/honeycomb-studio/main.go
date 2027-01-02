@@ -376,7 +376,14 @@ func candidateSockets(dataDirFlag string) []string {
 // timeout. The link outlives the probe, so its own calls get the usual time: a
 // daemon that is busy for a moment is not gone.
 func probeDaemonSocket(sock string, timeout time.Duration) (*daemonlink.Link, string) {
-	link, err := daemonlink.Dial(app.Endpoint{SocketPath: sock}, daemonlink.DefaultTimeout)
+	socket, err := filepath.Abs(sock)
+	if err != nil {
+		return nil, fmt.Sprintf("resolve the honeycomb socket path: %v", err)
+	}
+	if err := client.CheckSocketPathLength(socket); err != nil {
+		return nil, err.Error()
+	}
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: socket}, daemonlink.DefaultTimeout)
 	if err != nil {
 		return nil, fmt.Sprintf("honeycombd at %s unavailable: %v", sock, err)
 	}

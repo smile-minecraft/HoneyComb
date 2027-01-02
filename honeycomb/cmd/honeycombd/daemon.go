@@ -126,6 +126,9 @@ func (c Config) normalized() (Config, error) {
 		}
 		c.SocketPath = socketPath
 	}
+	if err := client.CheckSocketPathLength(c.SocketPath); err != nil {
+		return Config{}, err
+	}
 	if strings.TrimSpace(c.DBPath) == "" {
 		c.DBPath = filepath.Join(dataDir, databaseFileName)
 	} else {

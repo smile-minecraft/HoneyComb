@@ -70,7 +70,7 @@ func TestStartNamesABrokenDataDirectoryLink(t *testing.T) {
 // TestStartCheckReportsTheConfiguration pins hc start --check: it validates the
 // paths, reports them and never spawns a daemon.
 func TestStartCheckReportsTheConfiguration(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data")
+	dir := filepath.Join(filepath.Dir(testSocketPath(t)), "data")
 	c, stdout, stderr, spawn := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
 	if code := c.run([]string{"start", "--check", "--data-dir", dir}); code != exitOK {
 		t.Fatalf("run(start --check) = %d, want 0: %s", code, stderr.String())
@@ -95,12 +95,36 @@ func TestStartCheckReportsTheConfiguration(t *testing.T) {
 	}
 }
 
+func TestStartCheckRejectsLongSocketPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+	c, _, stderr, spawn := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
+	if code := c.run([]string{"start", "--check", "--data-dir", dir}); code != exitError ||
+		spawn.ran || !strings.Contains(stderr.String(), "HONEYCOMB_SOCKET") {
+		t.Fatalf("run(start --check) = %d, spawned %v, stderr %q; want the socket override", code, spawn.ran, stderr)
+	}
+}
+
+func TestStartUsesSocketEnvironmentWithLongDataDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+	socket := testSocketPath(t)
+	c, _, stderr, spawn := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
+	c.lookupEnv = func(key string) string {
+		if key == socketEnv {
+			return socket
+		}
+		return ""
+	}
+	if code := c.run([]string{"start", "--data-dir", dir}); code != exitOK || flagValue(spawn.args, "--socket") != socket {
+		t.Fatalf("run(start) = %d, args %v, stderr %q; want socket %q", code, spawn.args, stderr, socket)
+	}
+}
+
 // TestStartRefusesANonLoopbackAddress proves hc start never exposes the daemon
 // on a wildcard or public address.
 func TestStartRefusesANonLoopbackAddress(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:7727", ":7727", "192.168.1.10:7727"} {
 		c, _, stderr, spawn := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
-		args := []string{"start", "--check", "--data-dir", t.TempDir(), "--addr", addr}
+		args := []string{"start", "--check", "--data-dir", filepath.Dir(testSocketPath(t)), "--addr", addr}
 		if code := c.run(args); code != exitError {
 			t.Fatalf("run(start --addr %s) = %d, want 1", addr, code)
 		}
@@ -117,7 +141,7 @@ func TestStartRefusesANonLoopbackAddress(t *testing.T) {
 // with a daemon that is already serving.
 func TestStartRefusesASocketThatAlreadyAnswers(t *testing.T) {
 	c, _, stderr, spawn := newStartCLI(t, func(string) bool { return true }, exitOK, nil)
-	if code := c.run([]string{"start", "--check", "--data-dir", t.TempDir()}); code != exitError {
+	if code := c.run([]string{"start", "--check", "--data-dir", filepath.Dir(testSocketPath(t))}); code != exitError {
 		t.Fatalf("run(start --check) = %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "already serving") {
@@ -131,7 +155,7 @@ func TestStartRefusesASocketThatAlreadyAnswers(t *testing.T) {
 // TestStartHandsTheConfigurationToHoneycombd pins the flags hc start passes on,
 // which are the flags honeycombd parses.
 func TestStartHandsTheConfigurationToHoneycombd(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Dir(testSocketPath(t))
 	socket := filepath.Join(dir, "daemon.sock")
 	database := filepath.Join(dir, "workspace.db")
 	c, stdout, stderr, spawn := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
@@ -184,7 +208,7 @@ func flagValue(args []string, name string) string {
 // with a failure.
 func TestStartReportsAFailedDaemon(t *testing.T) {
 	c, _, stderr, _ := newStartCLI(t, func(string) bool { return false }, 1, nil)
-	if code := c.run([]string{"start", "--data-dir", t.TempDir()}); code != exitError {
+	if code := c.run([]string{"start", "--data-dir", filepath.Dir(testSocketPath(t))}); code != exitError {
 		t.Fatalf("run(start) = %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "exited with code 1") {
@@ -197,7 +221,7 @@ func TestStartReportsAFailedDaemon(t *testing.T) {
 func TestStartReportsAMissingDaemonBinary(t *testing.T) {
 	c, _, stderr, _ := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
 	c.findDaemon = func() (string, error) { return "", errors.New("honeycombd was not found next to hc or on PATH") }
-	if code := c.run([]string{"start", "--data-dir", t.TempDir()}); code != exitError {
+	if code := c.run([]string{"start", "--data-dir", filepath.Dir(testSocketPath(t))}); code != exitError {
 		t.Fatalf("run(start) = %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "was not found") {

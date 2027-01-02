@@ -19,11 +19,15 @@ Everything runs on your own machine in pure Go without cgo. Your agents keep the
 
 Latest release: **`0.3.1`** (`2027-01-01`). Download installers and archives from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
 
+Install **Git** for branch, diff, and working-copy features. To run coding sessions, install and sign in to a [supported coding agent](#run-multiple-coding-agents--accounts), or configure a model for WorkBee. Some ACP connectors also require Node.js/npm. GitHub pull-request features require the GitHub CLI (`gh`) signed in to GitHub.
+
 ### macOS (Apple Silicon)
 
 1. Download `HoneyComb_0.3.1_darwin_arm64.dmg` from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
 2. Open the disk image and drag **HoneyComb.app** into **Applications**.
 3. The app is signed and notarized by Apple, bundles `honeycombd`, `hc`, `hivework`, and `workbee`, and supports signed in-app updates (if upgrading from `0.1.0`, download once by hand).
+
+Install Git with `xcode-select --install` if it isn't available. The Browser panel uses the built-in WKWebView. No prebuilt Intel macOS release is provided.
 
 ### iOS Companion (TestFlight) & Web
 
@@ -35,13 +39,20 @@ Latest release: **`0.3.1`** (`2027-01-01`). Download installers and archives fro
 
 ### Windows & Linux
 
-Download the `windows/amd64` or `linux/amd64` archives from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) and place `honeycombd` alongside `honeycomb-studio` (or on your `PATH`). Dedicated graphical installers are not shipped yet; see [Known Limitations](#known-limitations).
+Download and extract the separate `honeycomb-studio` and `honeycombd` archives for your platform from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases). Put both executables in the same directory. Optionally add `hc` for CLI access and `workbee` for the bundled coding agent. Dedicated graphical installers are not shipped yet.
+
+- **Windows x86-64:** Use Windows 11 or a supported Windows 10 release with ConPTY (version 1809 or later). Install [Git for Windows](https://git-scm.com/install/windows). The Browser panel requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+- **Linux x86-64:** Use a graphical desktop with **GTK 4.14 or later**; Ubuntu 24.04 or newer provides it. Install **WebKitGTK 6.0** for the Browser panel. On Ubuntu 24.04+, run `sudo apt install git libgtk-4-1 libwebkitgtk-6.0-4`. Ubuntu 22.04's stock GTK is too old to launch Studio.
 
 ### First Launch
 
-1. Install and sign in to at least one supported coding agent CLI in your terminal.
-2. Open **HoneyComb Studio**. A two-step wizard checks which agents are ready, lets you opt in to install any missing ACP connector (Node.js required for npm connectors), and opens your project folder.
-3. Want to explore the UI first without starting a daemon? Run `honeycomb-studio -demo`.
+1. Open **HoneyComb.app** on macOS; run `./honeycomb-studio` on Linux or `.\honeycomb-studio.exe` in Windows PowerShell. Studio starts the local daemon automatically if one isn't already running.
+2. Follow the wizard to check your agent, install an ACP connector if needed, and choose a project folder. To use WorkBee with your own provider, open **Settings → Models & Keys** to link the provider and select a **WorkBee model**.
+3. Open the Task Board to create a task, or start a session, select an agent, and send a prompt. Use **Terminal**, **Files**, **Code**, and **Diff** to inspect the project or the session's working copy. Without an agent you can still use those project tools; `honeycomb-studio -demo` opens a sample workspace without a daemon.
+
+`honeycombd` is the local daemon that stores tasks, runs agents, and serves Studio and the `hc` CLI. If you prefer a terminal-only start, run `honeycombd` in one terminal and `hc status` in another (prefix with `./` on Linux/macOS or `.\` on Windows when running from the extracted directory).
+
+If the data folder is too deeply nested for the OS's local socket limit, set `HONEYCOMB_SOCKET` to a shorter absolute socket path in a directory only you can access. Use the same setting for Studio, `honeycombd`, and `hc`; the data folder need not move.
 
 ## What You Can Do
 
@@ -105,7 +116,7 @@ Paired devices are limited to a strict allow-list: reading projects, sessions, t
 
 ## Known Limitations
 
-- **Primary verified platform**: Interactive desktop testing covers macOS Apple Silicon (`darwin/arm64`). Windows and Linux ship compiled binaries and pass automated CI/host-smoke checks, but their desktop GUIs have not been manually verified yet.
+- **Desktop verification**: Studio has been exercised interactively on macOS Apple Silicon and Linux (Ubuntu 24.04 userspace). Windows ships a compiled binary; native GUI verification is separate from the build and CLI smoke checks.
 - **WorkBee on Windows**: WorkBee refuses sandbox command execution on Windows because Windows lacks a matching filesystem/network sandbox; other coding agents work normally.
 - **Canvas accessibility**: Individual nodes inside the Hex Map and Task Board canvases are not yet navigable one-by-one with a keyboard or screen reader (the rest of Studio supports keyboard navigation and screen readers).
 - **Discord & Telegram bots**: Adapters are tested against local protocol stand-ins rather than live cloud services.
@@ -115,10 +126,18 @@ Paired devices are limited to a strict allow-list: reading projects, sessions, t
 Requires **Go 1.27.5+** (builds with `CGO_ENABLED=0`):
 
 ```sh
-CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-studio
-CGO_ENABLED=0 go build ./honeycomb/cmd/honeycombd
-CGO_ENABLED=0 go build ./honeycomb/cmd/hc
-./honeycomb-studio
+mkdir -p bin
+CGO_ENABLED=0 go build -o bin ./apps/desktop/cmd/honeycomb-studio ./honeycomb/cmd/honeycombd ./honeycomb/cmd/hc ./workbee/cmd/workbee
+./bin/honeycomb-studio
+```
+
+In Windows PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force bin
+$env:CGO_ENABLED = '0'
+go build -o bin ./apps/desktop/cmd/honeycomb-studio ./honeycomb/cmd/honeycombd ./honeycomb/cmd/hc ./workbee/cmd/workbee
+.\bin\honeycomb-studio.exe
 ```
 
 Looking for deeper reference docs?
