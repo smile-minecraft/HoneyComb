@@ -1,10 +1,7 @@
 package studio
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -21,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	studioconv "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/conversation"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studioparts"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
@@ -48,14 +45,14 @@ const (
 // The formats of a stored attachment, named the way the daemon names them so
 // the composer, the transcript and the daemon read one file the same way.
 const (
-	mimeBMP  = "image/bmp"
-	mimeSVG  = "image/svg+xml"
-	mimePDF  = "application/pdf"
-	mimeZIP  = "application/zip"
-	mimeGZIP = "application/gzip"
-	mimeDOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-	mimeXLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-	mimePPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	mimeBMP  = studioconv.MimeBMP
+	mimeSVG  = studioconv.MimeSVG
+	mimePDF  = studioconv.MimePDF
+	mimeZIP  = studioconv.MimeZIP
+	mimeGZIP = studioconv.MimeGZIP
+	mimeDOCX = studioconv.MimeDOCX
+	mimeXLSX = studioconv.MimeXLSX
+	mimePPTX = studioconv.MimePPTX
 )
 
 // composerImage is one attachment the composer holds before its message is
@@ -346,435 +343,20 @@ func readAttachmentFile(path string) ([]byte, string) {
 	return data, ""
 }
 
-// extMIME maps a file extension to the text type it names. Magic formats are
-// not here: a PNG named notes.txt is still a PNG, because the bytes are read
-// before this table. It mirrors the table the daemon holds to, so the composer
-// refuses nothing the daemon would take.
-var extMIME = map[string]string{
-	".go":        "text/x-go",
-	".py":        "text/x-python",
-	".js":        "text/javascript",
-	".jsx":       "text/javascript",
-	".mjs":       "text/javascript",
-	".cjs":       "text/javascript",
-	".ts":        "text/typescript",
-	".tsx":       "text/typescript",
-	".rs":        "text/x-rust",
-	".java":      "text/x-java",
-	".c":         "text/x-c",
-	".h":         "text/x-c",
-	".cc":        "text/x-c++",
-	".cpp":       "text/x-c++",
-	".hpp":       "text/x-c++",
-	".cs":        "text/x-csharp",
-	".rb":        "text/x-ruby",
-	".php":       "text/x-php",
-	".sh":        "text/x-shellscript",
-	".bash":      "text/x-shellscript",
-	".zsh":       "text/x-shellscript",
-	".swift":     "text/x-swift",
-	".kt":        "text/x-kotlin",
-	".kts":       "text/x-kotlin",
-	".lua":       "text/x-lua",
-	".dart":      "text/x-dart",
-	".sql":       "application/sql",
-	".md":        "text/markdown",
-	".markdown":  "text/markdown",
-	".txt":       "text/plain",
-	".log":       "text/plain",
-	".json":      "application/json",
-	".yaml":      "text/yaml",
-	".yml":       "text/yaml",
-	".toml":      "application/toml",
-	".xml":       "application/xml",
-	".csv":       "text/csv",
-	".tsv":       "text/tab-separated-values",
-	".html":      "text/html",
-	".htm":       "text/html",
-	".css":       "text/css",
-	".scss":      "text/css",
-	".vue":       "text/html",
-	".svelte":    "text/html",
-	".ini":       "text/plain",
-	".cfg":       "text/plain",
-	".conf":      "text/plain",
-	".env":       "text/plain",
-	".gitignore": "text/plain",
-}
-
-// hintMIME is the hint values that may choose a text type when the bytes and
-// the extension do not. An image hint never overrides the bytes.
-var hintMIME = map[string]string{
-	"text/plain":                "text/plain",
-	"text/markdown":             "text/markdown",
-	"text/csv":                  "text/csv",
-	"text/tab-separated-values": "text/tab-separated-values",
-	"text/html":                 "text/html",
-	"text/css":                  "text/css",
-	"text/yaml":                 "text/yaml",
-	"application/yaml":          "text/yaml",
-	"application/json":          "application/json",
-	"application/xml":           "application/xml",
-	"text/xml":                  "application/xml",
-	"application/toml":          "application/toml",
-	"application/sql":           "application/sql",
-	"text/x-go":                 "text/x-go",
-	"text/x-python":             "text/x-python",
-	"text/javascript":           "text/javascript",
-	"text/typescript":           "text/typescript",
-	"text/x-shellscript":        "text/x-shellscript",
-}
-
-// attachmentMIMEType classifies the bytes of one file the way the daemon does:
-// a magic number wins over the name, text types use the extension, then a
-// strong content sniff, then the hint, then text/plain. An empty answer is a
-// file type the daemon refuses, so the composer says so before sending.
 func attachmentMIMEType(name, hint string, data []byte) string {
-	if mime := imageMIME(data); mime != "" {
-		return mime
-	}
-	if _, _, ok := bmpSize(data); ok {
-		return mimeBMP
-	}
-	switch {
-	case isPDF(data):
-		return mimePDF
-	case isGZIP(data):
-		return mimeGZIP
-	case isZIP(data):
-		return zipMIME(data, name)
-	}
-	if textBytes(data) {
-		if mime, ok := mimeForExtension(name); ok {
-			return mime
-		}
-		if isSVG(data) {
-			return mimeSVG
-		}
-		if mime, ok := mimeForTextContent(data); ok {
-			return mime
-		}
-		if mime, ok := mimeForHint(hint); ok {
-			return mime
-		}
-		return "text/plain"
-	}
-	return ""
+	return studioconv.AttachmentMIMEType(name, hint, data)
 }
 
-// bmpSize reads a BMP header without decoding the pixels. Only known DIB
-// header sizes count, so a text file that happens to start with "BM" is not
-// treated as a bitmap.
-func bmpSize(data []byte) (int, int, bool) {
-	if len(data) < 26 || data[0] != 'B' || data[1] != 'M' {
-		return 0, 0, false
-	}
-	dib := binary.LittleEndian.Uint32(data[14:18])
-	var width, height int
-	switch dib {
-	case 12:
-		if len(data) < 22 {
-			return 0, 0, false
-		}
-		width = int(binary.LittleEndian.Uint16(data[18:20]))
-		height = int(binary.LittleEndian.Uint16(data[20:22]))
-	case 16, 40, 52, 56, 64, 108, 124:
-		width = int(int32(binary.LittleEndian.Uint32(data[18:22])))
-		height = int(int32(binary.LittleEndian.Uint32(data[22:26])))
-		if height < 0 {
-			height = -height
-		}
-	default:
-		return 0, 0, false
-	}
-	if width <= 0 || height <= 0 {
-		return 0, 0, false
-	}
-	return width, height, true
-}
-
-func isPDF(data []byte) bool {
-	return bytes.HasPrefix(data, []byte("%PDF-"))
-}
-
-func isGZIP(data []byte) bool {
-	return len(data) >= 10 && data[0] == 0x1f && data[1] == 0x8b
-}
-
-func isZIP(data []byte) bool {
-	if len(data) < 4 || data[0] != 'P' || data[1] != 'K' {
-		return false
-	}
-	switch {
-	case data[2] == 3 && data[3] == 4:
-		return true
-	case data[2] == 5 && data[3] == 6:
-		return true
-	case data[2] == 7 && data[3] == 8:
-		return true
-	default:
-		return false
-	}
-}
-
-// zipMIME tells a Word, Excel or PowerPoint package from a plain zip by the
-// entry names in the local headers, and falls back to the extension only
-// because the bytes are already a zip.
-func zipMIME(data []byte, name string) string {
-	for _, entry := range zipEntryNames(data, 64) {
-		entry = strings.ToLower(strings.ReplaceAll(entry, `\`, "/"))
-		switch {
-		case strings.HasPrefix(entry, "word/"):
-			return mimeDOCX
-		case strings.HasPrefix(entry, "xl/"):
-			return mimeXLSX
-		case strings.HasPrefix(entry, "ppt/"):
-			return mimePPTX
-		}
-	}
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".docx":
-		return mimeDOCX
-	case ".xlsx":
-		return mimeXLSX
-	case ".pptx":
-		return mimePPTX
-	default:
-		return mimeZIP
-	}
-}
-
-// zipEntryNames reads file names out of local zip headers without
-// decompressing anything.
-func zipEntryNames(data []byte, limit int) []string {
-	names := make([]string, 0, 4)
-	offset := 0
-	for len(names) < limit && offset+30 <= len(data) {
-		if binary.LittleEndian.Uint32(data[offset:offset+4]) != 0x04034b50 {
-			break
-		}
-		flags := binary.LittleEndian.Uint16(data[offset+6 : offset+8])
-		compSize := binary.LittleEndian.Uint32(data[offset+18 : offset+22])
-		nameLen := int(binary.LittleEndian.Uint16(data[offset+26 : offset+28]))
-		extraLen := int(binary.LittleEndian.Uint16(data[offset+28 : offset+30]))
-		nameAt := offset + 30
-		if nameLen < 0 || nameAt < 0 || nameAt+nameLen > len(data) {
-			break
-		}
-		names = append(names, string(data[nameAt:nameAt+nameLen]))
-		step := 30 + nameLen + extraLen
-		if flags&0x8 != 0 && compSize == 0 {
-			break
-		}
-		if compSize > uint32(len(data)) {
-			break
-		}
-		step += int(compSize)
-		if step <= 0 || offset+step < offset || offset+step > len(data) {
-			break
-		}
-		offset += step
-	}
-	return names
-}
-
-func textBytes(data []byte) bool {
-	if len(data) == 0 || !utf8.Valid(data) {
-		return false
-	}
-	for _, b := range data {
-		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' {
-			return false
-		}
-		if b == 0x7f {
-			return false
-		}
-	}
-	return true
-}
-
-func isSVG(data []byte) bool {
-	sample := data
-	if len(sample) > 8192 {
-		sample = sample[:8192]
-	}
-	sample = bytes.TrimSpace(sample)
-	if bytes.HasPrefix(sample, []byte{0xEF, 0xBB, 0xBF}) {
-		sample = bytes.TrimSpace(sample[3:])
-	}
-	lower := strings.ToLower(string(sample))
-	if strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-		return false
-	}
-	if strings.HasPrefix(lower, "<?xml") {
-		if end := strings.Index(lower, "?>"); end >= 0 {
-			lower = strings.TrimSpace(lower[end+2:])
-		}
-	}
-	return strings.HasPrefix(lower, "<svg")
-}
-
-func mimeForExtension(name string) (string, bool) {
-	mime, ok := extMIME[strings.ToLower(filepath.Ext(name))]
-	return mime, ok
-}
-
-func mimeForHint(hint string) (string, bool) {
-	hint = strings.ToLower(strings.TrimSpace(hint))
-	if cut := strings.IndexByte(hint, ';'); cut >= 0 {
-		hint = strings.TrimSpace(hint[:cut])
-	}
-	mime, ok := hintMIME[hint]
-	return mime, ok
-}
-
-func mimeForTextContent(data []byte) (string, bool) {
-	trimmed := bytes.TrimSpace(data)
-	if bytes.HasPrefix(trimmed, []byte{0xEF, 0xBB, 0xBF}) {
-		trimmed = bytes.TrimSpace(trimmed[3:])
-	}
-	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(data) {
-		return "application/json", true
-	}
-	sample := trimmed
-	if len(sample) > 4096 {
-		sample = sample[:4096]
-	}
-	lower := bytes.ToLower(sample)
-	switch {
-	case bytes.HasPrefix(lower, []byte("<!doctype html")), bytes.HasPrefix(lower, []byte("<html")):
-		return "text/html", true
-	case bytes.HasPrefix(lower, []byte("<?xml")):
-		return "application/xml", true
-	default:
-		return "", false
-	}
-}
-
-// attachmentKindLabel names the type of one attachment the way a person reads
-// it on its card.
 func attachmentKindLabel(name, mimeType string) string {
-	switch mimeType {
-	case "image/png":
-		return "PNG image"
-	case "image/jpeg":
-		return "JPEG image"
-	case "image/gif":
-		return "GIF image"
-	case "image/webp":
-		return "WebP image"
-	case "image/bmp":
-		return "BMP image"
-	case mimeSVG:
-		return "SVG"
-	case mimePDF:
-		return "PDF"
-	case mimeZIP:
-		return "ZIP"
-	case mimeGZIP:
-		return "GZip"
-	case mimeDOCX:
-		return "Word"
-	case mimeXLSX:
-		return "Excel"
-	case mimePPTX:
-		return "PowerPoint"
-	case "text/markdown":
-		return "Markdown"
-	case "text/plain":
-		if strings.EqualFold(filepath.Ext(name), ".log") {
-			return "Log"
-		}
-		return "Text"
-	case "application/json":
-		return "JSON"
-	case "text/yaml":
-		return "YAML"
-	case "application/toml":
-		return "TOML"
-	case "application/xml":
-		return "XML"
-	case "text/csv":
-		return "CSV"
-	case "text/tab-separated-values":
-		return "TSV"
-	case "text/html":
-		return "HTML"
-	case "text/css":
-		return "CSS"
-	case "application/sql":
-		return "SQL"
-	case "text/x-go":
-		return "Go"
-	case "text/x-python":
-		return "Python"
-	case "text/javascript":
-		return "JavaScript"
-	case "text/typescript":
-		return "TypeScript"
-	case "text/x-rust":
-		return "Rust"
-	case "text/x-java":
-		return "Java"
-	case "text/x-c":
-		return "C"
-	case "text/x-c++":
-		return "C++"
-	case "text/x-csharp":
-		return "C#"
-	case "text/x-ruby":
-		return "Ruby"
-	case "text/x-php":
-		return "PHP"
-	case "text/x-shellscript":
-		return "Shell"
-	case "text/x-swift":
-		return "Swift"
-	case "text/x-kotlin":
-		return "Kotlin"
-	case "text/x-lua":
-		return "Lua"
-	case "text/x-dart":
-		return "Dart"
-	}
-	if ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), "."); ext != "" {
-		return strings.ToUpper(ext)
-	}
-	if mimeType != "" {
-		return mimeType
-	}
-	return "File"
+	return studioconv.AttachmentKindLabel(name, mimeType)
 }
 
-// attachmentIcon picks the vector icon of one attachment from the icons the
-// window already ships: code and text files read as writing, pages as a
-// browser and scripts as a terminal, everything else as a document.
 func attachmentIcon(name, mimeType string) string {
-	switch {
-	case mimeType == "text/x-shellscript":
-		return "terminal"
-	case mimeType == "text/html" || mimeType == "text/css" || mimeType == mimeSVG:
-		return "browser"
-	case strings.HasPrefix(mimeType, "text/") ||
-		mimeType == "application/json" || mimeType == "application/xml" ||
-		mimeType == "application/toml" || mimeType == "application/sql":
-		return "editor"
-	}
-	return "files"
+	return studioconv.AttachmentIcon(name, mimeType)
 }
 
-// attachableImageExtensions are the extensions the composer attaches as
-// pictures it shrinks and previews.
-var attachableImageExtensions = map[string]bool{
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
-}
-
-// namesAnImage reports whether a path names a file the composer attaches as a
-// picture. The name is only what the person handed over: the file is still
-// read for what it holds, and one that turns out not to be an image says so
-// instead of being taken for half a picture.
 func namesAnImage(path string) bool {
-	return attachableImageExtensions[strings.ToLower(filepath.Ext(path))]
+	return studioconv.NamesAnImage(path)
 }
 
 // attachFiles takes the files a drop and the file dialog hand over: every
@@ -856,41 +438,10 @@ func (m *Model) pickAttachments() {
 	})
 }
 
-// The extensions the attachment dialog groups its filters by. They cover every
-// file type the daemon accepts, so the picker never hides one it would take.
-var (
-	attachmentImageExtensions    = []string{"png", "jpg", "jpeg", "gif", "webp"}
-	attachmentDocumentExtensions = []string{"pdf"}
-	attachmentTextExtensions     = []string{"md", "markdown", "txt", "log"}
-	attachmentDataExtensions     = []string{"json", "yaml", "yml", "toml", "xml", "csv", "tsv", "ini", "cfg", "conf", "env"}
-	attachmentSourceExtensions   = []string{"go", "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "rs", "java", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "sh", "bash", "zsh", "swift", "kt", "kts", "lua", "dart", "sql", "html", "htm", "css", "scss", "vue", "svelte"}
-	attachmentOfficeExtensions   = []string{"docx", "xlsx", "pptx"}
-	attachmentArchiveExtensions  = []string{"zip", "gz"}
-)
+var attachmentImageExtensions = studioconv.AttachmentImageExtensions
 
-// attachmentDialogFilters are the filters the attachment dialog offers: one
-// entry with everything the daemon takes, the groups a person looks for, and
-// the whole disk when the file is none of them.
 func attachmentDialogFilters() []mygo.FileFilter {
-	supported := make([]string, 0, 96)
-	supported = append(supported, attachmentImageExtensions...)
-	supported = append(supported, attachmentDocumentExtensions...)
-	supported = append(supported, attachmentTextExtensions...)
-	supported = append(supported, attachmentDataExtensions...)
-	supported = append(supported, attachmentSourceExtensions...)
-	supported = append(supported, attachmentOfficeExtensions...)
-	supported = append(supported, attachmentArchiveExtensions...)
-	return []mygo.FileFilter{
-		{Name: "All Supported Files", Extensions: supported},
-		{Name: "Images", Extensions: attachmentImageExtensions},
-		{Name: "PDF", Extensions: attachmentDocumentExtensions},
-		{Name: "Text and Markdown", Extensions: attachmentTextExtensions},
-		{Name: "Data and Config", Extensions: attachmentDataExtensions},
-		{Name: "Source Code", Extensions: attachmentSourceExtensions},
-		{Name: "Office", Extensions: attachmentOfficeExtensions},
-		{Name: "Archives", Extensions: attachmentArchiveExtensions},
-		{Name: "All Files", Extensions: []string{"*"}},
-	}
+	return studioconv.AttachmentDialogFilters()
 }
 
 // nativeAttachmentDialog opens the file dialog of the system the window is
@@ -1384,17 +935,8 @@ func (m *Model) openedImageState() *imageState {
 	return &state
 }
 
-// messageThumbSize answers the size a thumbnail takes in the transcript, which
-// keeps the ratio of the image inside a box of the same side.
 func messageThumbSize(width, height int) (float32, float32) {
-	if width <= 0 || height <= 0 {
-		return transcriptThumbSide / 2, transcriptThumbSide / 2
-	}
-	ratio := float32(width) / float32(height)
-	if ratio >= 1 {
-		return transcriptThumbSide, float32(transcriptThumbSide) / ratio
-	}
-	return float32(transcriptThumbSide) * ratio, transcriptThumbSide
+	return studioconv.MessageThumbSize(width, height, transcriptThumbSide)
 }
 
 // imageKind names the kind of an image the way a person reads it.

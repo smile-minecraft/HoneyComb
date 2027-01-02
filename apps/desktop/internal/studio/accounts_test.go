@@ -1083,7 +1083,7 @@ func TestAConversationNamesItsAccountOnlyWhenThereIsAChoice(t *testing.T) {
 	}
 
 	stub.addAccountToList("claude", "Work")
-	snap, err := link.Load(context.Background())
+	snap, err := link.LoadFull(context.Background())
 	if err != nil {
 		t.Fatalf("load snapshot: %v", err)
 	}
@@ -1231,7 +1231,7 @@ func TestCreatingAConversationInAnAddedAccount(t *testing.T) {
 
 	// The account is removed in another window: the window says so.
 	stub.dropAccountFromList("acc-1")
-	snap, err := link.Load(context.Background())
+	snap, err := link.LoadFull(context.Background())
 	if err != nil {
 		t.Fatalf("load snapshot: %v", err)
 	}
@@ -1367,7 +1367,7 @@ func TestAccountsAreRereadAfterTheDaemonComesBack(t *testing.T) {
 	reveal(t, tt, "Settings body", "Add an account for Claude Code")
 
 	stub.addAccountToList("claude", "Work")
-	snap, err := link.Load(context.Background())
+	snap, err := link.LoadFull(context.Background())
 	if err != nil {
 		t.Fatalf("load snapshot: %v", err)
 	}

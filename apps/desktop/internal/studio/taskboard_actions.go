@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -110,27 +111,88 @@ func (m *Model) createTask() {
 	}
 	m.taskSaving = true
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
-		defer cancel()
-		if _, err := link.CreateWork(ctx, project, title, string(protocol.PriorityNormal)); err != nil {
+		createCtx, cancelCreate := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancelCreate()
+		created, err := link.CreateWork(createCtx, project, title, string(protocol.PriorityNormal))
+		if err != nil {
 			return func() {
 				m.taskSaving = false
 				m.status.Set(sentence(err))
 			}
 		}
-		snap, err := link.Load(ctx)
 		return func() {
+			// work.create has already persisted the card on the daemon: confirm
+			// the write locally, clear the draft, and close the composer right
+			// away so a slow or timed-out follow-up refresh never lets the user
+			// resubmit and create duplicate cards.
 			m.taskSaving = false
-			if err != nil {
-				m.status.Set(sentence(err))
-				return
-			}
-			if err := m.applySnapshot(snap); err != nil {
-				m.status.Set(err.Error())
-				return
-			}
+			m.commitCreatedWork(created, project, title)
 			m.taskDraft.Set("")
 			m.taskComposerOpen.Set(false)
+			m.status.Set("")
+			m.refresh()
+			m.refreshWorkSectionAsync(link)
+		}
+	})
+}
+
+// commitCreatedWork upserts a newly created daemon work item into the local
+// snapshot and immediately updates the board and hex map.
+func (m *Model) commitCreatedWork(created daemonlink.Work, project, title string) {
+	if strings.TrimSpace(created.ProjectID) == "" {
+		created.ProjectID = project
+	}
+	if strings.TrimSpace(created.Title) == "" {
+		created.Title = title
+	}
+	if strings.TrimSpace(created.Kind) == "" {
+		created.Kind = string(protocol.WorkKindTask)
+	}
+	if strings.TrimSpace(created.Status) == "" {
+		created.Status = string(protocol.WorkStatusOpen)
+	}
+	if strings.TrimSpace(created.Priority) == "" {
+		created.Priority = string(protocol.PriorityNormal)
+	}
+	m.live.mu.Lock()
+	work := slices.Clone(m.live.snapshot.Work)
+	replaced := false
+	if created.WorkID != "" {
+		for i := range work {
+			if work[i].WorkID == created.WorkID {
+				work[i] = created
+				replaced = true
+				break
+			}
+		}
+	}
+	if !replaced {
+		work = append(work, created)
+	}
+	m.live.snapshot.Work = work
+	m.live.mu.Unlock()
+	m.applyProjectData()
+}
+
+// refreshWorkSectionAsync reconciles only the work section from the daemon
+// using its own timeout budget. A timeout or failure leaves any locally
+// confirmed writes intact.
+func (m *Model) refreshWorkSectionAsync(link *daemonlink.Link) {
+	if link == nil {
+		return
+	}
+	m.async(func() func() {
+		refreshCtx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		snap, err := link.Refresh(refreshCtx, m.Snapshot(), daemonlink.SectionWork)
+		if err != nil {
+			return nil
+		}
+		return func() {
+			m.live.mu.Lock()
+			m.live.snapshot.Work = slices.Clone(snap.Work)
+			m.live.mu.Unlock()
+			m.applyProjectData()
 			m.refresh()
 		}
 	})
@@ -205,25 +267,27 @@ func (m *Model) setTaskStatus(workID string, status protocol.WorkStatus) {
 	}
 	m.taskSaving = true
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
-		defer cancel()
-		if err := link.UpdateWorkStatus(ctx, workID, version, string(status)); err != nil {
+		updateCtx, cancelUpdate := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancelUpdate()
+		if err := link.UpdateWorkStatus(updateCtx, workID, version, string(status)); err != nil {
 			return func() {
 				m.taskSaving = false
 				m.status.Set(sentence(err))
 			}
 		}
-		snap, err := link.Load(ctx)
+		refreshCtx, cancelRefresh := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancelRefresh()
+		snap, err := link.Refresh(refreshCtx, m.Snapshot(), daemonlink.SectionWork)
 		return func() {
 			m.taskSaving = false
 			if err != nil {
 				m.status.Set(sentence(err))
 				return
 			}
-			if err := m.applySnapshot(snap); err != nil {
-				m.status.Set(err.Error())
-				return
-			}
+			m.live.mu.Lock()
+			m.live.snapshot.Work = slices.Clone(snap.Work)
+			m.live.mu.Unlock()
+			m.applyProjectData()
 			m.refresh()
 		}
 	})

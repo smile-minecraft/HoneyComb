@@ -19,14 +19,14 @@ func TestPicturesAreReadOutOfTheText(t *testing.T) {
 		source string
 		want   []mdSpan
 	}{
-		{"![A shot](docs/x.png)", []mdSpan{{kind: mdSpanImage, text: "A shot", url: "docs/x.png"}}},
+		{"![A shot](docs/x.png)", []mdSpan{{Kind: mdSpanImage, Text: "A shot", URL: "docs/x.png"}}},
 		{"see ![A shot](<docs/my x.png> \"Title\") here", []mdSpan{
-			{text: "see "}, {kind: mdSpanImage, text: "A shot", url: "docs/my x.png"}, {text: " here"},
+			{Text: "see "}, {Kind: mdSpanImage, Text: "A shot", URL: "docs/my x.png"}, {Text: " here"},
 		}},
-		{"[![Build](https://ci.example/b.svg)](https://ci.example)", []mdSpan{{kind: mdSpanImage, text: "Build", url: "https://ci.example/b.svg"}}},
-		{"![A shot][shot]", []mdSpan{{kind: mdSpanImage, text: "A shot"}}},
-		{"Wow! [a link](https://example.com)", []mdSpan{{text: "Wow! "}, {kind: mdSpanLink, text: "a link", url: "https://example.com"}}},
-		{"no picture ![here", []mdSpan{{text: "no picture ![here"}}},
+		{"[![Build](https://ci.example/b.svg)](https://ci.example)", []mdSpan{{Kind: mdSpanImage, Text: "Build", URL: "https://ci.example/b.svg"}}},
+		{"![A shot][shot]", []mdSpan{{Kind: mdSpanImage, Text: "A shot"}}},
+		{"Wow! [a link](https://example.com)", []mdSpan{{Text: "Wow! "}, {Kind: mdSpanLink, Text: "a link", URL: "https://example.com"}}},
+		{"no picture ![here", []mdSpan{{Text: "no picture ![here"}}},
 	} {
 		got := parseMarkdownInline(test.source)
 		same := len(got) == len(test.want)
