@@ -308,3 +308,23 @@ func TestPermissionCardExpandsFullDetailsAndOpensDeck(t *testing.T) {
 		t.Errorf("Deck editor path = %q, want app.go", got)
 	}
 }
+
+func TestPermissionDeckPathHandlesExtensionlessSpacesAndRejectsOutOfRoot(t *testing.T) {
+	const root = "/repo/garden"
+	for _, tc := range []struct {
+		name   string
+		prompt daemonlink.PermissionPrompt
+		want   string
+	}{
+		{"extensionless root file", daemonlink.PermissionPrompt{Title: "Edit Dockerfile", Detail: "Dockerfile\n+ RUN make"}, "Dockerfile"},
+		{"file with spaces", daemonlink.PermissionPrompt{Title: "Edit Release Notes.md", Detail: "Release Notes.md\n+ v2"}, "Release Notes.md"},
+		{"diff header with spaces", daemonlink.PermissionPrompt{Title: "Apply patch", Detail: "docs/Release Notes.md\n- old\n+ new"}, "docs/Release Notes.md"},
+		{"shell command is not a file", daemonlink.PermissionPrompt{Title: "Run a command", Detail: "make deploy"}, ""},
+		{"out of root path rejected", daemonlink.PermissionPrompt{Title: "Edit /etc/hosts"}, ""},
+		{"sibling prefix rejected", daemonlink.PermissionPrompt{Title: "Edit /repo/garden-other/main.go"}, ""},
+	} {
+		if got := permissionDeckPath(tc.prompt, root); got != tc.want {
+			t.Errorf("%s: permissionDeckPath = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

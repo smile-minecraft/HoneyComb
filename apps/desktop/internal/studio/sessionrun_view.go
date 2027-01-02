@@ -285,59 +285,83 @@ func permissionDetailHasDiff(detail string) bool {
 }
 
 // permissionDeckPath extracts a project-relative file path from a permission
-// prompt's title or detail header when one is present.
+// prompt's title or detail header when one is present, including extensionless
+// root files (e.g. Dockerfile) and paths containing spaces (e.g. Release Notes.md).
 func permissionDeckPath(prompt daemonlink.PermissionPrompt, root string) string {
-	for _, candidate := range []string{
-		permissionPathFromTitle(prompt.Title),
-		permissionPathFromDetail(prompt.Detail),
+	titlePath, fromVerb := permissionPathFromTitle(prompt.Title)
+	detailPath, fromDiff := permissionPathFromDetail(prompt.Detail)
+	for _, item := range []struct {
+		candidate string
+		explicit  bool
+	}{
+		{titlePath, fromVerb},
+		{detailPath, fromDiff},
 	} {
-		cleaned := stepDeckPath(candidate, root)
-		if isRelativeProjectFile(cleaned) {
+		if item.candidate == "" {
+			continue
+		}
+		cleaned := stepDeckPath(item.candidate, root)
+		if isRelativeProjectFile(cleaned, item.explicit) {
 			return cleaned
 		}
 	}
 	return ""
 }
 
-func permissionPathFromTitle(title string) string {
+func permissionPathFromTitle(title string) (string, bool) {
 	title = strings.TrimSpace(title)
 	if title == "" {
-		return ""
+		return "", false
 	}
 	for _, verb := range []string{"Edit ", "Read ", "Delete ", "Move ", "Write ", "edit ", "read ", "delete ", "move ", "write "} {
 		if rest, ok := strings.CutPrefix(title, verb); ok {
-			return strings.TrimSpace(rest)
+			return strings.TrimSpace(rest), true
 		}
 	}
 	if !strings.ContainsAny(title, " \t") {
-		return title
+		return title, false
 	}
-	return ""
+	return "", false
 }
 
-func permissionPathFromDetail(detail string) string {
-	first, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(detail), "\r\n", "\n"), "\n")
+func permissionPathFromDetail(detail string) (string, bool) {
+	normalized := strings.ReplaceAll(strings.TrimSpace(detail), "\r\n", "\n")
+	first, rest, hasRest := strings.Cut(normalized, "\n")
 	first = strings.TrimSpace(first)
-	if first == "" || strings.ContainsAny(first, " \t") {
-		return ""
+	if first == "" {
+		return "", false
 	}
 	if strings.HasPrefix(first, "-") || strings.HasPrefix(first, "+") || strings.HasPrefix(first, "{") || strings.HasPrefix(first, "[") {
-		return ""
+		return "", false
 	}
-	return first
+	if hasRest {
+		second, _, _ := strings.Cut(rest, "\n")
+		if strings.HasPrefix(second, "- ") || strings.HasPrefix(second, "+ ") || strings.HasPrefix(second, "@@ ") {
+			return first, true
+		}
+	}
+	if strings.ContainsAny(first, " \t") {
+		return "", false
+	}
+	return first, false
 }
 
-func isRelativeProjectFile(value string) bool {
-	if value == "" || strings.ContainsAny(value, " \t\n\r") {
+func isRelativeProjectFile(value string, explicitFile bool) bool {
+	if value == "" || strings.ContainsAny(value, "\t\n\r") {
 		return false
 	}
-	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "..") {
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "..") ||
+		strings.HasPrefix(value, "-") || strings.HasPrefix(value, "+") ||
+		strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
 		return false
 	}
 	if len(value) >= 2 && value[1] == ':' {
 		return false
 	}
-	return strings.Contains(value, "/") || pathpkg.Ext(value) != ""
+	if explicitFile {
+		return true
+	}
+	return !strings.Contains(value, " ") && (strings.Contains(value, "/") || pathpkg.Ext(value) != "")
 }
 
 // runButton is an outlined panel button. A disabled one keeps its place and
