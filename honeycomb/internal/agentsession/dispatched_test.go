@@ -3,7 +3,9 @@ package agentsession
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,6 +90,89 @@ func TestTheUserTakesATaskOver(t *testing.T) {
 	}
 	if state := b.rest("s1"); state.Outcome != MomentDone || state.UsersTurn {
 		t.Errorf("state = %+v", state)
+	}
+}
+
+// TestWhoHandedATaskOutStopsItWhileItStarts covers a stop that arrives while
+// the task is still being brought up: the agent is never given the prompt, and
+// the task rests at once instead of running what it was told.
+func TestWhoHandedATaskOutStopsItWhileItStarts(t *testing.T) {
+	b := newBench(t, nil)
+	// The worker stands still on its way, once the turn is taken and before the
+	// agent of the task is up.
+	entered, release := make(chan struct{}), make(chan struct{})
+	b.store.onRunning = func() {
+		b.store.onRunning = nil
+		close(entered)
+		<-release
+	}
+	b.dispatch("s1", "say never")
+	<-entered
+	if err := b.m.CancelDispatched("s1"); err != nil {
+		t.Fatalf("CancelDispatched = %v, want the task stopped", err)
+	}
+	close(release)
+	if state := b.rest("s1"); state.Status != StatusIdle || state.Outcome != MomentStopped || state.Error != "" {
+		t.Errorf("the stopped task = %+v, want it resting", state)
+	}
+	if b.m.Busy()["s1"] {
+		t.Error("the task of a stop that overtook its start still works")
+	}
+	if got := strings.Join(b.prompts(), "\n"); strings.Contains(got, "never") {
+		t.Errorf("the agent was given the prompt of a task that was stopped: %s", got)
+	}
+}
+
+// TestAStopThatOvertakesThePromptOfATaskEndsItAtOnce pins the step between the
+// agent being up and its prompt being on the wire. The agent hears of a turn
+// only with that prompt, so a cancel that overtakes it names a turn the agent
+// does not have and is lost: a task waiting for the grace of a polite stop
+// would go on for the whole of it. It ends here instead.
+func TestAStopThatOvertakesThePromptOfATaskEndsItAtOnce(t *testing.T) {
+	// A grace far beyond the wait of this test, so a stop that leans on it
+	// fails instead of passing slowly.
+	const grace = 10 * time.Minute
+	entered, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	held := false
+	// The hook below reads the bench, which is there once its manager is.
+	var b *bench
+	b = newBench(t, func(cfg *Config) {
+		cfg.StopGrace = grace
+		announce := cfg.Publish
+		cfg.Publish = func(topic Topic, id string) {
+			announce(topic, id)
+			// A turn announces that it runs before it hands its prompt over.
+			if topic != TopicUpdated {
+				return
+			}
+			if state, err := b.m.State(id); err != nil || state.Status != StatusRunning {
+				return
+			}
+			mu.Lock()
+			hold := !held
+			held = true
+			mu.Unlock()
+			if hold {
+				close(entered)
+				<-release
+			}
+		}
+	})
+	b.dispatch("s1", "still")
+	<-entered
+	if err := b.m.CancelDispatched("s1"); err != nil {
+		t.Fatalf("CancelDispatched = %v, want the task stopped", err)
+	}
+	close(release)
+	if state := b.rest("s1"); state.Status != StatusIdle || state.Outcome != MomentStopped {
+		t.Errorf("the stopped task = %+v, want it resting", state)
+	}
+	if b.m.Busy()["s1"] {
+		t.Error("the task of a stop that overtook its prompt still works")
+	}
+	if got := fmt.Sprint(b.store.replies("s1")); strings.Contains(got, "cancelled") {
+		t.Errorf("the agent answered the turn of a stopped task: %s", got)
 	}
 }
 
