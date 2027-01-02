@@ -34,6 +34,8 @@ const (
 	MethodSessionCreate = "session.create"
 	// MethodSessionMessages returns the transcript of one session.
 	MethodSessionMessages = "session.messages"
+	// MethodSessionWorkGroups returns the persisted turn work groups of one session.
+	MethodSessionWorkGroups = "session.workgroups"
 	// MethodSessionSend posts a message to one session.
 	MethodSessionSend = "session.send"
 	// MethodSessionAttachment returns the bytes of one image of a session
@@ -1149,6 +1151,12 @@ func (b *rpcBase) Sessions(ctx context.Context, projectID string) ([]Session, er
 	return b.SessionListWith(ctx, SessionListParams{ProjectID: projectID})
 }
 
+// SessionWorkGroupsParams is the payload of session.workgroups.
+type SessionWorkGroupsParams struct {
+	SessionID string `json:"sessionId"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
 // SessionMessages returns the transcript of one session.
 func (b *rpcBase) SessionMessages(ctx context.Context, sessionID string) ([]SessionMessage, error) {
 	if sessionID == "" {
@@ -1156,6 +1164,16 @@ func (b *rpcBase) SessionMessages(ctx context.Context, sessionID string) ([]Sess
 	}
 	var out []SessionMessage
 	return out, b.callInto(ctx, MethodSessionMessages, map[string]string{"sessionId": sessionID}, &out)
+}
+
+// SessionWorkGroups returns the persisted turn work groups of one session,
+// oldest first. A limit of 0 or less returns all persisted groups.
+func (b *rpcBase) SessionWorkGroups(ctx context.Context, sessionID string, limit int) ([]protocol.TurnWorkGroup, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("%w: session id is required", ErrInvalidConfig)
+	}
+	var out []protocol.TurnWorkGroup
+	return out, b.callInto(ctx, MethodSessionWorkGroups, SessionWorkGroupsParams{SessionID: sessionID, Limit: limit}, &out)
 }
 
 // SendMessage posts a message to one session.

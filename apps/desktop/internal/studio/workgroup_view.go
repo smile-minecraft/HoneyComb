@@ -25,9 +25,15 @@ const (
 	workgroupSummaryMinSteps = 4
 	// workgroupScrollThreshold and workgroupScrollHeight bound a long activity
 	// log so the latest work stays in view without scrolling the transcript.
-	workgroupScrollThreshold = 12
-	workgroupScrollHeight    = 320
-	workgroupRowHeight       = 22
+	workgroupScrollThreshold   = 12
+	workgroupScrollHeight      = 320
+	workgroupRowHeight         = 22
+	workgroupInputMaxHeight    = 180
+	workgroupOutputMaxHeight   = 220
+	workgroupDiffMaxHeight     = 260
+	workgroupThinkingMaxHeight = 220
+	workgroupThinkingPreview   = 120
+	workgroupDiffMaxLines      = 400
 )
 
 // conversationGroupView renders a collapsible turn work group: the capsule that
@@ -74,7 +80,7 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 		if len(group.Steps) > 0 || len(group.SubagentResults) > 0 {
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(m.tok("borderHairline")))
 		}
-		m.activityLog(group.Steps)
+		m.activityLog(groupID, group.Steps)
 		for _, result := range group.SubagentResults {
 			m.conversationResultCard(result)
 		}
@@ -84,7 +90,7 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 // activityLog renders the steps of one work group as a T3 Code-style activity
 // list: a summary header for long turns, indented rows with muted icons, and a
 // bounded scroll area once the list grows past a screenful.
-func (m *Model) activityLog(steps []protocol.TurnWorkStep) {
+func (m *Model) activityLog(groupID string, steps []protocol.TurnWorkStep) {
 	if len(steps) == 0 {
 		return
 	}
@@ -95,9 +101,9 @@ func (m *Model) activityLog(steps []protocol.TurnWorkStep) {
 			}
 		}
 		rows := func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(0, 0, 0, workgroupStepIndent)).Children(func() {
-				for _, step := range steps {
-					m.activityRow(step)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(0, 0, 0, workgroupStepIndent)).Children(func() {
+				for i, step := range steps {
+					m.activityRow(groupID, i, step)
 				}
 			})
 		}
@@ -122,25 +128,446 @@ func (m *Model) activitySummaryRow(summary, icon string) {
 	})
 }
 
-// activityRow draws one step: its icon, its cleaned label and detail, and how
-// long it took.
-func (m *Model) activityRow(step protocol.TurnWorkStep) {
-	label, detail := m.stepActivitySummary(step)
-	ui.Row().Style(s.Width(s.Fill), s.MinHeight(workgroupRowHeight), s.Gap(conversationStepGap), s.Align(s.Center)).Children(func() {
-		m.iconView(conversationStepIconName(step), conversationStepIcon, conversationStepToken(step.Status))
-		ui.Text(label).Style(m.uiText(12, s.SingleLine(true), s.TextColor(m.tok("textSecondary"))), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
-		if detail != "" {
-			ui.Text(detail).Style(m.uiText(11, s.SingleLine(true), s.TextColor(m.tok("textMuted"))), s.Grow(1), s.Basis(0), s.MinWidth(0)).TooltipTruncated()
-		} else {
-			ui.Box().Style(s.Grow(1))
+// workgroupStepKey returns the stable expansion key of one step inside a work
+// group.
+func workgroupStepKey(groupID string, index int, step protocol.TurnWorkStep) string {
+	if id := strings.TrimSpace(step.ID); id != "" {
+		return groupID + "/" + id
+	}
+	return fmt.Sprintf("%s/#%d", groupID, index)
+}
+
+// stepHasExpandableDetails reports whether a step carries structured Input,
+// Output, or Diff payloads that can be expanded inline.
+func stepHasExpandableDetails(step protocol.TurnWorkStep) bool {
+	return strings.TrimSpace(step.Input) != "" ||
+		strings.TrimSpace(step.Output) != "" ||
+		strings.TrimSpace(step.Diff) != ""
+}
+
+// stepDeckPath converts a step's FilePath into a clean project-relative path
+// suitable for openProjectFileInDeck.
+func stepDeckPath(filePath, root string) string {
+	cleaned := cleanActivityPath(strings.TrimSpace(filePath), root)
+	cleaned = strings.TrimPrefix(cleaned, "./")
+	return strings.TrimSpace(cleaned)
+}
+
+// stepThinkingText extracts the full thinking text while preserving line breaks
+// and stripping workspace/worktree path prefixes.
+func stepThinkingText(step protocol.TurnWorkStep, root string) string {
+	raw := strings.TrimSpace(step.Detail)
+	if raw == "" {
+		raw = strings.TrimSpace(step.Output)
+	}
+	if raw == "" {
+		label := strings.TrimSpace(step.Label)
+		if !strings.EqualFold(label, "Thinking") && !strings.EqualFold(label, "Reasoning") {
+			raw = label
 		}
-		if step.DurationMs > 0 {
-			duration := stage.FormatDuration(step.DurationMs)
-			if step.DurationMs < 1000 {
-				duration = fmt.Sprintf("%d ms", step.DurationMs)
+	}
+	if raw == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = cleanActivityPath(line, root)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// isLongThinking reports whether a thought should collapse behind a toggle
+// rather than expanding inline by default.
+func isLongThinking(thought string) bool {
+	return strings.Contains(thought, "\n") || utf8.RuneCountInString(thought) > workgroupThinkingPreview
+}
+
+// thinkingPreview returns a bounded first-line preview for a collapsed long
+// thinking block.
+func thinkingPreview(thought string) string {
+	firstLine, _, hasMoreLines := strings.Cut(thought, "\n")
+	firstLine = strings.TrimSpace(firstLine)
+	runes := []rune(firstLine)
+	if len(runes) > workgroupThinkingPreview {
+		return strings.TrimSpace(string(runes[:workgroupThinkingPreview])) + "..."
+	}
+	if hasMoreLines {
+		return firstLine + "..."
+	}
+	return firstLine
+}
+
+// activityRow draws one step: thinking blocks render with a distinct visual
+// treatment, and tool steps with Input/Output/Diff are clickable to expand or
+// collapse their structured viewer.
+func (m *Model) activityRow(groupID string, index int, step protocol.TurnWorkStep) {
+	key := workgroupStepKey(groupID, index, step)
+	if isThinkingStep(step) {
+		m.activityThinkingRow(key, step)
+		return
+	}
+	m.activityToolRow(key, step)
+}
+
+// activityThinkingRow renders a Thinking/Reasoning step visually distinct from
+// tool calls so long thoughts are never silently truncated into half a line.
+func (m *Model) activityThinkingRow(key string, step protocol.TurnWorkStep) {
+	thought := stepThinkingText(step, m.Root())
+	collapsible := isLongThinking(thought) || stepHasExpandableDetails(step)
+	expanded := collapsible && m.stream.isStepExpanded(key)
+	toggle := func() {
+		m.stream.toggleStepExpanded(key)
+		m.refresh()
+	}
+
+	ui.Row().Style(
+		s.Width(s.Fill), s.Radius(8), s.Background(m.tok("bgSurface")),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")), s.Overflow(s.Clip),
+	).Children(func() {
+		ui.Box().Style(s.Width(3), s.Height(s.Fill), s.NoShrink(true), s.Background(func() s.Color {
+			return m.pal.Get().Bot.Alpha(0.45)
+		}))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Padding(6, 10)).Children(func() {
+			headerContent := func() {
+				if collapsible {
+					chevron := "chevron-right"
+					if expanded {
+						chevron = "chevron-down"
+					}
+					m.iconView(chevron, 12, "textMuted")
+				}
+				m.iconView("inspect", conversationStepIcon, conversationStepToken(step.Status))
+				ui.Text(m.t("Thinking")).Style(
+					m.uiText(11, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
+					s.NoShrink(true),
+				)
+				ui.Box().Style(s.Grow(1))
+				if collapsible {
+					hint := m.t("Show full thinking")
+					if expanded {
+						hint = m.t("Show less")
+					}
+					ui.Text(hint).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
+				if step.DurationMs > 0 {
+					m.stepDurationBadge(step.DurationMs)
+				}
 			}
-			ui.Text(duration).Style(m.metaText(), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			if collapsible {
+				btn := asButton(ui.Row()).Expanded(expanded).Label(m.t("Thinking")).Style(
+					s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Radius(4),
+				).OnClick(toggle)
+				m.hoverFill(btn, 4)
+				btn.Children(headerContent)
+			} else {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(headerContent)
+			}
+			if thought != "" {
+				if !collapsible || expanded {
+					body := func() {
+						ui.Text(thought).Style(
+							m.uiText(12, s.SingleLine(false), s.TextColor(m.tok("textSecondary"))),
+							s.Width(s.Fill),
+						)
+					}
+					if collapsible {
+						ui.ScrollView().Label(m.t("Thinking")).Style(
+							s.Width(s.Fill), s.MaxHeight(workgroupThinkingMaxHeight),
+						).Children(body)
+					} else {
+						body()
+					}
+				} else {
+					ui.Text(thinkingPreview(thought)).Style(
+						m.uiText(12, s.SingleLine(false), s.TextColor(m.tok("textMuted"))),
+						s.Width(s.Fill),
+					)
+				}
+			}
+			if expanded && stepHasExpandableDetails(step) {
+				m.activityStepDetails(key, step, stepDeckPath(step.FilePath, m.Root()))
+			}
+		})
+	})
+}
+
+// activityToolRow renders one tool or file step with an optional expand/collapse
+// chevron, clickable FilePath Deck link, and structured Input/Output/Diff panel.
+func (m *Model) activityToolRow(key string, step protocol.TurnWorkStep) {
+	label, detail := m.stepActivitySummary(step)
+	expandable := stepHasExpandableDetails(step)
+	expanded := expandable && m.stream.isStepExpanded(key)
+	deckPath := stepDeckPath(step.FilePath, m.Root())
+	isErr := step.IsError || step.Status == protocol.TurnStatusFailed
+
+	labelTone := "textSecondary"
+	if isErr {
+		labelTone = "signalRed"
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.MinHeight(workgroupRowHeight), s.Gap(conversationStepGap), s.Align(s.Center)).Children(func() {
+			mainContent := func() {
+				if expandable {
+					chevron := "chevron-right"
+					if expanded {
+						chevron = "chevron-down"
+					}
+					m.iconView(chevron, 12, "textMuted")
+				}
+				m.iconView(conversationStepIconName(step), conversationStepIcon, conversationStepToken(step.Status))
+				ui.Text(label).Style(m.uiText(12, s.SingleLine(true), s.TextColor(m.tok(labelTone))), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
+				if detail != "" {
+					ui.Text(detail).Style(m.uiText(11, s.SingleLine(true), s.TextColor(m.tok("textMuted"))), s.Grow(1), s.Basis(0), s.MinWidth(0)).TooltipTruncated()
+				} else {
+					ui.Box().Style(s.Grow(1))
+				}
+			}
+			if expandable {
+				rowBtn := asButton(ui.Row()).Expanded(expanded).Label(label).Style(
+					s.Grow(1), s.Basis(0), s.MinWidth(0), s.MinHeight(workgroupRowHeight),
+					s.Gap(conversationStepGap), s.Align(s.Center), s.Padding(1, 4),
+					s.Radius(6), s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					m.stream.toggleStepExpanded(key)
+					m.refresh()
+				})
+				m.hoverFill(rowBtn, 6)
+				rowBtn.Children(mainContent)
+			} else {
+				ui.Row().Style(
+					s.Grow(1), s.Basis(0), s.MinWidth(0), s.MinHeight(workgroupRowHeight),
+					s.Gap(conversationStepGap), s.Align(s.Center),
+				).Children(mainContent)
+			}
+			if deckPath != "" {
+				fileBtn := asButton(ui.Row()).Label(deckPath).Tooltip(m.t("Open in Deck")).Style(
+					s.Align(s.Center), s.Gap(4), s.Padding(1, 6), s.Radius(4),
+					s.NoShrink(true), s.Cursor(s.CursorPointer), s.Background(m.tok("bgSurface")),
+					s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+				).OnClick(func() {
+					m.openProjectFileInDeck(deckPath)
+				})
+				m.hoverFill(fileBtn, 4)
+				fileBtn.Children(func() {
+					m.iconView("files", 11, "accentBot")
+					ui.Text(deckPath).Style(m.codeText(10.5, s.SingleLine(true)), s.TextColor(m.tok("accentBot")))
+				})
+			}
+			if step.DurationMs > 0 {
+				m.stepDurationBadge(step.DurationMs)
+			}
+		})
+		if expanded {
+			m.activityStepDetails(key, step, deckPath)
 		}
+	})
+}
+
+func (m *Model) stepDurationBadge(durationMs int64) {
+	duration := stage.FormatDuration(durationMs)
+	if durationMs < 1000 {
+		duration = fmt.Sprintf("%d ms", durationMs)
+	}
+	ui.Text(duration).Style(m.metaText(), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+}
+
+// activityStepDetails renders the expanded Input, Output, and colorized Diff
+// sections of one work step inside bounded scroll containers.
+func (m *Model) activityStepDetails(key string, step protocol.TurnWorkStep, deckPath string) {
+	isErr := step.IsError || step.Status == protocol.TurnStatusFailed
+	ui.Column().Label(m.t("Step details")).Style(
+		s.Width(s.Fill), s.Gap(8), s.Padding(8, 10), s.Radius(8),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		if input := strings.TrimSpace(step.Input); input != "" {
+			m.stepCodeSection(m.t("Input"), step.ToolName, input, "textSecondary", workgroupInputMaxHeight)
+		}
+		if output := strings.TrimSpace(step.Output); output != "" {
+			heading := m.t("Output")
+			tone := "textSecondary"
+			if isErr {
+				heading = m.t("Error output")
+				tone = "signalRed"
+			}
+			m.stepCodeSection(heading, "", output, tone, workgroupOutputMaxHeight)
+		}
+		if diff := strings.TrimSpace(step.Diff); diff != "" {
+			m.stepDiffSection(key+":diff", diff, deckPath)
+		}
+	})
+}
+
+func (m *Model) stepCodeSection(heading, badge, text, textTone string, maxHeight float32) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			headingTone := "textMuted"
+			if textTone == "signalRed" {
+				headingTone = "signalRed"
+			}
+			ui.Text(heading).Style(m.uiText(11, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok(headingTone))))
+			if strings.TrimSpace(badge) != "" {
+				ui.Text(badge).Style(m.codeText(10.5, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
+			}
+		})
+		ui.ScrollView().Label(heading).Style(
+			s.Width(s.Fill), s.MaxHeight(maxHeight), s.Radius(6),
+			s.Background(m.tok("bgCanvas")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")), s.Padding(6, 8),
+		).Children(func() {
+			ui.Text(text).Style(
+				m.codeText(11, s.SingleLine(false)),
+				s.TextColor(m.tok(textTone)), s.Width(s.Fill),
+			)
+		})
+	})
+}
+
+func (m *Model) stepDiffSection(copyKey, diff, deckPath string) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Text(m.t("Diff")).Style(m.uiText(11, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textMuted"))))
+			ui.Box().Style(s.Grow(1))
+			if deckPath != "" {
+				openBtn := asButton(ui.Row()).Label(m.t("Open in Deck")).Style(
+					s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(4),
+					s.Cursor(s.CursorPointer), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+				).OnClick(func() {
+					m.openProjectFileInDeck(deckPath)
+				})
+				m.hoverFill(openBtn, 4)
+				openBtn.Children(func() {
+					m.iconView("diff", 11, "textSecondary")
+					ui.Text(m.t("Open in Deck")).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+				})
+			}
+			copyBtn := asButton(ui.Row()).Label(m.t("Copy diff")).Style(
+				s.Align(s.Center), s.Gap(4), s.Padding(2, 6), s.Radius(4),
+				s.Cursor(s.CursorPointer), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			).OnClick(func() {
+				m.copyStepDiff(copyKey, diff)
+			})
+			m.hoverFill(copyBtn, 4)
+			copyBtn.Children(func() {
+				ui.DynamicOn(func() bool {
+					return conversationCopiedMessage.Get() == copyKey
+				}, func(copied bool) {
+					icon := "copy"
+					label := m.t("Copy diff")
+					if copied {
+						icon = "check"
+						label = m.t("Copied")
+					}
+					m.iconView(icon, 11, "textSecondary")
+					ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+				})
+			})
+		})
+		ui.ScrollView().Label(m.t("Diff")).Style(
+			s.Width(s.Fill), s.MaxHeight(workgroupDiffMaxHeight), s.Radius(6),
+			s.Background(m.tok("bgCanvas")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")), s.Padding(4, 0),
+		).Children(func() {
+			lines := strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n")
+			ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+				limit := len(lines)
+				if limit > workgroupDiffMaxLines {
+					limit = workgroupDiffMaxLines
+				}
+				for _, line := range lines[:limit] {
+					m.diffCodeLine(line)
+				}
+				if len(lines) > limit {
+					rest := strings.Join(lines[limit:], "\n")
+					ui.Text(rest).Style(
+						m.codeText(11, s.SingleLine(false)),
+						s.TextColor(m.tok("textSecondary")), s.Padding(2, 8), s.Width(s.Fill),
+					)
+				}
+			})
+		})
+	})
+}
+
+// diffLineKind classifies one unified diff line for syntax coloring.
+type diffLineKind int
+
+const (
+	diffLineContext diffLineKind = iota
+	diffLineAdded
+	diffLineRemoved
+	diffLineHunk
+	diffLineHeader
+)
+
+func classifyDiffLine(line string) diffLineKind {
+	switch {
+	case strings.HasPrefix(line, "@@"):
+		return diffLineHunk
+	case strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "diff "):
+		return diffLineHeader
+	case strings.HasPrefix(line, "+"):
+		return diffLineAdded
+	case strings.HasPrefix(line, "-"):
+		return diffLineRemoved
+	default:
+		return diffLineContext
+	}
+}
+
+func (m *Model) diffCodeLine(line string) {
+	kind := classifyDiffLine(line)
+	textTone := "textSecondary"
+	var bg s.Attr
+	hasBg := false
+	switch kind {
+	case diffLineAdded:
+		textTone = "statusSuccess"
+		bg = s.Background(func() s.Color { return m.pal.Get().Success.Alpha(0.11) })
+		hasBg = true
+	case diffLineRemoved:
+		textTone = "signalRed"
+		bg = s.Background(func() s.Color { return m.pal.Get().Danger.Alpha(0.11) })
+		hasBg = true
+	case diffLineHunk:
+		textTone = "accentBot"
+		bg = s.Background(func() s.Color { return m.pal.Get().Bot.Alpha(0.10) })
+		hasBg = true
+	case diffLineHeader:
+		textTone = "textMuted"
+	}
+	display := line
+	if display == "" {
+		display = " "
+	}
+	row := ui.Row().Style(s.Width(s.Fill), s.Padding(1, 8))
+	if hasBg {
+		row.Style(bg)
+	}
+	row.Children(func() {
+		ui.Text(display).Style(
+			m.codeText(11, s.SingleLine(false)),
+			s.TextColor(m.tok(textTone)), s.Width(s.Fill),
+		)
+	})
+}
+
+func (m *Model) copyStepDiff(key, diff string) {
+	if m.ctx == nil {
+		m.status.Set(m.t("Could not copy the diff: this window has no clipboard."))
+		return
+	}
+	m.status.Set("")
+	m.ctx.WriteClipboardThen(diff, func(err error) {
+		if err != nil {
+			m.status.Set(m.tf("Could not copy the diff: %s", err.Error()))
+			return
+		}
+		copied := conversationCopiedMessage
+		copied.Set(key)
+		m.ctx.After(conversationCopiedShown, func() {
+			if copied.Peek() == key {
+				copied.Set("")
+			}
+		})
 	})
 }
 

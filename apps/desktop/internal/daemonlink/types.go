@@ -31,6 +31,7 @@ const (
 	MethodSessionList       = "session.list"
 	MethodSessionCreate     = "session.create"
 	MethodSessionMessages   = "session.messages"
+	MethodSessionWorkGroups = "session.workgroups"
 	// MethodSessionAttachment returns the bytes of one image of a session
 	// message. The daemon serves it on the local socket alone.
 	MethodSessionAttachment   = "session.attachment"

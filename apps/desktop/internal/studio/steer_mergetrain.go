@@ -39,8 +39,45 @@ func (m *Model) steerRunID() string {
 	return strings.TrimSpace(m.run.run.Turn.ID)
 }
 
-// steerAvailable reports whether the composer offers the one-click steer action:
-// the agent is working and the draft carries words to hand it.
+// steerSupportsInFlight reports whether the running session's agent supports
+// native in-flight steering (such as WorkBee). Providers without native steer
+// support queue the message to run after the current turn finishes.
+func (m *Model) steerSupportsInFlight() bool {
+	if m.run.run.SupportsSessionSteer {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(m.run.run.Agent), "workbee")
+}
+
+// steerButtonLabel returns the short composer button label matching the active
+// provider's steering capability.
+func (m *Model) steerButtonLabel() string {
+	if m.steerSupportsInFlight() {
+		return m.t("Steer")
+	}
+	return m.t("Queue")
+}
+
+// steerButtonActionLabel returns the accessible label for the steer/queue
+// button.
+func (m *Model) steerButtonActionLabel() string {
+	if m.steerSupportsInFlight() {
+		return m.t("Steer running turn")
+	}
+	return m.t("Queue for next turn")
+}
+
+// steerButtonTooltip explains whether the message redirects the active turn
+// immediately or queues after it completes.
+func (m *Model) steerButtonTooltip() string {
+	if m.steerSupportsInFlight() {
+		return m.t("Redirect the running turn immediately")
+	}
+	return m.t("Queue to send after the current turn finishes")
+}
+
+// steerAvailable reports whether the composer offers the one-click steer/queue
+// action: the agent is working and the draft carries words to hand it.
 func (m *Model) steerAvailable() bool {
 	if !m.steerRunning() || m.stream == nil || m.composerDraft == nil {
 		return false
@@ -79,8 +116,9 @@ func (m *Model) steerComposer() {
 		Text:      text,
 		Mode:      protocol.SteerDeliveryInFlight,
 	}
-	if req.RunID == "" {
-		// The turn has not named its run yet, so the text waits for it.
+	if !m.steerSupportsInFlight() || req.RunID == "" {
+		// Providers without native in-flight steering (or a turn without a run
+		// id yet) queue the message for after the current turn.
 		req.Mode = protocol.SteerDeliveryQueued
 	}
 	if err := req.Validate(); err != nil {

@@ -3,6 +3,9 @@ package studio
 import (
 	"fmt"
 	"math"
+	pathpkg "path"
+	"strconv"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,7 +14,13 @@ import (
 )
 
 // Run panel metrics.
-const runPanelButton = 28
+const (
+	runPanelButton           = 28
+	permissionPreviewChars   = 600
+	permissionPreviewLines   = 8
+	permissionCompactHeight  = 160
+	permissionExpandedHeight = 420
+)
 
 // runPanelKey is what remakes the run panel.
 type runPanelKey struct {
@@ -64,7 +73,7 @@ func (m *Model) runPanelDigest() string {
 	}
 	prompts := ""
 	for _, prompt := range r.run.Permissions {
-		prompts += prompt.ID + ","
+		prompts += prompt.ID + ":" + strconv.FormatBool(m.stream.isStepExpanded("perm:"+prompt.ID)) + ","
 	}
 	return fmt.Sprintf("%s|%s|%s|%s|%t|%s|%s", r.session, r.run.Status, r.run.Error, prompts,
 		r.locked(), r.notice, r.readError)
@@ -126,18 +135,106 @@ func (m *Model) typingView() {
 	})
 }
 
-// permissionCard shows one question of the agent with the answers it offers.
+// permissionCard shows one question of the agent with the answers it offers,
+// full expandable command/diff details, and a Deck link when a file is named.
 func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
+	expandKey := "perm:" + prompt.ID
+	longDetail := permissionDetailIsLong(prompt.Detail)
+	expanded := longDetail && m.stream.isStepExpanded(expandKey)
+	deckPath := permissionDeckPath(prompt, m.Root())
+
 	ui.Column().Label("Permission "+prompt.ID).Style(
 		s.Width(s.Fill), s.Padding(14), s.Gap(10), s.Radius(cornerCard),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(func() s.Color { return m.pal.Get().Honey.Alpha(0.45) }),
 		m.jellyCardShadow(), jellyPanelEnter(),
 	).Children(func() {
-		ui.Text(prompt.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary"))))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(prompt.Title).Style(
+				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary"))),
+				s.Grow(1), s.MinWidth(0),
+			)
+			if deckPath != "" {
+				openBtn := asButton(ui.Row()).Label(m.t("Open in Deck")).Tooltip(deckPath).Style(
+					s.Align(s.Center), s.Gap(4), s.Padding(3, 8), s.Radius(cornerControl),
+					s.NoShrink(true), s.Cursor(s.CursorPointer), s.Background(m.tok("bgSurface")),
+					s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+				).OnClick(func() {
+					m.openProjectFileInDeck(deckPath)
+				})
+				m.hoverFill(openBtn, cornerControl)
+				openBtn.Children(func() {
+					m.iconView("files", 12, "accentBot")
+					ui.Text(m.t("Open in Deck")).Style(m.metaText(), s.TextColor(m.tok("accentBot")))
+				})
+			}
+		})
 		if prompt.Detail != "" {
+			if longDetail {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					chevron := "chevron-right"
+					toggleLabel := m.t("Show full details")
+					if expanded {
+						chevron = "chevron-down"
+						toggleLabel = m.t("Show less")
+					}
+					toggleBtn := asButton(ui.Row()).Expanded(expanded).Label(toggleLabel).Style(
+						s.Align(s.Center), s.Gap(4), s.Padding(2, 8), s.Radius(cornerControl),
+						s.Cursor(s.CursorPointer), s.Background(m.tok("bgSurface")),
+						s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+					).OnClick(func() {
+						m.stream.toggleStepExpanded(expandKey)
+						m.refresh()
+					})
+					m.hoverFill(toggleBtn, cornerControl)
+					toggleBtn.Children(func() {
+						m.iconView(chevron, 12, "textSecondary")
+						ui.Text(toggleLabel).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+					})
+					ui.Box().Style(s.Grow(1))
+					copyBtn := asButton(ui.Row()).Label(m.t("Copy")).Style(
+						s.Align(s.Center), s.Gap(4), s.Padding(2, 8), s.Radius(cornerControl),
+						s.Cursor(s.CursorPointer), s.Background(m.tok("bgSurface")),
+						s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+					).OnClick(func() {
+						m.copyStepDiff(expandKey+":copy", prompt.Detail)
+					})
+					m.hoverFill(copyBtn, cornerControl)
+					copyBtn.Children(func() {
+						m.iconView("copy", 11, "textSecondary")
+						ui.Text(m.t("Copy")).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+					})
+				})
+			}
+			shown := prompt.Detail
+			maxHeight := float32(permissionCompactHeight)
+			if longDetail && !expanded {
+				shown = permissionDetailPreview(prompt.Detail)
+			} else if expanded {
+				maxHeight = permissionExpandedHeight
+			}
 			// It scrolls, so a long request never hides what is asked.
-			ui.ScrollView().Label("What the agent asks for").Style(s.Width(s.Fill), s.MaxHeight(160)).Children(func() {
-				ui.Text(prompt.Detail).Style(m.codeText(12, s.Width(s.Fill), s.SingleLine(false), s.TextColor(m.tok("textSecondary"))))
+			ui.ScrollView().Label("What the agent asks for").Style(
+				s.Width(s.Fill), s.MaxHeight(maxHeight), s.Radius(6),
+				s.Background(m.tok("bgCanvas")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")), s.Padding(6, 8),
+			).Children(func() {
+				if permissionDetailHasDiff(shown) {
+					lines := strings.Split(strings.ReplaceAll(shown, "\r\n", "\n"), "\n")
+					ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+						limit := len(lines)
+						if limit > workgroupDiffMaxLines {
+							limit = workgroupDiffMaxLines
+						}
+						for _, line := range lines[:limit] {
+							m.diffCodeLine(line)
+						}
+						if len(lines) > limit {
+							rest := strings.Join(lines[limit:], "\n")
+							ui.Text(rest).Style(m.codeText(12, s.Width(s.Fill), s.SingleLine(false), s.TextColor(m.tok("textSecondary"))))
+						}
+					})
+					return
+				}
+				ui.Text(shown).Style(m.codeText(12, s.Width(s.Fill), s.SingleLine(false), s.TextColor(m.tok("textSecondary"))))
 			})
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
@@ -151,6 +248,96 @@ func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 			}
 		})
 	})
+}
+
+func permissionDetailIsLong(detail string) bool {
+	if len(detail) > permissionPreviewChars {
+		return true
+	}
+	return strings.Count(detail, "\n") >= permissionPreviewLines
+}
+
+func permissionDetailPreview(detail string) string {
+	lines := strings.Split(strings.ReplaceAll(detail, "\r\n", "\n"), "\n")
+	if len(lines) > permissionPreviewLines {
+		lines = lines[:permissionPreviewLines]
+	}
+	preview := strings.Join(lines, "\n")
+	if len(preview) > permissionPreviewChars {
+		preview = strings.ToValidUTF8(preview[:permissionPreviewChars], "")
+	}
+	return strings.TrimRight(preview, "\n ") + "\n..."
+}
+
+func permissionDetailHasDiff(detail string) bool {
+	hasAdd, hasDel := false, false
+	for line := range strings.Lines(detail) {
+		switch {
+		case strings.HasPrefix(line, "@@ "):
+			return true
+		case strings.HasPrefix(line, "+ "):
+			hasAdd = true
+		case strings.HasPrefix(line, "- "):
+			hasDel = true
+		}
+	}
+	return hasAdd || hasDel
+}
+
+// permissionDeckPath extracts a project-relative file path from a permission
+// prompt's title or detail header when one is present.
+func permissionDeckPath(prompt daemonlink.PermissionPrompt, root string) string {
+	for _, candidate := range []string{
+		permissionPathFromTitle(prompt.Title),
+		permissionPathFromDetail(prompt.Detail),
+	} {
+		cleaned := stepDeckPath(candidate, root)
+		if isRelativeProjectFile(cleaned) {
+			return cleaned
+		}
+	}
+	return ""
+}
+
+func permissionPathFromTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	for _, verb := range []string{"Edit ", "Read ", "Delete ", "Move ", "Write ", "edit ", "read ", "delete ", "move ", "write "} {
+		if rest, ok := strings.CutPrefix(title, verb); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	if !strings.ContainsAny(title, " \t") {
+		return title
+	}
+	return ""
+}
+
+func permissionPathFromDetail(detail string) string {
+	first, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(detail), "\r\n", "\n"), "\n")
+	first = strings.TrimSpace(first)
+	if first == "" || strings.ContainsAny(first, " \t") {
+		return ""
+	}
+	if strings.HasPrefix(first, "-") || strings.HasPrefix(first, "+") || strings.HasPrefix(first, "{") || strings.HasPrefix(first, "[") {
+		return ""
+	}
+	return first
+}
+
+func isRelativeProjectFile(value string) bool {
+	if value == "" || strings.ContainsAny(value, " \t\n\r") {
+		return false
+	}
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "..") {
+		return false
+	}
+	if len(value) >= 2 && value[1] == ':' {
+		return false
+	}
+	return strings.Contains(value, "/") || pathpkg.Ext(value) != ""
 }
 
 // runButton is an outlined panel button. A disabled one keeps its place and

@@ -67,11 +67,12 @@ type PermissionPrompt struct {
 
 // SessionRun is the answer of session.state: the live side of one session.
 type SessionRun struct {
-	SessionID string    `json:"sessionId"`
-	Agent     string    `json:"agent"`
-	AgentName string    `json:"agentName"`
-	Status    RunStatus `json:"status"`
-	Error     string    `json:"error,omitempty"`
+	SessionID            string    `json:"sessionId"`
+	Agent                string    `json:"agent"`
+	AgentName            string    `json:"agentName"`
+	SupportsSessionSteer bool      `json:"supportsSessionSteer,omitempty"`
+	Status               RunStatus `json:"status"`
+	Error                string    `json:"error,omitempty"`
 	// Turn is the work group of the current turn, or of the last one.
 	Turn *protocol.TurnWorkGroup `json:"turn,omitempty"`
 	// Draft is the reply text streamed so far. It is empty once the reply is
@@ -139,6 +140,18 @@ func (l *Link) DeleteSession(ctx context.Context, sessionID, worktree string) (S
 func (l *Link) SessionRun(ctx context.Context, sessionID string) (SessionRun, error) {
 	var out SessionRun
 	err := l.Call(ctx, MethodSessionState, map[string]string{"sessionId": sessionID}, &out)
+	return out, err
+}
+
+// SessionWorkGroups reads the persisted turn work groups of one session, oldest
+// first. A limit of 0 or less returns all persisted groups.
+func (l *Link) SessionWorkGroups(ctx context.Context, sessionID string, limit int) ([]protocol.TurnWorkGroup, error) {
+	params := map[string]any{"sessionId": sessionID}
+	if limit > 0 {
+		params["limit"] = limit
+	}
+	var out []protocol.TurnWorkGroup
+	err := l.Call(ctx, MethodSessionWorkGroups, params, &out)
 	return out, err
 }
 

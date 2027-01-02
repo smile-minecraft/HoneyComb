@@ -70,7 +70,15 @@ func TestAQuestionSaysWhatItIsAbout(t *testing.T) {
 			}
 		})
 	}
-	payload, err := json.Marshal(map[string]any{"rawInput": map[string]string{"command": strings.Repeat("x", 2*maxDetailBytes)}})
+	longCmd := strings.Repeat("x", 2*maxDetailBytes)
+	longPayload, err := json.Marshal(map[string]any{"rawInput": map[string]string{"command": longCmd}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, detail := describe(acp.PermissionRequest{Payload: longPayload}, root); detail != longCmd {
+		t.Errorf("an 8 KiB command was truncated: got len %d, want %d", len(detail), len(longCmd))
+	}
+	payload, err := json.Marshal(map[string]any{"rawInput": map[string]string{"command": strings.Repeat("x", 2*maxPermissionDetailBytes)}})
 	if err != nil {
 		t.Fatal(err)
 	}

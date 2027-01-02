@@ -1,8 +1,11 @@
 package studio
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -210,5 +213,103 @@ func TestWorkGroupShortSkipsActivitySummary(t *testing.T) {
 	}
 	if _, ok := tt.Find("Activity history"); ok {
 		t.Error("a short work group used the bounded activity scroll area")
+	}
+}
+
+func TestWorkGroupClassifyDiffLines(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want diffLineKind
+	}{
+		{"@@ -1,3 +1,4 @@", diffLineHunk},
+		{"--- a/main.go", diffLineHeader},
+		{"+++ b/main.go", diffLineHeader},
+		{"+added line", diffLineAdded},
+		{"-removed line", diffLineRemoved},
+		{" context line", diffLineContext},
+	} {
+		if got := classifyDiffLine(tc.line); got != tc.want {
+			t.Errorf("classifyDiffLine(%q) = %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestWorkGroupExpandableStepShowsInputOutputDiffCopyAndDeckLink(t *testing.T) {
+	model, tt := conversationWindow(t)
+	tt.SetClipboard("")
+	tmp := t.TempDir()
+	model.ws.root = tmp
+	if err := os.WriteFile(filepath.Join(tmp, "main.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatalf("write workspace file: %v", err)
+	}
+	tt.Frame()
+
+	diffText := "@@ -1,2 +1,3 @@\n-oldLine()\n+newLine()\n context()"
+	longThought := "First line of deep reasoning about the refactor.\nSecond line with the complete plan that must not be cut off into half a sentence."
+	model.Shell().Stage().UpsertWorkGroup(protocol.TurnWorkGroup{
+		ID: "turn-expand", SessionID: demoGenUIConversationSession, TurnID: "turn-expand",
+		Status: protocol.TurnStatusCompleted, StartedAt: fixedNow(), DurationMs: 1200,
+		Steps: []protocol.TurnWorkStep{
+			{
+				ID: "think-1", Kind: "thinking", Label: "Thinking",
+				Detail: longThought, Status: protocol.TurnStatusCompleted,
+			},
+			{
+				ID: "edit-1", Kind: "edit", Label: "Edit main.go",
+				ToolName: "apply_patch", FilePath: "main.go",
+				Input:  `{"path":"main.go","op":"replace"}`,
+				Output: "patched main.go with 1 hunk",
+				Diff:   diffText,
+				Status: protocol.TurnStatusCompleted, DurationMs: 420,
+			},
+		},
+	})
+	model.refresh()
+	tt.Frame()
+	tt.Frame()
+
+	// Thinking block starts collapsed for long multi-line thoughts and expands on click.
+	scrollIntoView(t, model, tt, "Show full thinking")
+	if tt.HasText("Second line with the complete plan") {
+		t.Fatal("long thinking was already expanded before clicking")
+	}
+	tt.Click("Thinking")
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Second line with the complete plan") {
+		t.Fatalf("expanded thinking missing full text: %q", tt.Texts())
+	}
+
+	// Tool step starts collapsed; clicking expands Input, Output, and Diff.
+	scrollIntoView(t, model, tt, "Edit main.go")
+	if tt.HasText("patched main.go with 1 hunk") {
+		t.Fatal("tool step output was visible before expanding")
+	}
+	tt.Click("Edit main.go")
+	tt.Frame()
+	tt.Frame()
+	scrollIntoView(t, model, tt, "patched main.go with 1 hunk")
+	for _, want := range []string{`{"path":"main.go","op":"replace"}`, "patched main.go with 1 hunk", "+newLine()", "-oldLine()", "@@ -1,2 +1,3 @@"} {
+		if !tt.HasText(want) {
+			t.Errorf("expanded step missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Clicking Copy diff puts the diff text on the clipboard.
+	scrollIntoView(t, model, tt, "Copy diff")
+	tt.Click("Copy diff")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.Clipboard() == diffText },
+		"copy diff did not write diff to clipboard")
+
+	// Clicking the FilePath link opens main.go in the Deck editor.
+	scrollIntoView(t, model, tt, "main.go")
+	tt.Click("main.go")
+	tt.Frame()
+	tt.Frame()
+	if model.Shell().Deck().Collapsed() {
+		t.Error("clicking FilePath link left Deck collapsed")
+	}
+	if got := model.Shell().Deck().Editor().Path(); got != "main.go" {
+		t.Errorf("Deck editor path = %q, want main.go", got)
 	}
 }

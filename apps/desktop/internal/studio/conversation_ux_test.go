@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -219,4 +220,45 @@ func abs(n int) int {
 		return -n
 	}
 	return n
+}
+
+func TestComposerAtFileFuzzyAutocompleteKeyboardAndClick(t *testing.T) {
+	model, tt := conversationWindow(t)
+	model.ws.tree.Entries = []deck.FileEntry{
+		{Path: "README.md"},
+		{Path: "apps/desktop/internal/studio/workgroup_view.go"},
+		{Path: "apps/desktop/internal/studio/conversation_view.go"},
+		{Path: "honeycomb/pkg/client/studio.go"},
+	}
+	tt.Frame()
+
+	// Typing @ triggers fuzzy matching and keyboard Down + Enter inserts the relative path.
+	model.composerDraft.Set("Check @view")
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("apps/desktop/internal/studio/conversation_view.go") {
+		t.Fatalf("missing fuzzy match in @ popup: %q", tt.Texts())
+	}
+	if !model.handleComposerAtKey(ui.TextKey{Key: ui.KeyDown}, model.composerDraft) {
+		t.Fatal("Down key was not handled while @ popup is open")
+	}
+	if !model.handleComposerAtKey(ui.TextKey{Key: ui.KeyEnter}, model.composerDraft) {
+		t.Fatal("Enter key was not handled while @ popup is open")
+	}
+	got := model.composerDraft.Peek()
+	if !strings.Contains(got, "@apps/desktop/internal/studio/conversation_view.go ") {
+		t.Fatalf("draft after Down+Enter = %q, want conversation_view.go", got)
+	}
+
+	// Clicking a popup item inserts its project-relative path.
+	model.composerDraft.Set("Inspect @client")
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("honeycomb/pkg/client/studio.go"); err != nil {
+		t.Fatalf("click @ popup item: %v", err)
+	}
+	tt.Frame()
+	if got := model.composerDraft.Peek(); got != "Inspect @honeycomb/pkg/client/studio.go " {
+		t.Fatalf("draft after click = %q, want %q", got, "Inspect @honeycomb/pkg/client/studio.go ")
+	}
 }

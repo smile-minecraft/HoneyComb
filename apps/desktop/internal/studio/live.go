@@ -466,8 +466,8 @@ func (m *Model) transcriptLoading() bool {
 	return id != "" && m.isSession(id) && m.live.transcript != id
 }
 
-// loadTranscript reads the messages, the run and the usage of the open session
-// and puts them in place of what is on screen.
+// loadTranscript reads the messages, the persisted work groups, the run and
+// the usage of the open session and puts them in place of what is on screen.
 func (m *Model) loadTranscript() {
 	id := m.live.session
 	if id == "" || !m.isSession(id) {
@@ -479,6 +479,12 @@ func (m *Model) loadTranscript() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		messages, err := link.Messages(ctx, id)
+		var groups []protocol.TurnWorkGroup
+		if err == nil {
+			if loadedGroups, wgErr := link.SessionWorkGroups(ctx, id, 0); wgErr == nil {
+				groups = loadedGroups
+			}
+		}
 		return func() {
 			if m.live.session != id {
 				return
@@ -494,9 +500,7 @@ func (m *Model) loadTranscript() {
 			// The images of the transcript that left the window go with it: the
 			// ones this transcript carries are read again as they show.
 			m.images.forget()
-			for _, message := range daemonlink.Messages(messages) {
-				conversation.AppendMessage(message)
-			}
+			restoreTranscriptEntries(conversation, daemonlink.Messages(messages), groups)
 			m.syncConversationArtifacts()
 			m.loadSessionRun()
 			m.refresh()
