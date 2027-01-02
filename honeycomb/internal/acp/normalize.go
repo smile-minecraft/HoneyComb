@@ -35,9 +35,18 @@ const (
 	stepKindError      = "error"
 )
 
-// maxStepDetailRunes bounds the detail text kept on a single step so a long
-// streamed tool output or reasoning block cannot grow a group without limit.
+// maxStepDetailRunes bounds the summary detail text kept on a single step.
 const maxStepDetailRunes = 1024
+
+// Structured payload caps for TurnWorkStep fields. Payloads larger than these
+// limits are cut cleanly at a UTF-8 rune boundary with stepTruncatedMarker.
+const (
+	maxStepInputBytes    = 32 << 10
+	maxStepOutputBytes   = 64 << 10
+	maxStepDiffBytes     = 64 << 10
+	maxStepThinkingBytes = 32 << 10
+	stepTruncatedMarker  = "\n... (truncated)"
+)
 
 // defaultEventKinds is the provider independent vocabulary every normalizer
 // understands. A provider's StreamingEventMap is consulted first, so providers
@@ -585,6 +594,7 @@ func (s *turnGroupState) apply(event protocol.AgentStreamEvent, now time.Time) {
 func (s *turnGroupState) appendText(event protocol.AgentStreamEvent, kind, fallbackLabel string) {
 	if last := s.lastStep(); last != nil && last.step.Kind == kind {
 		last.step.Detail = truncateDetail(last.step.Detail + event.Text)
+		last.step.Output = appendTruncatedPayload(last.step.Output, event.Text, maxStepThinkingBytes)
 		last.step.DurationMs += event.DurationMs
 		return
 	}
@@ -598,6 +608,7 @@ func (s *turnGroupState) appendText(event protocol.AgentStreamEvent, kind, fallb
 			Kind:       kind,
 			Label:      label,
 			Detail:     truncateDetail(event.Text),
+			Output:     truncatePayload(event.Text, maxStepThinkingBytes),
 			DurationMs: event.DurationMs,
 			Status:     protocol.TurnStatusCompleted,
 		},
@@ -625,6 +636,8 @@ func (s *turnGroupState) appendToolCall(event protocol.AgentStreamEvent, now tim
 			Label:    label,
 			Detail:   truncateDetail(summarizeToolInput(event.ToolInput)),
 			FilePath: event.FilePath,
+			ToolName: event.ToolName,
+			Input:    truncatePayload(formatToolInput(event.ToolInput), maxStepInputBytes),
 			Status:   protocol.TurnStatusRunning,
 		},
 		toolName:   event.ToolName,
@@ -641,6 +654,7 @@ func (s *turnGroupState) appendToolResult(event protocol.AgentStreamEvent, now t
 	if index := s.findToolResultTarget(event); index >= 0 {
 		step := s.steps[index]
 		step.open = false
+		step.step.IsError = event.IsError
 		if event.IsError {
 			step.step.Status = protocol.TurnStatusFailed
 		} else {
@@ -651,7 +665,16 @@ func (s *turnGroupState) appendToolResult(event protocol.AgentStreamEvent, now t
 		} else if elapsed := now.Sub(step.startedAt).Milliseconds(); elapsed > 0 {
 			step.step.DurationMs = elapsed
 		}
+		if step.step.ToolName == "" && event.ToolName != "" {
+			step.step.ToolName = event.ToolName
+		}
+		if step.step.Input == "" {
+			if formatted := formatToolInput(event.ToolInput); formatted != "" {
+				step.step.Input = truncatePayload(formatted, maxStepInputBytes)
+			}
+		}
 		if event.ToolOutput != "" {
+			step.step.Output = truncatePayload(event.ToolOutput, maxStepOutputBytes)
 			step.step.Detail = truncateDetail(event.ToolOutput)
 		}
 		if step.step.FilePath == "" {
@@ -678,6 +701,10 @@ func (s *turnGroupState) appendToolResult(event protocol.AgentStreamEvent, now t
 			Label:      label,
 			Detail:     truncateDetail(event.ToolOutput),
 			FilePath:   event.FilePath,
+			ToolName:   event.ToolName,
+			Input:      truncatePayload(formatToolInput(event.ToolInput), maxStepInputBytes),
+			Output:     truncatePayload(event.ToolOutput, maxStepOutputBytes),
+			IsError:    event.IsError,
 			DurationMs: event.DurationMs,
 			Status:     status,
 		},
@@ -711,6 +738,8 @@ func (s *turnGroupState) appendFileChange(event protocol.AgentStreamEvent) {
 			Label:      label,
 			Detail:     truncateDetail(detail),
 			FilePath:   event.FilePath,
+			Diff:       truncatePayload(detail, maxStepDiffBytes),
+			IsError:    event.IsError,
 			DurationMs: event.DurationMs,
 			Status:     status,
 		},
@@ -803,6 +832,8 @@ func (s *turnGroupState) appendError(event protocol.AgentStreamEvent, now time.T
 			Kind:       stepKindError,
 			Label:      label,
 			Detail:     truncateDetail(event.Text),
+			Output:     truncatePayload(event.Text, maxStepOutputBytes),
+			IsError:    true,
 			FilePath:   event.FilePath,
 			DurationMs: event.DurationMs,
 			Status:     protocol.TurnStatusFailed,
@@ -917,16 +948,24 @@ func (s *turnGroupState) updateToolCallStep(step *stepState, event protocol.Agen
 	} else if step.step.Label == "" && event.ToolName != "" {
 		step.step.Label = "Call " + event.ToolName
 	}
+	if formatted := formatToolInput(event.ToolInput); formatted != "" {
+		step.step.Input = truncatePayload(formatted, maxStepInputBytes)
+	}
 	if event.ToolOutput != "" {
+		step.step.Output = truncatePayload(event.ToolOutput, maxStepOutputBytes)
 		step.step.Detail = truncateDetail(event.ToolOutput)
 	} else if detail := summarizeToolInput(event.ToolInput); detail != "" {
 		step.step.Detail = truncateDetail(detail)
+	}
+	if event.IsError {
+		step.step.IsError = true
 	}
 	if event.FilePath != "" {
 		step.step.FilePath = event.FilePath
 	}
 	if event.ToolName != "" {
 		step.toolName = event.ToolName
+		step.step.ToolName = event.ToolName
 	}
 }
 
@@ -1036,6 +1075,20 @@ func summarizeToolInput(input json.RawMessage) string {
 	return compact.String()
 }
 
+// formatToolInput renders tool input JSON in readable multi-line form, falling
+// back to the raw trimmed text when input is not valid JSON.
+func formatToolInput(input json.RawMessage) string {
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, trimmed, "", "  "); err != nil {
+		return string(trimmed)
+	}
+	return indented.String()
+}
+
 // truncateDetail bounds detail text to maxStepDetailRunes runes.
 func truncateDetail(value string) string {
 	if utf8.RuneCountInString(value) <= maxStepDetailRunes {
@@ -1043,6 +1096,35 @@ func truncateDetail(value string) string {
 	}
 	runes := []rune(value)
 	return string(runes[:maxStepDetailRunes-3]) + "..."
+}
+
+// truncatePayload bounds a structured step payload to maxBytes UTF-8 bytes and
+// appends an explicit truncation marker when cut.
+func truncatePayload(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	budget := maxBytes - len(stepTruncatedMarker)
+	if budget <= 0 {
+		return stepTruncatedMarker[:min(len(stepTruncatedMarker), maxBytes)]
+	}
+	cut := budget
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + stepTruncatedMarker
+}
+
+// appendTruncatedPayload appends chunk onto an existing bounded payload without
+// growing past maxBytes or double-appending the truncation marker.
+func appendTruncatedPayload(existing, chunk string, maxBytes int) string {
+	if chunk == "" {
+		return existing
+	}
+	if strings.HasSuffix(existing, stepTruncatedMarker) && len(existing) >= maxBytes-utf8.UTFMax {
+		return existing
+	}
+	return truncatePayload(existing+chunk, maxBytes)
 }
 
 // decodeRawEvent converts the params payload of an ACP session/update

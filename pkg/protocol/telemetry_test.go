@@ -468,6 +468,46 @@ func TestTurnWorkStepValidate(t *testing.T) {
 		}
 	})
 
+	t.Run("structured optional fields round trip", func(t *testing.T) {
+		step := validTurnWorkStep()
+		step.ToolName = "bash"
+		step.Input = `{"command":"go test ./pkg/protocol/..."}`
+		step.Output = "ok  github.com/smile-minecraft/HoneyComb/pkg/protocol"
+		step.Diff = "@@ -1,1 +1,2 @@\n+added line"
+		step.IsError = true
+		requireValid(t, step.Validate())
+		out := assertJSONRoundTrip(t, step)
+		requireValid(t, out.Validate())
+		if out != step {
+			t.Fatalf("structured step round trip = %+v, want %+v", out, step)
+		}
+	})
+
+	t.Run("legacy json without structured fields deserializes and omits empty optional fields", func(t *testing.T) {
+		legacy := `{"id":"step_legacy","kind":"tool_call","label":"Run tests","detail":"go test","durationMs":120,"status":"completed","filePath":"a.go"}`
+		var step TurnWorkStep
+		if err := json.Unmarshal([]byte(legacy), &step); err != nil {
+			t.Fatalf("unmarshal legacy step: %v", err)
+		}
+		requireValid(t, step.Validate())
+		if step.ToolName != "" || step.Input != "" || step.Output != "" || step.Diff != "" || step.IsError {
+			t.Fatalf("expected zero optional fields, got %+v", step)
+		}
+		raw, err := json.Marshal(step)
+		if err != nil {
+			t.Fatalf("marshal step: %v", err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			t.Fatalf("unmarshal keys: %v", err)
+		}
+		for _, omitted := range []string{"toolName", "input", "output", "diff", "isError"} {
+			if _, ok := keys[omitted]; ok {
+				t.Fatalf("expected empty optional field %q to be omitted from JSON: %s", omitted, string(raw))
+			}
+		}
+	})
+
 	cases := []struct {
 		name   string
 		mutate func(*TurnWorkStep)
