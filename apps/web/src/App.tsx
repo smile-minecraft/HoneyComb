@@ -466,7 +466,7 @@ export function App() {
     action: UIResolvedAction,
   ) {
     if (!auth) return;
-    await gateway.dispatchGenUIAction({
+    const ack = await gateway.dispatchGenUIAction({
       requestId: randomRequestId(),
       artifactId: artifact.id,
       artifactVersion: artifact.revision,
@@ -482,6 +482,16 @@ export function App() {
       timestamp: new Date().toISOString(),
     });
     await refreshArtifacts(activeSessionId);
+    if (
+      ack &&
+      (ack.status === 'denied' ||
+        ack.status === 'session_inactive' ||
+        ack.status === 'error')
+    ) {
+      throw new Error(
+        ack.message || `Action was rejected by gateway (${ack.status})`,
+      );
+    }
   }
 
   function openNewSessionDialog() {

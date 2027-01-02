@@ -287,6 +287,21 @@ export interface UIActionEvent {
   timestamp: string;
 }
 
+export type UIActionAckStatus =
+  | 'delivered'
+  | 'queued'
+  | 'already_resolved'
+  | 'denied'
+  | 'session_inactive'
+  | 'error';
+
+export interface UIActionAck {
+  requestId: string;
+  status: UIActionAckStatus | string;
+  message?: string;
+  updatedRevision?: number;
+}
+
 export interface GatewayEvent<T = unknown> {
   seq: number;
   bootId?: string;

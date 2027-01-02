@@ -14,6 +14,7 @@ import {
   type SessionMessage,
   type SessionState,
   type ThemeState,
+  type UIActionAck,
   type UIActionEvent,
   type WorkDetail,
   type WorkItem,
@@ -261,8 +262,8 @@ export class GatewayClient {
     }
   }
 
-  async dispatchGenUIAction(event: UIActionEvent): Promise<unknown> {
-    return this.call<unknown>(REMOTE_METHODS.GENUI_DISPATCH_ACTION, event);
+  async dispatchGenUIAction(event: UIActionEvent): Promise<UIActionAck> {
+    return this.call<UIActionAck>(REMOTE_METHODS.GENUI_DISPATCH_ACTION, event);
   }
 
   async getTheme(): Promise<ThemeState | null> {
