@@ -692,4 +692,12 @@ func TestMigrateNormalizesLegacyLease(t *testing.T) {
 	if stamp != "2026-01-02T03:04:05.097000Z" {
 		t.Fatalf("lease timestamp = %q, want %q", stamp, "2026-01-02T03:04:05.097000Z")
 	}
+
+	parsed, ok := parseSourceTime("2026-01-02 03:04:05.097Z")
+	if !ok || parsed.Format(storeTimeLayout) != "2026-01-02T03:04:05.097000Z" {
+		t.Fatalf("space-separated Z timestamp = (%v, %v)", parsed, ok)
+	}
+	if _, ok := parseSourceTime("2026-not-a-timestamp"); ok {
+		t.Fatal("parseSourceTime accepted a malformed date prefix as a unix timestamp")
+	}
 }
