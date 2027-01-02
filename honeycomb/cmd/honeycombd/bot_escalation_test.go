@@ -45,14 +45,13 @@ func botOpenRuntime(t *testing.T, daemon *Daemon, dir string) *runtime.Runtime {
 // the domain it belongs to: HiveWork refuses a project of an unknown domain.
 func botRegisterProject(t *testing.T, rt *runtime.Runtime, projectID, domainID string) {
 	t.Helper()
-	ctx := testContext(t)
-	if _, err := rt.Engine().EnsureDomain(ctx, engine.EnsureDomainInput{
+	if _, err := rt.Engine().EnsureDomain(testContext(t), engine.EnsureDomainInput{
 		DomainID: domainID, Slug: domainID, Name: displayName(domainID),
 	}); err != nil {
 		t.Fatalf("EnsureDomain(%q) error = %v", domainID, err)
 	}
 	root := t.TempDir()
-	project, err := rt.Engine().RegisterProject(ctx, engine.RegisterProjectInput{
+	project, err := rt.Engine().RegisterProject(testContext(t), engine.RegisterProjectInput{
 		ProjectID: projectID, DomainID: domainID, Name: "Garden", RootPath: root, CommonDir: root,
 	})
 	if err != nil {
@@ -68,7 +67,6 @@ func botRegisterProject(t *testing.T, rt *runtime.Runtime, projectID, domainID s
 // target project and hands it to the lead of that project as a message of the
 // bot, and every shell is told about it.
 func TestBotEscalationApprovalCreatesThePlanAndWakesTheLead(t *testing.T) {
-	ctx := testContext(t)
 	daemon, dir := botTestDaemon(t)
 	rt := botOpenRuntime(t, daemon, dir)
 	botRegisterProject(t, rt, "proj-1", "garden")
@@ -116,8 +114,10 @@ func TestBotEscalationApprovalCreatesThePlanAndWakesTheLead(t *testing.T) {
 		t.Fatalf("an approved escalation = %+v, want the plan and the session of the lead", decided)
 	}
 
-	// The plan of the target project exists in HiveWork.
-	detail, err := rt.Engine().GetWork(ctx, decided.PlanID)
+	// The plan of the target project exists in HiveWork. The read is bounded on
+	// its own: the requests of the person before it run on a loaded machine for
+	// longer than one call may take, and a plan that was written is read here.
+	detail, err := rt.Engine().GetWork(testContext(t), decided.PlanID)
 	if err != nil {
 		t.Fatalf("GetWork(%q) error = %v, want the plan of the approval", decided.PlanID, err)
 	}
@@ -169,7 +169,6 @@ func TestBotEscalationApprovalCreatesThePlanAndWakesTheLead(t *testing.T) {
 // nothing but the request: no plan of any project is created and the lead of the
 // project is not woken.
 func TestBotEscalationRejectClosesTheRequestWithoutAPlan(t *testing.T) {
-	ctx := testContext(t)
 	daemon, dir := botTestDaemon(t)
 	rt := botOpenRuntime(t, daemon, dir)
 	botRegisterProject(t, rt, "proj-1", "garden")
@@ -184,7 +183,7 @@ func TestBotEscalationRejectClosesTheRequestWithoutAPlan(t *testing.T) {
 	if decided.Status != client.BotEscalationRejected || decided.PlanID != "" || decided.LeadSessionID != "" {
 		t.Fatalf("a rejected escalation = %+v, want no plan and no session", decided)
 	}
-	works, err := rt.Engine().ListWork(ctx, engine.ListWorkInput{ProjectID: "proj-1"})
+	works, err := rt.Engine().ListWork(testContext(t), engine.ListWorkInput{ProjectID: "proj-1"})
 	if err != nil {
 		t.Fatalf("ListWork() error = %v", err)
 	}
@@ -271,24 +270,23 @@ func TestBotEscalationApproveWithoutATargetProjectIsRefused(t *testing.T) {
 // through the plan tool of the capability broker, which names the project. The
 // tool creates no work item; a person approving the escalation creates the plan.
 func TestBotEscalationFromThePlanToolNamesTheProject(t *testing.T) {
-	ctx := testContext(t)
 	daemon, dir := botTestDaemon(t)
 	rt := botOpenRuntime(t, daemon, dir)
 	botRegisterProject(t, rt, "proj-1", "garden")
 	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener", Domain: "garden"})
 
 	backend := botToolBackend{d: daemon}
-	projects, err := backend.ListProjects(ctx, "garden")
+	projects, err := backend.ListProjects(testContext(t), "garden")
 	if err != nil {
 		t.Fatalf("ListProjects() error = %v", err)
 	}
 	if len(projects) != 1 || projects[0].ProjectID != "proj-1" {
 		t.Fatalf("ListProjects() = %+v, want the project of the domain", projects)
 	}
-	if other, err := backend.ListProjects(ctx, "life"); err != nil || len(other) != 0 {
+	if other, err := backend.ListProjects(testContext(t), "life"); err != nil || len(other) != 0 {
 		t.Fatalf("ListProjects() of another domain = %+v (%v), want none", other, err)
 	}
-	summary, err := backend.ProjectSummary(ctx, "proj-1")
+	summary, err := backend.ProjectSummary(testContext(t), "proj-1")
 	if err != nil {
 		t.Fatalf("ProjectSummary() error = %v", err)
 	}
@@ -296,7 +294,7 @@ func TestBotEscalationFromThePlanToolNamesTheProject(t *testing.T) {
 		t.Errorf("ProjectSummary() = %+v, want the project with no open work", summary)
 	}
 
-	draft, err := backend.CreatePlanDraft(ctx, capbroker.BotPlanDraft{
+	draft, err := backend.CreatePlanDraft(testContext(t), capbroker.BotPlanDraft{
 		ProjectID:   "proj-1",
 		Title:       "Plant the tomatoes",
 		Rationale:   "the south bed is empty",
@@ -309,7 +307,7 @@ func TestBotEscalationFromThePlanToolNamesTheProject(t *testing.T) {
 	if draft.DraftID == "" || draft.Status != capbroker.BotPlanDraftPendingHuman {
 		t.Fatalf("CreatePlanDraft() = %+v, want a draft waiting for a person", draft)
 	}
-	if works, err := rt.Engine().ListWork(ctx, engine.ListWorkInput{}); err != nil || len(works) != 0 {
+	if works, err := rt.Engine().ListWork(testContext(t), engine.ListWorkInput{}); err != nil || len(works) != 0 {
 		t.Fatalf("work items after a draft = %+v (%v), want none before a person approves", works, err)
 	}
 
@@ -319,7 +317,7 @@ func TestBotEscalationFromThePlanToolNamesTheProject(t *testing.T) {
 	if decided.PlanID == "" || decided.ProjectID != "proj-1" {
 		t.Fatalf("the approval = %+v, want the plan of project %q", decided, "proj-1")
 	}
-	detail, err := rt.Engine().GetWork(ctx, decided.PlanID)
+	detail, err := rt.Engine().GetWork(testContext(t), decided.PlanID)
 	if err != nil {
 		t.Fatalf("GetWork() error = %v", err)
 	}
@@ -438,7 +436,6 @@ func TestBotEscalationPendingRequestsAreBoundedPerBot(t *testing.T) {
 // same request again finishes the link instead of refusing it and losing the
 // plan the person approved.
 func TestBotEscalationApprovalFinishesALinkThatWasNeverWritten(t *testing.T) {
-	ctx := testContext(t)
 	daemon, dir := botTestDaemon(t)
 	rt := botOpenRuntime(t, daemon, dir)
 	botRegisterProject(t, rt, "proj-1", "garden")
@@ -471,7 +468,7 @@ func TestBotEscalationApprovalFinishesALinkThatWasNeverWritten(t *testing.T) {
 		t.Fatalf("the escalation after the second answer = %+v, want plan %q and lead %q",
 			linked, approved.PlanID, approved.LeadSessionID)
 	}
-	if _, err := rt.Engine().GetWork(ctx, linked.PlanID); err != nil {
+	if _, err := rt.Engine().GetWork(testContext(t), linked.PlanID); err != nil {
 		t.Fatalf("GetWork(%q) error = %v, want the plan the person approved", linked.PlanID, err)
 	}
 	// A decision on an escalation that is already answered with its link stays a
