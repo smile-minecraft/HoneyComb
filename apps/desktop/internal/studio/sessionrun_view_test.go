@@ -318,6 +318,8 @@ func TestPermissionDeckPathHandlesExtensionlessSpacesAndRejectsOutOfRoot(t *test
 	}{
 		{"extensionless root file", daemonlink.PermissionPrompt{Title: "Edit Dockerfile", Detail: "Dockerfile\n+ RUN make"}, "Dockerfile"},
 		{"file with spaces", daemonlink.PermissionPrompt{Title: "Edit Release Notes.md", Detail: "Release Notes.md\n+ v2"}, "Release Notes.md"},
+		{"prose title prefers diff header", daemonlink.PermissionPrompt{Title: "Edit the configuration", Detail: "config.toml\n- old\n+ new"}, "config.toml"},
+		{"bracketed filename", daemonlink.PermissionPrompt{Title: "Edit [Content_Types].xml", Detail: "[Content_Types].xml\n+ <Types/>"}, "[Content_Types].xml"},
 		{"diff header with spaces", daemonlink.PermissionPrompt{Title: "Apply patch", Detail: "docs/Release Notes.md\n- old\n+ new"}, "docs/Release Notes.md"},
 		{"shell command is not a file", daemonlink.PermissionPrompt{Title: "Run a command", Detail: "make deploy"}, ""},
 		{"out of root path rejected", daemonlink.PermissionPrompt{Title: "Edit /etc/hosts"}, ""},

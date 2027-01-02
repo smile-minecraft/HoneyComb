@@ -285,18 +285,25 @@ func permissionDetailHasDiff(detail string) bool {
 }
 
 // permissionDeckPath extracts a project-relative file path from a permission
-// prompt's title or detail header when one is present, including extensionless
-// root files (e.g. Dockerfile) and paths containing spaces (e.g. Release Notes.md).
+// prompt's diff detail header or title when one is present, including
+// extensionless root files (e.g. Dockerfile), bracketed filenames (e.g.
+// [Content_Types].xml), and paths containing spaces (e.g. Release Notes.md).
 func permissionDeckPath(prompt daemonlink.PermissionPrompt, root string) string {
-	titlePath, fromVerb := permissionPathFromTitle(prompt.Title)
 	detailPath, fromDiff := permissionPathFromDetail(prompt.Detail)
-	for _, item := range []struct {
+	titlePath, fromVerb := permissionPathFromTitle(prompt.Title)
+	candidates := []struct {
 		candidate string
 		explicit  bool
 	}{
-		{titlePath, fromVerb},
+		// Prefer an explicit diff header path over a prose title such as
+		// "Edit the configuration".
 		{detailPath, fromDiff},
-	} {
+		{titlePath, fromVerb},
+	}
+	if !fromDiff {
+		candidates[0], candidates[1] = candidates[1], candidates[0]
+	}
+	for _, item := range candidates {
 		if item.candidate == "" {
 			continue
 		}
@@ -331,7 +338,7 @@ func permissionPathFromDetail(detail string) (string, bool) {
 	if first == "" {
 		return "", false
 	}
-	if strings.HasPrefix(first, "-") || strings.HasPrefix(first, "+") || strings.HasPrefix(first, "{") || strings.HasPrefix(first, "[") {
+	if strings.HasPrefix(first, "-") || strings.HasPrefix(first, "+") || isJSONStart(first) {
 		return "", false
 	}
 	if hasRest {
@@ -346,13 +353,17 @@ func permissionPathFromDetail(detail string) (string, bool) {
 	return first, false
 }
 
+func isJSONStart(value string) bool {
+	return strings.HasPrefix(value, "{") || value == "[" || value == "[]" ||
+		strings.HasPrefix(value, "[{") || strings.HasPrefix(value, `["`)
+}
+
 func isRelativeProjectFile(value string, explicitFile bool) bool {
 	if value == "" || strings.ContainsAny(value, "\t\n\r") {
 		return false
 	}
 	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "..") ||
-		strings.HasPrefix(value, "-") || strings.HasPrefix(value, "+") ||
-		strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
+		strings.HasPrefix(value, "-") || strings.HasPrefix(value, "+") || isJSONStart(value) {
 		return false
 	}
 	if len(value) >= 2 && value[1] == ':' {
