@@ -628,6 +628,24 @@ else
   else
     pass "no internal tracking identifiers in workspace files"
   fi
+
+  if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+    commit_range="-n 1 HEAD"
+    if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+      branch_commits="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+      if [ "${branch_commits:-0}" -gt 0 ]; then
+        commit_range="origin/main..HEAD"
+      fi
+    fi
+    # shellcheck disable=SC2086
+    ai_attr_hits="$(git log $commit_range --format='%h %s%n%b' | grep -niE '^[[:space:]]*Co-Authored-By:|noreply@anthropic\.com|Generated with \[Claude' || true)"
+    if [ -n "$ai_attr_hits" ]; then
+      printf '%s\n' "$ai_attr_hits" | indent
+      fail "commit messages contain disallowed AI attribution or Co-Authored-By trailers"
+    else
+      pass "commit messages contain no AI attribution or Co-Authored-By trailers"
+    fi
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -654,7 +672,11 @@ elif ! command -v python3 >/dev/null 2>&1; then
   else
     note "python3 not available; emoji guard skipped"
   fi
-elif emoji_out="$(python3 - "${ui_files[@]}" <<'PY'
+else
+  if [ -z "$CHECK_TMP" ] || [ ! -d "$CHECK_TMP" ]; then
+    CHECK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/honeycomb-check.XXXXXX")"
+  fi
+  cat <<'PY' > "$CHECK_TMP/emojicheck.py"
 import os
 import sys
 import unicodedata
@@ -670,7 +692,7 @@ BINARY_EXTS = {
 }
 
 # Covers all Unicode Emoji_Presentation=Yes code points, Regional Indicator
-# flags (U+1F1E6..U+1F1FF), BMP symbol/control/shape/star emoji code points,
+# flags (U+1F1E6..U+1FAFF), BMP symbol/control/shape/star emoji code points,
 # emoji variation selector-16 (U+FE0F), keycap combiner (U+20E3), and flag tag
 # characters (U+E0020..U+E007F).
 FORBIDDEN_RANGES = (
@@ -713,7 +735,11 @@ def is_forbidden_emoji(cp):
 
 hits = 0
 
-for path in sys.argv[1:]:
+raw_paths = sys.stdin.buffer.read().split(b"\x00")
+for raw_path in raw_paths:
+    if not raw_path:
+        continue
+    path = raw_path.decode("utf-8", "surrogateescape")
     ext = os.path.splitext(path)[1].lower()
     if ext in BINARY_EXTS:
         continue
@@ -744,13 +770,14 @@ for path in sys.argv[1:]:
 
 sys.exit(1 if hits else 0)
 PY
-)"; then
-  pass "apps/* UI text sources contain no system emoji characters"
-else
-  if [ -n "$emoji_out" ]; then
-    printf '%s\n' "$emoji_out" | indent
+  if emoji_out="$(printf '%s\0' "${ui_files[@]}" | python3 "$CHECK_TMP/emojicheck.py")"; then
+    pass "apps/* UI text sources contain no system emoji characters"
+  else
+    if [ -n "$emoji_out" ]; then
+      printf '%s\n' "$emoji_out" | indent
+    fi
+    fail "system emoji characters found in UI sources (use monochrome line-art SVG icons)"
   fi
-  fail "system emoji characters found in UI sources (use monochrome line-art SVG icons)"
 fi
 
 # ---------------------------------------------------------------------------
