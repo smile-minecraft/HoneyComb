@@ -70,10 +70,11 @@ func RefreshMaskForEvent(ev Event) SnapshotSection {
 	case "work.changed", EventPlanHexMapUpdated:
 		return SectionWork
 	case "session.created",
-		"session.renamed",
 		"session.deleted",
+		EventSessionUpdated:
+		return SectionSessions | SectionBots
+	case "session.renamed",
 		"session.message",
-		EventSessionUpdated,
 		"session.worktree.released":
 		return SectionSessions
 	case BotEventUpdated, BotEventDeleted:
@@ -87,7 +88,7 @@ func RefreshMaskForEvent(ev Event) SnapshotSection {
 	case "theme.changed":
 		return SectionTheme
 	case "acp.changed":
-		return SectionAgents
+		return SectionAgents | SectionAccounts
 	case EventAccountChanged:
 		return SectionAccounts
 	case "workbee.model.changed":
@@ -190,7 +191,7 @@ func mutationMaskForMethod(method string) SnapshotSection {
 	case strings.HasPrefix(method, "project."):
 		return SectionProjects
 	case strings.HasPrefix(method, "session."):
-		return SectionSessions
+		return SectionSessions | SectionBots
 	case strings.HasPrefix(method, "bot."):
 		return SectionBots | SectionSessions
 	case strings.HasPrefix(method, "notifications."):
@@ -202,7 +203,7 @@ func mutationMaskForMethod(method string) SnapshotSection {
 	case strings.HasPrefix(method, "account."):
 		return SectionAccounts
 	case strings.HasPrefix(method, "acp."):
-		return SectionAgents
+		return SectionAgents | SectionAccounts
 	case strings.HasPrefix(method, "workbee."):
 		return SectionWorkBeeModel
 	default:
