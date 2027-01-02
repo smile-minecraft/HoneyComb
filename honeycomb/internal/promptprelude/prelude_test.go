@@ -806,13 +806,14 @@ func TestBuildConditionalCapabilities(t *testing.T) {
 		requireContains(t, result.Text,
 			"This session was launched through HoneyComb",
 			"`hivework_*`",
-			"`honeycomb-lead-protocol`",
+			"Track tasks, decisions, and ready work with `hivework_*` tools.",
 			"## Skill index",
 		)
 		requireAbsent(t, result.Text,
 			"start_swarm_batch",
 			"wait_tasks",
 			"start_task",
+			"`honeycomb-lead-protocol`",
 			"honeycomb-swarm-decompose",
 		)
 		if result.SkillCount != 1 {

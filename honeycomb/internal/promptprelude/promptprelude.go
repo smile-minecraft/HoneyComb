@@ -80,8 +80,7 @@ func leadRulesSection(hasCapBroker, hasDispatch bool) string {
 		)
 	case hasCapBroker && !hasDispatch:
 		lines = append(lines,
-			"- Before you plan, load the `"+capbroker.LeadProtocolSkillName+"` skill.",
-			"- Track tasks and ready work with `hivework_*` tools.",
+			"- Track tasks, decisions, and ready work with `hivework_*` tools.",
 		)
 	case !hasCapBroker && hasDispatch:
 		lines = append(lines,
