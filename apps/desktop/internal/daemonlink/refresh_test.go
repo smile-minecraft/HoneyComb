@@ -538,6 +538,23 @@ func TestStreamAwareLoadAvoidsWorkListOnUnrelatedEvents(t *testing.T) {
 		t.Fatalf("RPC calls after usage.reported = %d, want 0", got)
 	}
 
+	// 3b. Explicit out-of-band Load with no new stream events reads fresh state.
+	d.mu.Lock()
+	d.sessions[0].Title = "Updated out-of-band"
+	d.mu.Unlock()
+	d.resetCalls()
+
+	snap, err = d.link.Load(ctx)
+	if err != nil {
+		t.Fatalf("out-of-band Load: %v", err)
+	}
+	if snap.Sessions[0].Title != "Updated out-of-band" {
+		t.Fatalf("out-of-band Load returned stale session title %q", snap.Sessions[0].Title)
+	}
+	if d.callCount(daemonlink.MethodSessionList) != 1 || d.callCount(daemonlink.MethodWorkList) != 2 {
+		t.Fatalf("out-of-band Load did not perform fresh full read: %+v", d.calls)
+	}
+
 	// 4. work.changed event: Load re-reads paginated work.list and reflects the change.
 	d.mu.Lock()
 	d.work = append(d.work, daemonlink.Work{WorkID: "work-0551", ProjectID: "proj-1", Kind: "task", Title: "From event"})

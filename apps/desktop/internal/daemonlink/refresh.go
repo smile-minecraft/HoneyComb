@@ -434,21 +434,24 @@ func cloneSnapshot(in Snapshot) Snapshot {
 // events or local mutating RPCs while a SubscribeStream is connected. When no
 // stream is connected, Load always falls back to a full read.
 type snapshotCache struct {
-	mu            sync.Mutex
-	activeStreams int
-	streamGen     uint64
-	hasBase       bool
-	base          Snapshot
-	dirtyEpoch    [sectionCount]uint64
-	loadedEpoch   [sectionCount]uint64
+	mu               sync.Mutex
+	activeStreams    int
+	streamGen        uint64
+	hasBase          bool
+	base             Snapshot
+	eventsSeen       uint64
+	loadedEventsSeen uint64
+	dirtyEpoch       [sectionCount]uint64
+	loadedEpoch      [sectionCount]uint64
 }
 
 type loadPlan struct {
-	cacheable  bool
-	streamGen  uint64
-	sections   SnapshotSection
-	base       Snapshot
-	startEpoch [sectionCount]uint64
+	cacheable       bool
+	streamGen       uint64
+	sections        SnapshotSection
+	base            Snapshot
+	startEventsSeen uint64
+	startEpoch      [sectionCount]uint64
 }
 
 func (c *snapshotCache) streamConnected() {
@@ -458,6 +461,7 @@ func (c *snapshotCache) streamConnected() {
 	c.streamGen++
 	if c.activeStreams == 1 {
 		c.hasBase = false
+		c.loadedEventsSeen = c.eventsSeen
 		c.markDirtyLocked(SectionAll)
 	}
 }
@@ -471,8 +475,18 @@ func (c *snapshotCache) streamDisconnected() {
 	c.streamGen++
 	if c.activeStreams == 0 {
 		c.hasBase = false
+		c.loadedEventsSeen = c.eventsSeen
 		c.markDirtyLocked(SectionAll)
 	}
+}
+
+func (c *snapshotCache) noteEvent(mask SnapshotSection) {
+	c.mu.Lock()
+	c.eventsSeen++
+	if mask &= SectionAll; mask != 0 {
+		c.markDirtyLocked(mask)
+	}
+	c.mu.Unlock()
 }
 
 func (c *snapshotCache) invalidate(mask SnapshotSection) {
@@ -497,9 +511,10 @@ func (c *snapshotCache) plan(forceFull bool) loadPlan {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := loadPlan{
-		cacheable:  c.activeStreams > 0,
-		streamGen:  c.streamGen,
-		startEpoch: c.dirtyEpoch,
+		cacheable:       c.activeStreams > 0,
+		streamGen:       c.streamGen,
+		startEventsSeen: c.eventsSeen,
+		startEpoch:      c.dirtyEpoch,
 	}
 	if forceFull || !p.cacheable || !c.hasBase {
 		p.sections = SectionAll
@@ -510,6 +525,16 @@ func (c *snapshotCache) plan(forceFull bool) loadPlan {
 		if c.loadedEpoch[i] != c.dirtyEpoch[i] {
 			need |= 1 << i
 		}
+	}
+	if need == 0 {
+		// No event or local mutation occurred since the last load: treat this
+		// as an explicit out-of-band refresh and read fresh state from the
+		// daemon instead of returning a cached snapshot.
+		if c.eventsSeen == c.loadedEventsSeen {
+			p.sections = SectionAll
+			return p
+		}
+		c.loadedEventsSeen = c.eventsSeen
 	}
 	p.sections = need
 	p.base = cloneSnapshot(c.base)
@@ -524,6 +549,9 @@ func (c *snapshotCache) commit(plan loadPlan, fetched SnapshotSection, snap Snap
 	defer c.mu.Unlock()
 	if c.activeStreams == 0 || c.streamGen != plan.streamGen {
 		return
+	}
+	if c.loadedEventsSeen < plan.startEventsSeen {
+		c.loadedEventsSeen = plan.startEventsSeen
 	}
 	if fetched == SectionAll && !c.hasBase {
 		c.base = cloneSnapshot(snap)

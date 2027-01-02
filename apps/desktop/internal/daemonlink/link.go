@@ -316,7 +316,7 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 					default:
 						last = ev.Seq
 					}
-					l.cache.invalidate(RefreshMaskForEvent(ev))
+					l.cache.noteEvent(RefreshMaskForEvent(ev))
 					select {
 					case out <- ev:
 					case <-ctx.Done():
