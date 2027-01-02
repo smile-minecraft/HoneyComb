@@ -570,6 +570,14 @@ func (m *Model) setTaskStatus(workID string, status protocol.WorkStatus) {
 			m.live.mu.Lock()
 			m.live.snapshot.Work = slices.Clone(snap.Work)
 			m.live.mu.Unlock()
+			if extras := m.taskBoardExtras(); extras.editingWorkID.Peek() == workID {
+				for _, work := range snap.Work {
+					if work.WorkID == workID {
+						extras.editVersion = work.Version
+						break
+					}
+				}
+			}
 			m.applyProjectData()
 			m.refresh()
 		}
