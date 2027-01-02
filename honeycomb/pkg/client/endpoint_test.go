@@ -2,10 +2,33 @@ package client
 
 import (
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestSocketPathLengthUsesPlatformBytes(t *testing.T) {
+	for _, tc := range []struct {
+		goos string
+		max  int
+	}{
+		{"darwin", 103},
+		{"linux", 107},
+		{"windows", 107},
+	} {
+		t.Run(tc.goos, func(t *testing.T) {
+			path := "/" + strings.Repeat("é", (tc.max-1)/2)
+			if err := checkSocketPathLength(path, tc.goos); err != nil {
+				t.Fatalf("maximum path of %d bytes was rejected: %v", len(path), err)
+			}
+			if err := checkSocketPathLength(path+"x", tc.goos); !errors.Is(err, ErrInvalidConfig) ||
+				!strings.Contains(err.Error(), "HONEYCOMB_SOCKET") {
+				t.Fatalf("overlong path error = %v, want the socket override", err)
+			}
+		})
+	}
+}
 
 func TestIsLoopbackHost(t *testing.T) {
 	cases := []struct {

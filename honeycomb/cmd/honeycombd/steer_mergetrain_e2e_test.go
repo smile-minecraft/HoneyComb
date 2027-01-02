@@ -235,19 +235,6 @@ func startWorkBeeDaemon(t *testing.T, llmURL string) *agentDaemon {
 	t.Helper()
 	d := &agentDaemon{t: t, testDaemon: startTestDaemon(t, useTestAgent(t))}
 	declareTestAgent(t, d.daemon)
-	// WorkBee's ACP server decodes mcpServers with the configuration shape of
-	// protocol.MCPServerSpec, while the ACP client writes the protocol shape with
-	// arrays of name and value. Until the WorkBee server takes the protocol
-	// shape, declare WorkBee without dynamic MCP so the daemon starts the
-	// embedded agent with an empty mcpServers list.
-	caps, err := d.daemon.acp.matrix.Lookup(workBeeAgentID)
-	if err != nil {
-		t.Fatalf("lookup %s: %v", workBeeAgentID, err)
-	}
-	caps.SupportsDynamicMCP = false
-	if err := d.daemon.acp.matrix.Register(caps); err != nil {
-		t.Fatalf("register %s: %v", workBeeAgentID, err)
-	}
 	d.root = gardenRepo(t, map[string]string{
 		"docs/notes.md": "the launch code is 4711\n",
 		"roses.txt":     "red\n",

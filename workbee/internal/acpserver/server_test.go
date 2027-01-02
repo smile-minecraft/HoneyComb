@@ -61,6 +61,26 @@ func TestSessionNewRequiresNoAttribution(t *testing.T) {
 	}
 }
 
+func TestSessionNewAcceptsACPMCPServers(t *testing.T) {
+	broker := newTestBroker(t, &stubClient{answer: "ok"})
+	server, client := startServer(t, broker, nil)
+	sessionID := client.mustStartSession(map[string]any{
+		"cwd": t.TempDir(),
+		"mcpServers": []map[string]any{
+			{"name": "broker", "command": "broker", "args": []string{}, "env": []map[string]string{{"name": "ACTOR", "value": "workbee"}}},
+			{"name": "remote", "type": "http", "url": "https://example.com/mcp", "headers": []map[string]string{{"name": "X-Test", "value": "fixture"}}},
+			{"name": "legacy", "command": "legacy", "env": map[string]string{"LEGACY": "yes"}},
+		},
+	})
+	snapshot, ok := server.SessionSnapshot(sessionID)
+	servers := snapshot.MCPServers
+	if !ok || len(servers) != 3 || servers[0].Command != "broker" || servers[0].Env["ACTOR"] != "workbee" ||
+		servers[1].URL != "https://example.com/mcp" || servers[1].Headers["X-Test"] != "fixture" ||
+		servers[2].Env["LEGACY"] != "yes" {
+		t.Fatalf("session MCP servers = %+v (found %v), want stdio, HTTP and legacy declarations", servers, ok)
+	}
+}
+
 func TestSessionPromptStreamsUpdatesAndStripsTrackingComment(t *testing.T) {
 	worktree := t.TempDir()
 	dataDir := t.TempDir()

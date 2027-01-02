@@ -108,6 +108,12 @@ func newSessionState(snapshot SessionSnapshot) *sessionState {
 	return &sessionState{snapshot: snapshot}
 }
 
+func (s *sessionState) setMCPServers(servers []protocol.MCPServerSpec) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapshot.MCPServers = servers
+}
+
 // sessionID reports the identifier of the session without copying it.
 func (s *sessionState) sessionID() string {
 	s.mu.Lock()

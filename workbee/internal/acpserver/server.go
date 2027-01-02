@@ -377,7 +377,10 @@ func (s *Server) handleSessionNew(params json.RawMessage) (any, *rpcError) {
 // handleSessionLoad resumes an existing session in place. A session the server
 // knows neither in memory nor on disk reports a session error.
 func (s *Server) handleSessionLoad(params json.RawMessage) (any, *rpcError) {
-	var request sessionRefParams
+	var request struct {
+		sessionRefParams
+		MCPServers *acpMCPServers `json:"mcpServers"`
+	}
 	if err := decodeParams(params, &request); err != nil {
 		return nil, err
 	}
@@ -391,6 +394,12 @@ func (s *Server) handleSessionLoad(params json.RawMessage) (any, *rpcError) {
 			return nil, sessionMissingError(sessionID)
 		}
 		return nil, newError(codeInternalError, "session/load: "+err.Error(), nil)
+	}
+	if request.MCPServers != nil {
+		session.setMCPServers(orDefaultServers(*request.MCPServers, s.cfg.Defaults.MCPServers))
+		if err := s.store.save(session); err != nil {
+			return nil, newError(codeInternalError, "session/load: "+err.Error(), nil)
+		}
 	}
 	snapshot := session.Snapshot()
 	// ACP gives the client the conversation of a loaded session as message
@@ -726,16 +735,16 @@ func (sink *runEventSink) EmitEvent(ctx context.Context, ev protocol.Event) erro
 
 // Request and result shapes of the supported methods.
 type newSessionParams struct {
-	Cwd            string                   `json:"cwd"`
-	ProjectID      string                   `json:"projectId,omitempty"`
-	WorkID         string                   `json:"workId,omitempty"`
-	WorktreePath   string                   `json:"worktreePath,omitempty"`
-	BranchName     string                   `json:"branchName,omitempty"`
-	Role           string                   `json:"role,omitempty"`
-	Model          string                   `json:"model,omitempty"`
-	ScopePaths     []string                 `json:"scopePaths,omitempty"`
-	AllowedPresets []string                 `json:"allowedPresets,omitempty"`
-	MCPServers     []protocol.MCPServerSpec `json:"mcpServers,omitempty"`
+	Cwd            string        `json:"cwd"`
+	ProjectID      string        `json:"projectId,omitempty"`
+	WorkID         string        `json:"workId,omitempty"`
+	WorktreePath   string        `json:"worktreePath,omitempty"`
+	BranchName     string        `json:"branchName,omitempty"`
+	Role           string        `json:"role,omitempty"`
+	Model          string        `json:"model,omitempty"`
+	ScopePaths     []string      `json:"scopePaths,omitempty"`
+	AllowedPresets []string      `json:"allowedPresets,omitempty"`
+	MCPServers     acpMCPServers `json:"mcpServers,omitempty"`
 }
 
 type sessionRefParams struct {

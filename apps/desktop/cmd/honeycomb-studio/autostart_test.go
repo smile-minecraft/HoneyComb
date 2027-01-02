@@ -139,7 +139,7 @@ func TestFindHoneycombdSkipsANonExecutableFile(t *testing.T) {
 // is launched with the data directory flag, in its own session, with its output
 // captured in the data directory so a failed start can be read back.
 func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
-	dataDir := filepath.Join(t.TempDir(), "data")
+	dataDir := filepath.Join(shortDir(t), "data")
 	binary := fakeDaemonBinary(t)
 	if _, err := startDaemon(binary, dataDir); err != nil {
 		t.Fatalf("startDaemon: %v", err)
@@ -154,6 +154,14 @@ func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
 			t.Fatalf("the daemon log %s never showed the start (err %v, content %q)", daemonLogPath(dataDir), err, string(data))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStartDaemonReportsLongSocketPath(t *testing.T) {
+	t.Setenv("HONEYCOMB_SOCKET", "")
+	dir := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+	if _, err := startDaemon(daemonBinaryName(), dir); err == nil || !strings.Contains(err.Error(), "HONEYCOMB_SOCKET") {
+		t.Fatalf("startDaemon = %v, want the socket override", err)
 	}
 }
 
