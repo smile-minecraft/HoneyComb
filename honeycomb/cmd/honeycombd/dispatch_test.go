@@ -61,9 +61,22 @@ func (c *taskCaller) start(text string) dispatchTask {
 	return c.task(methodDispatchStart, dispatchParams{Agent: "tester", Text: text})
 }
 
+// get reads one task of a parent and waits for it to settle, up to wait
+// seconds. The daemon answers such a call when the task settled or when the
+// wait is over, so the call itself is given the time it asked the daemon for:
+// the shorter bound of an ordinary call would report a deadline while the task
+// still works instead of the answer the wait was for.
 func (c *taskCaller) get(id string, wait int) dispatchTask {
 	c.d.t.Helper()
-	return c.task(methodDispatchTask, dispatchParams{TaskID: id, WaitSeconds: wait})
+	p := dispatchParams{TaskID: id, WaitSeconds: wait}
+	p.Token = c.token
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout+time.Duration(max(wait, 0))*time.Second)
+	defer cancel()
+	var task dispatchTask
+	if err := c.d.callWithin(ctx, methodDispatchTask, p, &task); err != nil {
+		c.d.t.Fatalf("%s: %v", methodDispatchTask, err)
+	}
+	return task
 }
 
 // refused fails the test unless a call is turned down with these words.
