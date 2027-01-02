@@ -322,6 +322,14 @@ func (d *Daemon) handleProjectRemove(ctx context.Context, params json.RawMessage
 		}
 		return nil, internalError(err)
 	}
+	if d.sessions != nil {
+		for _, session := range d.sessions.List(removed.ID) {
+			_, _ = d.deleteSession(ctx, client.SessionDeleteRequest{
+				SessionID: session.ID,
+				Worktree:  client.SessionWorktreeKeep,
+			})
+		}
+	}
 	d.publish(eventProjectRemoved, map[string]string{"projectId": removed.ID, "name": removed.Name})
 	return client.ProjectRemoveResult{
 		OK:       true,

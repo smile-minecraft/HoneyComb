@@ -981,6 +981,9 @@ func TestStudioProjectRemoveUnregistersOnlyAndEmitsEvent(t *testing.T) {
 	var project engine.Project
 	call(t, started, client.MethodProjectRegister, map[string]string{"name": "orchard", "rootPath": root}, &project)
 
+	var sess client.Session
+	call(t, started, client.MethodSessionCreate, client.SessionCreate{ProjectID: project.ID, Title: "Old session"}, &sess)
+
 	var removed client.ProjectRemoveResult
 	call(t, started, client.MethodProjectRemove, client.ProjectRemoveParams{ProjectID: project.ID}, &removed)
 	if !removed.OK || removed.ID != project.ID {
@@ -991,6 +994,11 @@ func TestStudioProjectRemoveUnregistersOnlyAndEmitsEvent(t *testing.T) {
 	}
 	if !containsType(eventTypes(t, started, 0), eventProjectRemoved) {
 		t.Fatal("project.remove published no project.removed event")
+	}
+	var sessionsAfter []client.Session
+	call(t, started, client.MethodSessionList, map[string]string{"projectId": project.ID}, &sessionsAfter)
+	if len(sessionsAfter) != 0 {
+		t.Fatalf("sessions after project.remove = %+v, want empty", sessionsAfter)
 	}
 	var projects []engine.Project
 	call(t, started, client.MethodProjectList, nil, &projects)
