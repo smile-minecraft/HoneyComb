@@ -564,11 +564,21 @@ func TestCapabilityCommandsAgainstRealHoneycombd(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &skills); err != nil {
 			t.Fatalf("decode skill list: %v\nstdout: %s", err, stdout)
 		}
-		if len(skills) != 1 || skills[0].Name != "demo" {
-			t.Fatalf("skill list = %+v, want the stored skill", skills)
+		var foundDemo *client.SkillSummary
+		var builtinCount int
+		for i := range skills {
+			if skills[i].Name == "demo" {
+				foundDemo = &skills[i]
+			}
+			if skills[i].Layer == "builtin" {
+				builtinCount++
+			}
 		}
-		if skills[0].Description != "A demo skill" {
-			t.Fatalf("skill description = %q, want the stored description", skills[0].Description)
+		if foundDemo == nil || builtinCount == 0 {
+			t.Fatalf("skill list = %+v, want stored demo skill and builtin skills", skills)
+		}
+		if foundDemo.Description != "A demo skill" {
+			t.Fatalf("skill description = %q, want the stored description", foundDemo.Description)
 		}
 
 		stdout, stderr, code = runHC(t, hcBin, socketPath, "skill", "list", "--role", protocol.RunRoleWorker)
@@ -589,7 +599,7 @@ func TestCapabilityCommandsAgainstRealHoneycombd(t *testing.T) {
 			t.Fatalf("hc skill remove exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 		}
 		stdout, stderr, code = runHC(t, hcBin, socketPath, "skill", "list")
-		if code != exitOK || !strings.Contains(stdout, "no skills in the catalog") {
+		if code != exitOK || strings.Contains(stdout, "\ndemo ") || strings.HasPrefix(stdout, "demo ") || !strings.Contains(stdout, "honeycomb-lead-protocol") {
 			t.Fatalf("hc skill list after remove exit = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 		}
 	})
