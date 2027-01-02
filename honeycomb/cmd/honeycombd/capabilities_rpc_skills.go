@@ -27,10 +27,14 @@ const skillDirName = "skills"
 const skillFileName = "SKILL.md"
 
 // The layers a skill of the catalog is read from. The canonical store is the copy
-// the daemon owns; every other folder is somebody else's.
+// the daemon owns, every other folder is somebody else's, and a builtin is
+// compiled into the broker binary: the catalog lists it, and no file on disk
+// backs one, so a removal is refused and the layer is the read-only marker a
+// client reads.
 const (
 	skillLayerCanonical = "canonical"
 	skillLayerExternal  = "external"
+	skillLayerBuiltin   = "builtin"
 )
 
 // skillEntry is one skill the catalog found on disk: the summary a client reads
@@ -152,6 +156,9 @@ func (d *Daemon) handleSkillUpsert(_ context.Context, params json.RawMessage) (a
 	if !ok {
 		return nil, internalError(fmt.Errorf("honeycombd: the skill %q was written and the catalog does not hold it", name))
 	}
+	// The compiler of the running daemon indexes the file the moment it is
+	// written, so honeycomb_skill_load reads the skill without a restart.
+	d.reloadSkillCompiler()
 	d.publish(client.EventSkillChanged, capabilityChangeEvent{Subject: name, Action: "upsert"})
 	return client.SkillDetail{SkillSummary: entry.summary, Content: entry.content}, nil
 }
@@ -172,6 +179,13 @@ func (d *Daemon) handleSkillRemove(_ context.Context, params json.RawMessage) (a
 	capabilityWriteMu.Lock()
 	defer capabilityWriteMu.Unlock()
 
+	// A builtin skill is compiled into the daemon, so there is no file of it in
+	// the store: a removal is refused instead of reported as done, and nothing
+	// on disk is touched. A canonical skill of the same name shadows the
+	// builtin, so removing that one is allowed and reveals the builtin again.
+	if !d.canonicalSkillExists(name) && isBuiltinSkill(name) {
+		return nil, invalidParams("skill %q is a builtin skill this build ships: it is read-only and has no file in the skill store to remove", name)
+	}
 	if err := d.removeCanonicalSkill(name); err != nil {
 		return nil, err
 	}
@@ -182,6 +196,9 @@ func (d *Daemon) handleSkillRemove(_ context.Context, params json.RawMessage) (a
 	}); err != nil {
 		return nil, internalError(err)
 	}
+	// The removed skill leaves the index of the running daemon, so a load of it
+	// fails right away instead of serving a skill the store no longer holds.
+	d.reloadSkillCompiler()
 	d.publish(client.EventSkillChanged, capabilityChangeEvent{Subject: name, Action: "remove"})
 	return map[string]any{"ok": true, "name": name}, nil
 }
@@ -233,6 +250,9 @@ func (d *Daemon) handleSkillSourcesSet(_ context.Context, params json.RawMessage
 	}); err != nil {
 		return nil, internalError(err)
 	}
+	// The folders of the index are part of what the compiler was built with, so
+	// the new list replaces the old one of the running daemon.
+	d.reloadSkillCompiler()
 	d.publish(client.EventSkillChanged, capabilityChangeEvent{Action: "sources"})
 	return sources, nil
 }
@@ -558,7 +578,9 @@ func (d *Daemon) skillScanRoots() ([]skillScanRoot, error) {
 
 // scanSkills walks every skill root and reports one entry per SKILL.md. The
 // canonical store comes first, so the copy the daemon owns wins over one of the
-// same name from elsewhere. Nothing here writes: a scan only reads.
+// same name from elsewhere, and the builtin skills of the broker close the list
+// so a person reads the whole catalog a run indexes. Nothing here writes: a scan
+// only reads.
 func (d *Daemon) scanSkills() ([]skillEntry, error) {
 	disabled, err := d.disabledSkillNames()
 	if err != nil {
@@ -574,6 +596,7 @@ func (d *Daemon) scanSkills() ([]skillEntry, error) {
 	for _, root := range roots {
 		scanSkillRoot(root, seen, &visited, &entries)
 	}
+	entries = append(entries, builtinSkillEntries(seen)...)
 	for i := range entries {
 		entries[i].summary.Disabled = disabled[entries[i].summary.Name]
 	}
@@ -634,6 +657,68 @@ func scanSkillRoot(root skillScanRoot, seen map[string]bool, visited *int, out *
 		*out = append(*out, skill)
 		return nil
 	})
+}
+
+// builtinSkillEntries reports the skills compiled into the broker binary as
+// catalog entries, in the order the broker ships them. A name the catalog
+// already holds from disk is left out, so a file with the same name replaces the
+// builtin instead of being listed twice. The layer of every entry is the builtin
+// layer, which is the read-only marker a client reads.
+func builtinSkillEntries(seen map[string]bool) []skillEntry {
+	builtins := capbroker.DefaultBuiltinSkills()
+	entries := make([]skillEntry, 0, len(builtins))
+	for _, builtin := range builtins {
+		name := strings.TrimSpace(builtin.Name)
+		if name == "" || seen[name] || skillplacement.ValidateSkillName(name) != nil {
+			continue
+		}
+		_, body, err := parseSkillDocument(builtin.Content)
+		if err != nil {
+			continue
+		}
+		seen[name] = true
+		entries = append(entries, skillEntry{
+			summary: client.SkillSummary{
+				Name:        name,
+				Description: strings.TrimSpace(builtin.Description),
+				Layer:       skillLayerBuiltin,
+				Path:        strings.TrimSpace(builtin.Path),
+				BodyTokens:  capbroker.EstimateTokens(builtin.Content),
+				LazyLoad:    true,
+				Triggers:    builtin.Triggers,
+				StackTags:   builtin.StackTags,
+				Roles:       builtin.Roles,
+			},
+			content: body,
+		})
+	}
+	return entries
+}
+
+// isBuiltinSkill reports whether the broker ships a skill of that name.
+func isBuiltinSkill(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	return slices.ContainsFunc(capbroker.DefaultBuiltinSkills(), func(builtin capbroker.BuiltinSkill) bool {
+		return strings.TrimSpace(builtin.Name) == name
+	})
+}
+
+// reloadSkillCompiler re-indexes the skills of this daemon after the store
+// changed, so honeycomb_skill_load and the skill index of the next session read
+// what the store holds now instead of what it held at boot. The folders are
+// replaced before the reload, so a source the person added or removed is
+// indexed the same way.
+func (d *Daemon) reloadSkillCompiler() {
+	if d.skillCompiler == nil {
+		return
+	}
+	if d.capabilities != nil {
+		d.skillCompiler.SetSources(d.capabilities.skillSources())
+	}
+	d.skillCompiler.Reload()
 }
 
 // readSkillEntry reads one SKILL.md into the summary a client sees and the body

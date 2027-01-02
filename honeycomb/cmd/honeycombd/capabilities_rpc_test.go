@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/skillplacement"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
@@ -369,11 +370,18 @@ func TestCapabilitySkillSurfaceRoundTrip(t *testing.T) {
 
 	var skills []client.SkillSummary
 	capabilityInto(t, started.client, client.MethodSkillList, client.SkillListParams{}, &skills)
-	if len(skills) != 1 || skills[0].Name != upsert.Name {
+	if len(skills) != len(capbroker.DefaultBuiltinSkills())+1 {
+		t.Fatalf("skill.list = %+v, want the canonical skill beside the builtin skills", skills)
+	}
+	written, ok := findSkillSummary(skills, upsert.Name)
+	if !ok {
 		t.Fatalf("skill.list = %+v, want the one canonical skill", skills)
 	}
-	if !slices.Equal(skills[0].Triggers, upsert.Triggers) || !slices.Equal(skills[0].Roles, upsert.Roles) {
-		t.Fatalf("skill.list entry = %+v, want the triggers and roles back", skills[0])
+	if written.Layer != skillLayerCanonical {
+		t.Fatalf("skill.list entry = %+v, want the canonical layer", written)
+	}
+	if !slices.Equal(written.Triggers, upsert.Triggers) || !slices.Equal(written.Roles, upsert.Roles) {
+		t.Fatalf("skill.list entry = %+v, want the triggers and roles back", written)
 	}
 	capabilityInto(t, started.client, client.MethodSkillList, client.SkillListParams{Query: "changelog"}, &skills)
 	if len(skills) != 1 {
@@ -410,12 +418,15 @@ func TestCapabilitySkillSurfaceRoundTrip(t *testing.T) {
 		t.Fatal("the skill is not reported as disabled")
 	}
 	capabilityInto(t, started.client, client.MethodSkillList, client.SkillListParams{}, &skills)
-	if len(skills) != 0 {
+	if _, ok := findSkillSummary(skills, upsert.Name); ok {
 		t.Fatalf("skill.list = %+v, want the disabled skill left out", skills)
 	}
+	if len(skills) != len(capbroker.DefaultBuiltinSkills()) {
+		t.Fatalf("skill.list = %+v, want the builtin skills alone while the written one is off", skills)
+	}
 	capabilityInto(t, started.client, client.MethodSkillList, client.SkillListParams{IncludeDisabled: true}, &skills)
-	if len(skills) != 1 || !skills[0].Disabled {
-		t.Fatalf("skill.list with disabled = %+v, want the one skill", skills)
+	if off, ok := findSkillSummary(skills, upsert.Name); !ok || !off.Disabled {
+		t.Fatalf("skill.list with disabled = %+v, want the one disabled skill", skills)
 	}
 
 	// An external folder joins the catalog with the layer of its label.
@@ -924,8 +935,11 @@ func TestCapabilitySurfaceSplitsReadsFromWrites(t *testing.T) {
 	}
 	var skills []client.SkillSummary
 	capabilityInto(t, started.client, client.MethodSkillList, client.SkillListParams{}, &skills)
-	if len(skills) != 1 || skills[0].Name != "release-notes" {
-		t.Fatalf("skill.list = %+v, want only the skill the test stored", skills)
+	if len(skills) != len(capbroker.DefaultBuiltinSkills())+1 {
+		t.Fatalf("skill.list = %+v, want the skill the test stored beside the builtin skills", skills)
+	}
+	if stored, ok := findSkillSummary(skills, "release-notes"); !ok || stored.Layer != skillLayerCanonical {
+		t.Fatalf("skill.list = %+v, want the canonical skill the test stored", skills)
 	}
 	if _, err := os.Stat(filepath.Join(started.dir, skillDirName, "handbook")); !os.IsNotExist(err) {
 		t.Fatalf("stat the skill folder = %v, want it absent", err)
@@ -956,8 +970,11 @@ func TestCapabilitySnapshotReportsEveryPiece(t *testing.T) {
 	if len(snapshot.Servers) != 1 || snapshot.Servers[0].ID != "issues" {
 		t.Fatalf("snapshot servers = %+v, want the one server", snapshot.Servers)
 	}
-	if len(snapshot.Skills) != 1 || snapshot.Skills[0].Name != "release-notes" {
-		t.Fatalf("snapshot skills = %+v, want the one skill", snapshot.Skills)
+	if len(snapshot.Skills) != len(capbroker.DefaultBuiltinSkills())+1 {
+		t.Fatalf("snapshot skills = %+v, want the written skill beside the builtin skills", snapshot.Skills)
+	}
+	if stored, ok := findSkillSummary(snapshot.Skills, "release-notes"); !ok || stored.Layer != skillLayerCanonical {
+		t.Fatalf("snapshot skills = %+v, want the canonical skill", snapshot.Skills)
 	}
 	if snapshot.PlacementMode != placementModeName() || !snapshot.ProtectCanonicalReadOnly {
 		t.Fatalf("snapshot placement = %+v, want %q and a read-only canonical store", snapshot, placementModeName())
