@@ -349,6 +349,10 @@ func (s *Server) handleSessionNew(params json.RawMessage) (any, *rpcError) {
 		return nil, err
 	}
 	now := s.now()
+	mcpServers := orDefaultServers(request.MCPServers, s.cfg.Defaults.MCPServers)
+	if rpcErr := validateMCPServers(MethodSessionNew, mcpServers); rpcErr != nil {
+		return nil, rpcErr
+	}
 	worktreePath := firstNonEmpty(request.WorktreePath, s.cfg.Defaults.WorktreePath, request.Cwd)
 	snapshot := SessionSnapshot{
 		SessionID:      newSessionID(),
@@ -361,7 +365,7 @@ func (s *Server) handleSessionNew(params json.RawMessage) (any, *rpcError) {
 		AllowedPresets: orDefaultStrings(request.AllowedPresets, s.cfg.Defaults.AllowedPresets),
 		Role:           firstNonEmpty(request.Role, string(s.cfg.Defaults.Role), string(protocol.RoleWorker)),
 		Model:          firstNonEmpty(request.Model, s.cfg.Defaults.Model),
-		MCPServers:     orDefaultServers(request.MCPServers, s.cfg.Defaults.MCPServers),
+		MCPServers:     mcpServers,
 		Careful:        s.cfg.Defaults.Careful,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -388,6 +392,11 @@ func (s *Server) handleSessionLoad(params json.RawMessage) (any, *rpcError) {
 	if sessionID == "" {
 		return nil, newError(codeInvalidParams, "session/load: sessionId is required", nil)
 	}
+	if request.MCPServers != nil {
+		if rpcErr := validateMCPServers(MethodSessionLoad, *request.MCPServers); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
 	session, err := s.store.load(sessionID)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
@@ -396,7 +405,7 @@ func (s *Server) handleSessionLoad(params json.RawMessage) (any, *rpcError) {
 		return nil, newError(codeInternalError, "session/load: "+err.Error(), nil)
 	}
 	if request.MCPServers != nil {
-		session.setMCPServers(orDefaultServers(*request.MCPServers, s.cfg.Defaults.MCPServers))
+		session.setMCPServers(*request.MCPServers, s.now())
 		if err := s.store.save(session); err != nil {
 			return nil, newError(codeInternalError, "session/load: "+err.Error(), nil)
 		}
@@ -664,7 +673,7 @@ func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID str
 		LocalIPC:        s.cfg.Defaults.LocalIPC,
 		Careful:         snapshot.Careful,
 		Budget:          s.cfg.Defaults.Budget,
-		MCPServers:      append([]protocol.MCPServerSpec(nil), snapshot.MCPServers...),
+		MCPServers:      cloneMCPServers(snapshot.MCPServers),
 		EventSink:       sink,
 		TelemetrySink:   s.cfg.Defaults.TelemetrySink,
 		InitialMessages: copyMessages(snapshot.CheckpointMessages),
@@ -954,12 +963,22 @@ func orDefaultStrings(values []string, fallback []string) []string {
 	return append([]string(nil), fallback...)
 }
 
+// validateMCPServers checks every MCP server declaration at the RPC boundary.
+func validateMCPServers(method string, servers []protocol.MCPServerSpec) *rpcError {
+	for i, spec := range servers {
+		if err := spec.Validate(); err != nil {
+			return newError(codeInvalidParams, fmt.Sprintf("%s: mcpServers[%d]: %v", method, i, err), nil)
+		}
+	}
+	return nil
+}
+
 // orDefaultServers returns values when it has an entry, otherwise fallback.
 func orDefaultServers(values []protocol.MCPServerSpec, fallback []protocol.MCPServerSpec) []protocol.MCPServerSpec {
 	if len(values) > 0 {
-		return append([]protocol.MCPServerSpec(nil), values...)
+		return cloneMCPServers(values)
 	}
-	return append([]protocol.MCPServerSpec(nil), fallback...)
+	return cloneMCPServers(fallback)
 }
 
 // newRunID generates the run identifier of one prompt.
