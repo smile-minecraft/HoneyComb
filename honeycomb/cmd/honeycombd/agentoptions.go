@@ -339,7 +339,8 @@ func (d *Daemon) applyPrelude(launch *agentsession.Launch, stored agentsession.S
 	// during initialize.
 	canMountDynamicMCP := true
 	if caps, err := d.acp.matrix.Lookup(stored.Agent); err == nil {
-		if _, knownStandard := d.acp.standard[stored.Agent]; knownStandard && !caps.SupportsDynamicMCP && !caps.SupportsIsolatedMCPConfig {
+		_, isCustom := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent)
+		if _, knownStandard := d.acp.standard[stored.Agent]; knownStandard && !isCustom && !caps.SupportsDynamicMCP && !caps.SupportsIsolatedMCPConfig {
 			canMountDynamicMCP = false
 		}
 	}
