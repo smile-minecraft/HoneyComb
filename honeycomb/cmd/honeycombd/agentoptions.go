@@ -238,7 +238,6 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	if err := d.applyAccountCapabilities(&launch, stored); err != nil {
 		return agentsession.Launch{}, err
 	}
-	d.applyPrelude(&launch, stored)
 	if !isolated {
 		// A bot session of this computer is a bot, not a lead: it hands no work
 		// to another agent, so it never gets the dispatch server.
@@ -248,6 +247,9 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	// revocation is chained after the one that server ends with, so neither
 	// takes the other away.
 	d.offerCapabilities(&launch, stored)
+	// The prelude is rendered after every capability and dispatch server has
+	// been mounted so it describes only the tools this launch actually carries.
+	d.applyPrelude(&launch, stored)
 	// The shared toolchain cache and the parallel job bound of this computer ride
 	// on every launch, whatever agent it is: a swarm then downloads and compiles a
 	// dependency once instead of once per agent.
@@ -329,17 +331,43 @@ func (d *Daemon) applyPrelude(launch *agentsession.Launch, stored agentsession.S
 	case record.Session.ParentID != "":
 		role = protocol.RunRoleWorker
 	}
-	// Only the lead block carries the skill index, so only a lead scans the
-	// catalog.
+	// Standard providers statically known not to support dynamic MCP (and with
+	// no isolated config adapter) will not receive launch.MCPServers over
+	// session/new, so only an account-level bridge (HONEYCOMB_CAP_TOKEN) counts
+	// as mounted for their prelude. Catalog and custom providers keep optimistic
+	// detection based on launch.MCPServers because their support is negotiated
+	// during initialize.
+	canMountDynamicMCP := true
+	if caps, err := d.acp.matrix.Lookup(stored.Agent); err == nil {
+		_, isCustom := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent)
+		if _, knownStandard := d.acp.standard[stored.Agent]; knownStandard && !isCustom && !caps.SupportsDynamicMCP && !caps.SupportsIsolatedMCPConfig {
+			canMountDynamicMCP = false
+		}
+	}
+	hasCapBroker := (canMountDynamicMCP && hasLaunchMCPServer(launch.MCPServers, capServerName)) || launch.Env[capTokenEnv] != ""
+	hasDispatch := canMountDynamicMCP && hasLaunchMCPServer(launch.MCPServers, dispatchServerName)
+	// Only a lead with the capability broker mounted carries the skill index.
 	var skills capbroker.CompiledIndex
-	if role == protocol.RunRoleLead {
+	if role == protocol.RunRoleLead && hasCapBroker {
 		skills = d.previewSkills(role, record.Session.ProjectID)
 	}
 	result := promptprelude.Build(promptprelude.Input{
-		Role:        role,
-		Policy:      d.settings.promptInjection(),
-		Concurrency: d.settings.swarmQuota(),
-		Skills:      skills,
+		Role:         role,
+		Policy:       d.settings.promptInjection(),
+		Concurrency:  d.settings.swarmQuota(),
+		Skills:       skills,
+		HasCapBroker: hasCapBroker,
+		HasDispatch:  hasDispatch,
 	})
 	launch.Prelude = result.Text
+}
+
+// hasLaunchMCPServer reports whether servers includes a spec with the given name.
+func hasLaunchMCPServer(servers []protocol.MCPServerSpec, name string) bool {
+	for _, spec := range servers {
+		if spec.Name == name {
+			return true
+		}
+	}
+	return false
 }

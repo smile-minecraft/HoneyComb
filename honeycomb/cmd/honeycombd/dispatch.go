@@ -253,17 +253,18 @@ func (r *dispatcher) ask(key string, question func(context.Context) ([]client.Ag
 	return asked
 }
 
-// offerDispatch adds the dispatch server to the launch of an agent. An agent
-// that takes no MCP servers starts without one, and so does the agent of a
-// session that was handed out itself: work is handed on once and not further.
+// offerDispatch adds the dispatch server to the launch of an agent. Every
+// registered provider gets the spec on launch.MCPServers so acp.Client can
+// deliver it whenever the provider supports dynamic MCP (statically or via the
+// initialize handshake). A session that was handed out itself never gets one:
+// work is handed on once and not further.
 func (d *Daemon) offerDispatch(launch *agentsession.Launch, stored agentsession.Session) {
 	// A question about the options of an agent runs without a session.
 	record, ok := d.sessions.Find(stored.ID)
 	if !ok || record.Session.ParentID != "" || !d.settings.AgentDispatch() {
 		return
 	}
-	caps, err := d.acp.matrix.Lookup(stored.Agent)
-	if err != nil || !caps.SupportsDynamicMCP {
+	if _, err := d.acp.matrix.Lookup(stored.Agent); err != nil {
 		return
 	}
 	self, err := executablePath()
@@ -287,7 +288,13 @@ func (d *Daemon) offerDispatch(launch *agentsession.Launch, stored agentsession.
 		Env: map[string]string{dispatchTokenEnv: token, dispatchSocketEnv: d.SocketPath()},
 	})
 	launch.Secrets = append(launch.Secrets, token)
-	launch.Ended = revoke
+	previous := launch.Ended
+	launch.Ended = func() {
+		revoke()
+		if previous != nil {
+			previous()
+		}
+	}
 }
 
 // registerDispatchMethods installs the methods of the dispatch server and the

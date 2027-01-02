@@ -699,11 +699,10 @@ func (s *accountCapabilitySync) warn(message string, account client.Account, err
 }
 
 // capabilityBridgeReady reports whether the daemon can serve the capability
-// bridge: the firewall that issues the token of a session and the store that says
-// which servers the session may reach. A daemon without either gives an isolated
-// agent no bridge rather than a bridge that answers nothing.
+// bridge. The built-in capability firewall already serves HiveWork, builtin
+// skills, and GenUI tools even when no external MCP server is configured.
 func (d *Daemon) capabilityBridgeReady() bool {
-	return d.firewall != nil && d.capabilities != nil && d.capabilities.configured()
+	return d.firewall != nil
 }
 
 // applyAccountCapabilities prepares the settings folder of an isolated account
@@ -846,25 +845,47 @@ func (d *Daemon) offerPiAccountCapabilities(launch *agentsession.Launch, stored 
 // and its revocation is chained after whatever the launch already ended with, so
 // one bridge never takes the end of another away.
 func (d *Daemon) injectAccountBridgeEnv(launch *agentsession.Launch, stored agentsession.Session, account client.Account, command string) {
-	if d.firewall == nil || d.capabilities == nil {
+	if d.firewall == nil {
 		return
 	}
-	projectID := ""
+	role, actor, domain, projectID := protocol.RunRoleWorker, "session:"+stored.ID, "", ""
 	if d.sessions != nil {
 		if record, ok := d.sessions.Find(stored.ID); ok {
 			projectID = record.Session.ProjectID
+			switch {
+			case record.Session.IsBot():
+				if d.botStore != nil {
+					bot, err := d.botStore.Get(record.Session.BotID)
+					if err != nil {
+						d.warnAccount("the account runs without the capability bridge", account, err)
+						return
+					}
+					role, actor, domain = protocol.RunRoleBot, botActor(bot.ID), bot.Domain
+				} else {
+					role = protocol.RunRoleBot
+				}
+			case record.Session.ParentID == "":
+				role = protocol.RunRoleLead
+			default:
+				role = protocol.RunRoleWorker
+			}
 		}
 	}
-	bindings, err := d.capabilities.Resolve(PolicyScope{ProjectID: projectID, AgentID: account.Agent, AccountID: account.ID})
-	if err != nil {
-		d.warnAccount("the account runs without the capability bridge", account, err)
-		return
+	var toolExposure string
+	if d.capabilities != nil {
+		bindings, err := d.capabilities.Resolve(PolicyScope{ProjectID: projectID, AgentID: account.Agent, AccountID: account.ID})
+		if err != nil {
+			d.warnAccount("the account runs without the capability bridge", account, err)
+			return
+		}
+		toolExposure = bindings.ToolExposure
 	}
 	issued, err := d.firewall.IssueSession(capbroker.SessionContext{
-		Actor:        "session:" + stored.ID,
-		Role:         protocol.RunRoleWorker,
+		Actor:        actor,
+		Role:         role,
+		DomainID:     domain,
 		ProjectID:    projectID,
-		ToolExposure: bindings.ToolExposure,
+		ToolExposure: toolExposure,
 	})
 	if err != nil {
 		d.warnAccount("the account runs without the capability bridge", account, err)

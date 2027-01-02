@@ -18,6 +18,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/skillplacement"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // accountSkillsConfig is the capability settings of a test: the policy admits the
@@ -629,6 +630,126 @@ func TestTheStatusOfEveryAccountIsReported(t *testing.T) {
 	}
 	if synced[0].AccountName != "Work" || synced[0].Agent != "claude" {
 		t.Errorf("status = %+v, want it to name the account and its agent", synced[0])
+	}
+}
+
+// TestIsolatedAccountBridgeReadyWithoutExternalMCPAndRolesAndEndedChaining pins
+// P0-8: capabilityBridgeReady returns true whenever d.firewall != nil (without
+// external MCP servers), injectAccountBridgeEnv assigns Lead/Worker/Bot roles
+// from the session record, and offerDispatch chains launch.Ended instead of
+// overwriting it.
+func TestIsolatedAccountBridgeReadyWithoutExternalMCPAndRolesAndEndedChaining(t *testing.T) {
+	d := startAgentDaemon(t)
+	if d.daemon.capabilities.configured() {
+		t.Fatal("fresh daemon unexpectedly has external MCP servers configured")
+	}
+	if !d.daemon.capabilityBridgeReady() {
+		t.Fatal("capabilityBridgeReady() = false, want true whenever d.firewall != nil")
+	}
+
+	codexAccount, err := d.daemon.accounts.add("codex", "Isolated Codex")
+	if err != nil {
+		t.Fatalf("add(codex) error = %v", err)
+	}
+
+	// Lead session (ParentID == "") gets RunRoleLead and chains launch.Ended
+	// across applyAccountCapabilities -> offerDispatch -> offerCapabilities.
+	leadSession, _, err := d.daemon.sessions.Add(client.Session{
+		ID:        "lead-codex-session",
+		ProjectID: d.project.ID,
+		Agent:     "codex",
+		Account:   codexAccount.ID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("sessions.Add(lead) error = %v", err)
+	}
+
+	leadLaunch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID:          leadSession.ID,
+		Agent:       "codex",
+		Account:     codexAccount.ID,
+		ProjectRoot: d.daemon.projectRoot(d.project.ID),
+	})
+	if err != nil {
+		t.Fatalf("launchFor(lead) error = %v", err)
+	}
+	accountToken := leadLaunch.Env[capTokenEnv]
+	if accountToken == "" {
+		t.Fatal("isolated codex launch is missing HONEYCOMB_CAP_TOKEN without external MCP")
+	}
+	if sessionCtx, err := d.daemon.firewall.ValidateToken(accountToken); err != nil {
+		t.Fatalf("ValidateToken(accountToken) error = %v", err)
+	} else if sessionCtx.Role != protocol.RunRoleLead {
+		t.Fatalf("account bridge role for lead = %q, want %q", sessionCtx.Role, protocol.RunRoleLead)
+	}
+
+	// Find the dispatch token and verify launch.Ended revokes BOTH the account
+	// bridge token and the dispatch token (offerDispatch did not overwrite Ended).
+	var dispatchToken string
+	for _, spec := range leadLaunch.MCPServers {
+		if spec.Name == dispatchServerName {
+			dispatchToken = spec.Env[dispatchTokenEnv]
+		}
+	}
+	if dispatchToken == "" {
+		t.Fatal("isolated codex lead launch is missing honeycomb-dispatch token")
+	}
+	leadLaunch.Ended()
+	if _, err := d.daemon.firewall.ValidateToken(accountToken); err == nil {
+		t.Fatal("account bridge token stayed valid after launch.Ended() (overwritten by offerDispatch)")
+	}
+	if _, ok := d.daemon.dispatch.owner(dispatchToken); ok {
+		t.Fatal("dispatch token stayed valid after launch.Ended()")
+	}
+
+	// Worker session (ParentID != "") gets RunRoleWorker.
+	workerSession, _, err := d.daemon.sessions.Add(client.Session{
+		ID:        "worker-codex-session",
+		ParentID:  leadSession.ID,
+		ProjectID: d.project.ID,
+		Agent:     "codex",
+		Account:   codexAccount.ID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("sessions.Add(worker) error = %v", err)
+	}
+	workerLaunch := agentsession.Launch{}
+	d.daemon.injectAccountBridgeEnv(&workerLaunch, agentsession.Session{ID: workerSession.ID, Agent: "codex", Account: codexAccount.ID}, codexAccount, "honeycombd")
+	t.Cleanup(func() {
+		if workerLaunch.Ended != nil {
+			workerLaunch.Ended()
+		}
+	})
+	if sessionCtx, err := d.daemon.firewall.ValidateToken(workerLaunch.Env[capTokenEnv]); err != nil {
+		t.Fatalf("ValidateToken(worker) error = %v", err)
+	} else if sessionCtx.Role != protocol.RunRoleWorker {
+		t.Fatalf("account bridge role for worker = %q, want %q", sessionCtx.Role, protocol.RunRoleWorker)
+	}
+
+	// Bot session (IsBot() == true) gets RunRoleBot.
+	botSess, err := d.daemon.sessions.AddBot(botSession{
+		BotID:   "bot-1",
+		Title:   "Bot Codex",
+		Agent:   "codex",
+		Account: codexAccount.ID,
+	})
+	if err != nil {
+		t.Fatalf("sessions.AddBot(bot) error = %v", err)
+	}
+	savedBotStore := d.daemon.botStore
+	d.daemon.botStore = nil
+	t.Cleanup(func() { d.daemon.botStore = savedBotStore })
+	botLaunch := agentsession.Launch{}
+	d.daemon.injectAccountBridgeEnv(&botLaunch, agentsession.Session{ID: botSess.ID, Agent: "codex", Account: codexAccount.ID}, codexAccount, "honeycombd")
+	t.Cleanup(func() {
+		if botLaunch.Ended != nil {
+			botLaunch.Ended()
+		}
+	})
+	if sessionCtx, err := d.daemon.firewall.ValidateToken(botLaunch.Env[capTokenEnv]); err != nil {
+		t.Fatalf("ValidateToken(bot) error = %v", err)
+	} else if sessionCtx.Role != protocol.RunRoleBot {
+		t.Fatalf("account bridge role for bot = %q, want %q", sessionCtx.Role, protocol.RunRoleBot)
 	}
 }
 

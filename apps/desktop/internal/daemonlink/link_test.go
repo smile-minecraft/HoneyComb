@@ -160,8 +160,11 @@ func TestLinkReconnectsAfterADaemonRestart(t *testing.T) {
 		t.Fatalf("health after restart = %+v, %v", health, err)
 	}
 	messages, err := link.Messages(daemontest.Context(t), session.ID)
-	if err != nil || len(messages) != 1 {
+	if err != nil || len(messages) != 2 {
 		t.Fatalf("messages after restart = %d, %v", len(messages), err)
+	}
+	if messages[1].Role != "system" || !strings.Contains(strings.ToLower(messages[1].Text), "restart") {
+		t.Fatalf("interruption notice after restart = %+v, want system restart notice", messages[1])
 	}
 	fresh := link.Subscribe(ctx, 0)
 	if _, err := link.Send(daemontest.Context(t), session.ID, "after restart"); err != nil {

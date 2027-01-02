@@ -256,6 +256,7 @@ func TestTheIsolatedConfigIsRewrittenWithTheFallback(t *testing.T) {
 	agent := &mcpProbeAgent{httpMCP: false}
 	caps := mcpProbeCapabilities()
 	caps.SupportsDynamicMCP = false
+	caps.SupportsIsolatedMCPConfig = true
 	client := newMCPProbeClient(t, agent, caps, mcpProbeProfile(t, caps), WithMCPStdioFallback("docs", mcpFallbackSpec()))
 	configPath := client.IsolatedMCPConfigPath()
 	if configPath == "" {
@@ -292,4 +293,85 @@ func readIsolatedConfig(t *testing.T, path string) string {
 		t.Fatalf("read isolated config: %v", err)
 	}
 	return string(content)
+}
+
+// TestProviderWithoutDynamicOrIsolatedMCPSkipsOrphanConfig verifies that a
+// provider without dynamic MCP and without an isolated config adapter never
+// writes an unread HONEYCOMB_ACP_MCP_CONFIG file and explicitly reports
+// MCPDeliveryUnsupported.
+func TestProviderWithoutDynamicOrIsolatedMCPSkipsOrphanConfig(t *testing.T) {
+	agent := &mcpProbeAgent{httpMCP: false}
+	caps := mcpProbeCapabilities()
+	caps.SupportsDynamicMCP = false
+	caps.SupportsIsolatedMCPConfig = false
+
+	tempRoot := t.TempDir()
+	client := newMCPProbeClient(t, agent, caps, mcpProbeProfile(t, caps), WithTempRoot(tempRoot))
+
+	if path := client.IsolatedMCPConfigPath(); path != "" {
+		t.Fatalf("IsolatedMCPConfigPath() = %q, want empty without isolated config support", path)
+	}
+	entries, err := os.ReadDir(tempRoot)
+	if err != nil {
+		t.Fatalf("ReadDir(tempRoot) error: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("tempRoot holds %d orphan entries, want 0", len(entries))
+	}
+	if got := client.MCPDeliveryStatus(); got.Mode != MCPDeliveryPending || len(got.Mounted) != 0 {
+		t.Fatalf("MCPDeliveryStatus() before session = %+v, want pending with no mounted servers", got)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := client.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize() error: %v", err)
+	}
+	if _, err := client.NewSession(ctx); err != nil {
+		t.Fatalf("NewSession() error: %v", err)
+	}
+	if got := agent.mcpServersJSON(t); got != `[]` {
+		t.Fatalf("session/new mcpServers = %s, want []", got)
+	}
+	if got := client.MCPDeliveryStatus(); got.Mode != MCPDeliveryUnsupported || len(got.Mounted) != 0 {
+		t.Fatalf("MCPDeliveryStatus() after session = %+v, want unsupported with no mounted servers", got)
+	}
+}
+
+// TestCatalogProviderAdmitsDynamicMCPViaHandshake verifies that a provider with
+// static SupportsDynamicMCP=false (such as a catalog agent) delivers mcpServers
+// in session/new when initialize advertises MCP capabilities, without writing
+// an orphan isolated config file.
+func TestCatalogProviderAdmitsDynamicMCPViaHandshake(t *testing.T) {
+	agent := &mcpProbeAgent{httpMCP: true}
+	caps := mcpProbeCapabilities()
+	caps.SupportsDynamicMCP = false
+	caps.SupportsIsolatedMCPConfig = false
+
+	tempRoot := t.TempDir()
+	client := newMCPProbeClient(t, agent, caps, mcpProbeProfile(t, caps), WithTempRoot(tempRoot))
+
+	if path := client.IsolatedMCPConfigPath(); path != "" {
+		t.Fatalf("IsolatedMCPConfigPath() = %q, want empty", path)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := client.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize() error: %v", err)
+	}
+	if !client.NegotiatedCapabilities().SupportsDynamicMCP {
+		t.Fatal("NegotiatedCapabilities().SupportsDynamicMCP = false, want true after HTTP MCP handshake")
+	}
+	if _, err := client.NewSession(ctx); err != nil {
+		t.Fatalf("NewSession() error: %v", err)
+	}
+	want := `[{"type":"http","name":"docs","url":"https://mcp.example/docs","headers":[{"name":"Authorization","value":"Bearer probe-token"}]}]`
+	if got := agent.mcpServersJSON(t); got != want {
+		t.Fatalf("session/new mcpServers = %s, want %s", got, want)
+	}
+	status := client.MCPDeliveryStatus()
+	if status.Mode != MCPDeliveryDynamic || len(status.Mounted) != 1 || status.Mounted[0] != "docs" {
+		t.Fatalf("MCPDeliveryStatus() = %+v, want dynamic with [docs]", status)
+	}
 }
