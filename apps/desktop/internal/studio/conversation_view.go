@@ -17,6 +17,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
+	studioconv "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/conversation"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -201,30 +202,10 @@ func (st *conversationStreamState) scrollKey() scrollKey {
 // thumb reports where the scrollbar thumb starts inside the viewport and how
 // tall it is, and whether the stream holds more than the viewport shows.
 func (st *conversationStreamState) thumb() (top, height float32, shown bool) {
-	limit, ok := st.maxOffset()
-	if !ok || limit <= 0 {
-		return 0, 0, false
-	}
 	st.mu.Lock()
 	page, span := st.height, st.span
 	st.mu.Unlock()
-	if page <= 0 {
-		return 0, 0, false
-	}
-	height = span * span / page
-	if height < conversationThumbMin {
-		height = conversationThumbMin
-	}
-	room := span - height
-	offset := st.offset.Peek()
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > limit {
-		offset = limit
-	}
-	top = room * (1 - offset/limit)
-	return top, height, true
+	return studioconv.ScrollThumbMetrics(page, span, st.offset.Peek())
 }
 
 // maxOffset is how far the stream can scroll towards its oldest entry: the
@@ -406,11 +387,7 @@ func (m *Model) conversationScrollThumbView() {
 		if !shown {
 			return
 		}
-		ui.Box().Label(m.t("Conversation scroll position")).Style(
-			s.Position(s.Absolute), s.Right(conversationThumbInset), s.Width(conversationThumbWidth),
-			s.Top(top), s.Height(height), s.Radius(conversationThumbWidth/2), s.NoShrink(true),
-			s.Background(m.tok("borderStrong")),
-		)
+		studioconv.ScrollThumbView(m.uiTheme(), m.t("Conversation scroll position"), top, height)
 	})
 }
 
@@ -441,23 +418,12 @@ func (m *Model) stageConversationKey(key ui.Key) bool {
 // tail does.
 func (m *Model) conversationJumpToBottomView() {
 	ui.Show(func() bool { return m.stream.offset.Get() > conversationJumpThreshold }, func() {
-		label := m.t("Jump to bottom")
-		button := asButton(ui.Row()).Label(label).Tooltip(label).Style(
-			s.Position(s.Absolute), s.Right(conversationStreamSide), s.Bottom(conversationStreamPadding),
-			s.Height(32), s.Padding(0, 12), s.Gap(6), s.NoShrink(true),
-			s.Align(s.Center), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-			m.panelShadow(),
-		).OnClick(func() {
-			m.stream.follow()
-		})
-		m.hoverFill(button, cornerControl)
-		button.Children(func() {
-			m.iconView("chevron-down", 14, "textSecondary")
-			ui.Text(label).Style(
-				m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
-			)
-		})
+		studioconv.JumpToBottomButton(
+			m.uiTheme(),
+			m.t("Jump to bottom"),
+			func() { m.iconView("chevron-down", 14, "textSecondary") },
+			func() { m.stream.follow() },
+		)
 	})
 }
 
@@ -586,32 +552,19 @@ func (m *Model) conversationStreamContent() {
 func (m *Model) emptyConversationView() {
 	icon, title := m.stageTitle()
 	agentID := m.activeSessionAgent()
-	ui.Column().Style(s.Gap(6), s.Padding(0, 0, 6, 0), s.MaxWidth(560)).Children(func() {
-		ui.Row().Children(func() {
-			if agentID != "" && m.agentLogo(agentID).valid() {
-				m.agentLogoView(agentID, 32, "accentHoney")
-				return
-			}
-			m.iconView(icon, 32, "accentHoney")
-		})
-		ui.Text(title).Style(m.uiText(22, s.FontWeight(s.Bold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
-		ui.Text(m.emptyConversationText()).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
+	studioconv.EmptyView(m.uiTheme(), title, m.emptyConversationText(), func() {
+		if agentID != "" && m.agentLogo(agentID).valid() {
+			m.agentLogoView(agentID, 32, "accentHoney")
+			return
+		}
+		m.iconView(icon, 32, "accentHoney")
 	})
 }
 
 // conversationEntryID names one transcript entry, so a binding can find it
 // again after the transcript changed under it.
 func conversationEntryID(entry stage.ConversationEntry) string {
-	switch entry.Kind {
-	case stage.EntryBotMessage:
-		return entry.Message.ID
-	case stage.EntryWorkGroup:
-		return entry.Group.ID
-	case stage.EntryUIArtifact:
-		return entry.Artifact.ArtifactID
-	default:
-		return ""
-	}
+	return studioconv.EntryID(entry)
 }
 
 // conversationEntry returns the newest snapshot of one transcript entry by
@@ -810,41 +763,12 @@ func (m *Model) conversationMessageAction(icon, name, tooltip string, onClick fu
 
 // conversationResultCard renders one subagent result inside an open work group.
 func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
-	role := strings.TrimSpace(string(result.Role))
-	model := strings.TrimSpace(result.Model)
 	subAgent := inferAgentLogoID(result.Model, string(result.Role), result.Title)
-	ui.Column().Label(m.t("Subagent result")+" "+result.Title).Style(
-		s.Margin(4, 0, 0, conversationStepIcon+conversationStepGap), s.Padding(14), s.Radius(cornerCard), s.Background(m.tok("bgSurface")), s.Gap(6), m.jellyCardShadow(),
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			if subAgent != "" {
-				m.agentLogoView(subAgent, 14, "accentHoney")
-			}
-			ui.Text(result.Title).Style(
-				m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-					s.TextColor(m.tok("textPrimary"))),
-			)
-			if result.DurationMs > 0 {
-				ui.Text(stage.FormatDuration(result.DurationMs)).Style(m.metaText(), s.FontFeatures("tnum"), s.TextColor(m.tok("textMuted")))
-			}
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			if result.Verdict != "" {
-				m.conversationChip(string(result.Verdict), conversationVerdictToken(result.Verdict))
-			}
-			if role != "" {
-				ui.Text(role).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			}
-			if model != "" {
-				ui.Text(model).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
-			}
-		})
-		if result.Summary != "" {
-			ui.Text(result.Summary).Style(
-				m.uiText(12, s.SingleLine(false), s.TextColor(m.tok("textSecondary"))),
-			)
-		}
-	})
+	var renderLogo func()
+	if subAgent != "" {
+		renderLogo = func() { m.agentLogoView(subAgent, 14, "accentHoney") }
+	}
+	studioconv.ResultCard(m.uiTheme(), m.t("Subagent result"), result, renderLogo)
 }
 
 // conversationArtifactView renders one inline GenUI card: the card frame, its
@@ -899,14 +823,7 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 
 // conversationChip paints one small pill label, such as a badge or a revision.
 func (m *Model) conversationChip(label, token string) {
-	ui.Row().Label(label).Style(
-		s.MinHeight(22), s.Padding(2, 10), s.Radius(cornerPill), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
-		s.Background(m.chipFill(token)),
-	).Children(func() {
-		ui.Text(label).Style(
-			m.uiText(10, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
-		)
-	})
+	studioconv.Chip(m.uiTheme(), label, token)
 }
 
 // conversationComposerView is the fixed native composer at the bottom of the
@@ -1334,20 +1251,12 @@ func (m *Model) genuiAckProblem(ack protocol.UIActionAck, artifactID, approvalID
 }
 
 func genuiAckRefused(ack protocol.UIActionAck) bool {
-	switch ack.Status {
-	case protocol.UIActionAckDenied, protocol.UIActionAckSessionInactive, protocol.UIActionAckError:
-		return true
-	default:
-		return false
-	}
+	return studioconv.GenUIAckRefused(ack)
 }
 
 // genuiAckReason turns a refused ack into the line the stage footer shows.
 func (m *Model) genuiAckReason(ack protocol.UIActionAck) string {
-	if message := strings.TrimSpace(ack.Message); message != "" {
-		return message
-	}
-	return m.tf("The host refused the action (%s)", string(ack.Status))
+	return studioconv.GenUIAckReason(ack, m.tf)
 }
 
 // resolveGenUIActionDemo answers one action without a daemon, the way the demo
@@ -1412,30 +1321,10 @@ func (m *Model) genuiDecideDemo(artifactID, approvalID string, status protocol.A
 // genuiApprovalNode finds the approval node of one approval id and decodes its
 // props, so a decision can be patched into it.
 func genuiApprovalNode(node protocol.DeclarativeUINode, approvalID string) (string, protocol.ApprovalProps, bool) {
-	if node.Type == protocol.UINodeApproval && len(node.Props) > 0 {
-		var props protocol.ApprovalProps
-		if err := json.Unmarshal(node.Props, &props); err == nil && props.ApprovalID == approvalID {
-			return node.ID, props, true
-		}
-	}
-	for _, child := range node.Children {
-		if nodeID, props, found := genuiApprovalNode(child, approvalID); found {
-			return nodeID, props, true
-		}
-	}
-	return "", protocol.ApprovalProps{}, false
+	return studioconv.GenUIApprovalNode(node, approvalID)
 }
 
 // conversationVerdictToken names the tone of a subagent verdict.
 func conversationVerdictToken(verdict protocol.ReviewVerdict) string {
-	switch verdict {
-	case protocol.VerdictApprove:
-		return "statusSuccess"
-	case protocol.VerdictConcerns:
-		return "statusReview"
-	case protocol.VerdictReject:
-		return "signalRed"
-	default:
-		return "textMuted"
-	}
+	return studioconv.VerdictToken(verdict)
 }

@@ -17,7 +17,7 @@ func TestParseMarkdownBlocksMatchesProtocolFences(t *testing.T) {
 
 	var codeBlocks []mdBlock
 	for _, block := range blocks {
-		if block.kind == mdCode {
+		if block.Kind == mdCode {
 			codeBlocks = append(codeBlocks, block)
 		}
 	}
@@ -31,17 +31,17 @@ func TestParseMarkdownBlocksMatchesProtocolFences(t *testing.T) {
 		t.Fatalf("code blocks = %d, literal segments = %d", len(codeBlocks), len(literalSegments))
 	}
 	for i, segment := range literalSegments {
-		if codeBlocks[i].text != segment.Text {
-			t.Fatalf("code block %d text = %q, want %q", i, codeBlocks[i].text, segment.Text)
+		if codeBlocks[i].Text != segment.Text {
+			t.Fatalf("code block %d text = %q, want %q", i, codeBlocks[i].Text, segment.Text)
 		}
-		if codeBlocks[i].lang != segment.Info {
-			t.Fatalf("code block %d language = %q, want %q", i, codeBlocks[i].lang, segment.Info)
+		if codeBlocks[i].Lang != segment.Info {
+			t.Fatalf("code block %d language = %q, want %q", i, codeBlocks[i].Lang, segment.Info)
 		}
 	}
 
 	kinds := make([]mdBlockKind, 0, len(blocks))
 	for _, block := range blocks {
-		kinds = append(kinds, block.kind)
+		kinds = append(kinds, block.Kind)
 	}
 	want := []mdBlockKind{mdHeading, mdParagraph, mdCode, mdListItem, mdListItem, mdCode}
 	if len(kinds) != len(want) {
@@ -52,13 +52,13 @@ func TestParseMarkdownBlocksMatchesProtocolFences(t *testing.T) {
 			t.Fatalf("block kind %d = %q, want %q", i, kinds[i], want[i])
 		}
 	}
-	if blocks[2].lang != "go" {
-		t.Fatalf("fenced language = %q, want go", blocks[2].lang)
+	if blocks[2].Lang != "go" {
+		t.Fatalf("fenced language = %q, want go", blocks[2].Lang)
 	}
 	// An unclosed fence runs to the end of the document, so its body keeps the
 	// trailing newline the protocol splitter keeps.
-	if blocks[5].text != "unclosed fence body\nsecond line\n" {
-		t.Fatalf("unclosed fence body = %q", blocks[5].text)
+	if blocks[5].Text != "unclosed fence body\nsecond line\n" {
+		t.Fatalf("unclosed fence body = %q", blocks[5].Text)
 	}
 }
 
@@ -69,13 +69,13 @@ func TestParseMarkdownBlocksKeepsProseWithoutFences(t *testing.T) {
 	if len(blocks) != 3 {
 		t.Fatalf("blocks = %d, want heading, paragraph and table", len(blocks))
 	}
-	if blocks[0].kind != mdHeading || blocks[0].level != 2 || blocks[0].text != "Heading" {
+	if blocks[0].Kind != mdHeading || blocks[0].Level != 2 || blocks[0].Text != "Heading" {
 		t.Fatalf("heading block = %+v", blocks[0])
 	}
-	if blocks[1].kind != mdParagraph || blocks[1].text != "Body text" {
+	if blocks[1].Kind != mdParagraph || blocks[1].Text != "Body text" {
 		t.Fatalf("paragraph block = %+v", blocks[1])
 	}
-	if blocks[2].kind != mdTable || len(blocks[2].rows) != 1 {
+	if blocks[2].Kind != mdTable || len(blocks[2].Rows) != 1 {
 		t.Fatalf("table block = %+v", blocks[2])
 	}
 }

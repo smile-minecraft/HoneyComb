@@ -15,8 +15,8 @@ import (
 func markdownCodeBlockOf(t *testing.T, source string) string {
 	t.Helper()
 	for _, block := range parseMarkdownBlocks(source) {
-		if block.kind == mdCode {
-			return block.text
+		if block.Kind == mdCode {
+			return block.Text
 		}
 	}
 	t.Fatalf("no fenced code block in %q", source)

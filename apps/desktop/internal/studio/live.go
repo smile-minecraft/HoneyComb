@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +187,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	if opts.Snapshot != nil {
 		snap = *opts.Snapshot
 	} else {
-		loaded, err := opts.Link.Load(ctx)
+		loaded, err := opts.Link.LoadFull(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -931,16 +933,147 @@ func (m *Model) startLive(c *ui.Context) {
 				})
 				continue
 			}
-			gen := m.beginAccountsRead()
-			snap, ok := loadAgain(ctx, link.Load, func(err error) {
+			snap, mask, gen, ok := m.refreshSnapshotForEvents(ctx, link, batch, func(err error) {
 				c.Post(func() { m.status.Set(m.tf("Could not refresh the window: %s", reason(err))) })
 			})
 			if !ok {
 				return
 			}
-			c.Post(func() { m.applyEventsAt(batch, snap, gen) })
+			c.Post(func() { m.applyRefreshedEventsAt(batch, snap, mask, gen) })
 		}
 	}()
+}
+
+// refreshSnapshotForEvents reloads only the snapshot sections invalidated by
+// batch. Structural resets (log truncation, reconnect, cursor reset) and
+// unknown event types fall back to LoadFull; batches that invalidate no
+// snapshot sections perform zero RPCs.
+func (m *Model) refreshSnapshotForEvents(
+	ctx context.Context,
+	link *daemonlink.Link,
+	batch []daemonlink.Event,
+	failed func(error),
+) (daemonlink.Snapshot, daemonlink.SnapshotSection, uint64, bool) {
+	mask := daemonlink.RefreshMaskForEvents(batch)
+	var gen uint64
+	if mask&daemonlink.SectionAccounts != 0 {
+		gen = m.beginAccountsRead()
+	}
+	if mask == 0 {
+		return m.Snapshot(), 0, 0, true
+	}
+	load := func(loadCtx context.Context) (daemonlink.Snapshot, error) {
+		if mask == daemonlink.SectionAll {
+			return link.LoadFull(loadCtx)
+		}
+		return link.RefreshForEvents(loadCtx, m.Snapshot(), batch)
+	}
+	snap, ok := loadAgain(ctx, load, failed)
+	return snap, mask, gen, ok
+}
+
+// applyRefreshedEventsAt merges incrementally refreshed snapshot sections onto
+// the latest local snapshot before applying batch on the main thread, so
+// concurrent local writes to untouched sections are never clobbered.
+func (m *Model) applyRefreshedEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot, mask daemonlink.SnapshotSection, gen uint64) {
+	merged := snap
+	if mask != daemonlink.SectionAll {
+		merged = mergeSnapshotSections(m.Snapshot(), snap, mask)
+	}
+	m.applyEventsAt(batch, merged, gen)
+}
+
+// mergeSnapshotSections copies only the sections in mask (and their Missing
+// entries) from refreshed onto a copy of current.
+func mergeSnapshotSections(current, refreshed daemonlink.Snapshot, mask daemonlink.SnapshotSection) daemonlink.Snapshot {
+	mask &= daemonlink.SectionAll
+	if mask == 0 {
+		return current
+	}
+	if mask == daemonlink.SectionAll {
+		return refreshed
+	}
+	merged := current
+	missing := make(map[string]bool, len(current.Missing))
+	for _, name := range current.Missing {
+		missing[name] = true
+	}
+	refreshedMissing := make(map[string]bool, len(refreshed.Missing))
+	for _, name := range refreshed.Missing {
+		refreshedMissing[name] = true
+	}
+	syncMissing := func(names ...string) {
+		for _, name := range names {
+			if refreshedMissing[name] {
+				missing[name] = true
+			} else {
+				delete(missing, name)
+			}
+		}
+	}
+	if mask&daemonlink.SectionHealth != 0 {
+		merged.Health = refreshed.Health
+	}
+	if mask&daemonlink.SectionProjects != 0 {
+		merged.Projects = slices.Clone(refreshed.Projects)
+		syncMissing("projects")
+	}
+	if mask&daemonlink.SectionWork != 0 {
+		merged.Work = slices.Clone(refreshed.Work)
+	}
+	if mask&daemonlink.SectionSessions != 0 {
+		merged.Sessions = slices.Clone(refreshed.Sessions)
+		syncMissing("sessions")
+	}
+	if mask&daemonlink.SectionBots != 0 {
+		merged.Bots = slices.Clone(refreshed.Bots)
+		syncMissing("bots")
+	}
+	if mask&daemonlink.SectionNotifications != 0 {
+		merged.Notifications = slices.Clone(refreshed.Notifications)
+		merged.Badge = refreshed.Badge
+		merged.Badge.ByDomain = maps.Clone(refreshed.Badge.ByDomain)
+		merged.Badge.ByProject = maps.Clone(refreshed.Badge.ByProject)
+		merged.Badge.ByChannel = maps.Clone(refreshed.Badge.ByChannel)
+		syncMissing("notifications", "badge")
+	}
+	if mask&daemonlink.SectionPlugins != 0 {
+		merged.Plugins = slices.Clone(refreshed.Plugins)
+		syncMissing("plugins")
+	}
+	if mask&daemonlink.SectionTheme != 0 {
+		merged.Theme = refreshed.Theme
+		merged.Theme.Available = slices.Clone(refreshed.Theme.Available)
+		syncMissing("theme")
+	}
+	if mask&daemonlink.SectionAgents != 0 {
+		merged.Agents = slices.Clone(refreshed.Agents)
+		syncMissing("agents")
+	}
+	if mask&daemonlink.SectionAccounts != 0 {
+		merged.Accounts = refreshed.Accounts
+		if len(refreshed.Accounts.Agents) > 0 {
+			merged.Accounts.Agents = slices.Clone(refreshed.Accounts.Agents)
+			for i := range merged.Accounts.Agents {
+				merged.Accounts.Agents[i].Accounts = slices.Clone(merged.Accounts.Agents[i].Accounts)
+			}
+		}
+		syncMissing("accounts")
+	}
+	if mask&daemonlink.SectionWorkBeeModel != 0 {
+		merged.WorkBeeModel = refreshed.WorkBeeModel
+	}
+	if len(missing) == 0 {
+		merged.Missing = nil
+	} else {
+		out := make([]string, 0, len(missing))
+		for name := range missing {
+			out = append(out, name)
+		}
+		slices.Sort(out)
+		merged.Missing = out
+	}
+	return merged
 }
 
 // refreshFailed starts the line that says the window shows old data.

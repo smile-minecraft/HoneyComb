@@ -26,11 +26,14 @@ const codeConflict = -32009
 // work.create and work.update into it, and refuses a status whose expected
 // version is not the version it holds.
 type liveBoardDaemon struct {
-	mu      sync.Mutex
-	works   []daemonlink.Work
-	created []map[string]any
-	updated []map[string]any
-	refusal map[string]any
+	mu          sync.Mutex
+	works       []daemonlink.Work
+	created     []map[string]any
+	updated     []map[string]any
+	refusal     map[string]any
+	listRefusal map[string]any
+	createBlock chan struct{}
+	listBlock   chan struct{}
 }
 
 // answer serves one JSON-RPC call of the stand-in daemon. A nil result and a
@@ -43,8 +46,23 @@ func (d *liveBoardDaemon) answer(method string, params map[string]any) (any, map
 	case daemonlink.MethodHealth:
 		return map[string]any{"ok": true, "status": "ok", "version": "test", "protocolVersion": "1"}, nil
 	case daemonlink.MethodWorkList:
+		listBlock := d.listBlock
+		if listBlock != nil {
+			d.mu.Unlock()
+			<-listBlock
+			d.mu.Lock()
+		}
+		if d.listRefusal != nil {
+			return nil, d.listRefusal
+		}
 		return d.works, nil
 	case daemonlink.MethodWorkCreate:
+		createBlock := d.createBlock
+		if createBlock != nil {
+			d.mu.Unlock()
+			<-createBlock
+			d.mu.Lock()
+		}
 		d.created = append(d.created, params)
 		if d.refusal != nil {
 			return nil, d.refusal
@@ -332,5 +350,107 @@ func TestLiveHexMapShowsTheSessionsOfTheProject(t *testing.T) {
 	}
 	if task, ok := tiles["task-1"]; !ok || task.Coord == (protocol.AxialCoord{}) {
 		t.Errorf("the task tile = %+v, want the open task beside the sessions", task)
+	}
+}
+
+// TestLiveTaskBoardConfirmsCreateEvenWhenRefreshFails proves that once
+// work.create returns a persisted card, Studio commits it locally, clears the
+// draft, and closes the composer immediately even if the follow-up work.list
+// refresh fails or times out, preventing duplicate card creation on retry.
+func TestLiveTaskBoardConfirmsCreateEvenWhenRefreshFails(t *testing.T) {
+	d, model, _ := liveBoardFixture(t)
+	d.listRefusal = map[string]any{"code": -32000, "message": "refresh timed out"}
+	if err := model.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban): %v", err)
+	}
+	model.taskComposerOpen.Set(true)
+	model.taskDraft.Set("No duplicate card")
+	model.createTask()
+
+	if model.taskComposerOpen.Peek() {
+		t.Error("the composer stayed open after work.create succeeded")
+	}
+	if got := model.taskDraft.Peek(); got != "" {
+		t.Errorf("taskDraft = %q, want empty after work.create succeeded", got)
+	}
+	if model.taskSaving {
+		t.Error("taskSaving remained true after work.create completed")
+	}
+	card, ok := model.Shell().Stage().Kanban().Card("work-created")
+	if !ok {
+		t.Fatalf("the board is missing the confirmed card: %+v", model.Shell().Stage().Kanban().Items())
+	}
+	if card.Item.Title != "No duplicate card" || card.Item.Status != protocol.WorkStatusOpen {
+		t.Errorf("card = %+v, want No duplicate card in Open", card.Item)
+	}
+
+	// A follow-up submit attempt must not send a second work.create RPC.
+	model.createTask()
+	d.mu.Lock()
+	createdCount := len(d.created)
+	d.mu.Unlock()
+	if createdCount != 1 {
+		t.Fatalf("work.create was called %d times, want 1", createdCount)
+	}
+}
+
+// TestLiveTaskBoardPreventsDuplicateSubmitWhileInFlight proves that a second
+// submit while work.create is in flight is ignored, and that the composer
+// closes as soon as work.create returns even if the follow-up refresh is slow.
+func TestLiveTaskBoardPreventsDuplicateSubmitWhileInFlight(t *testing.T) {
+	d, model, _ := liveBoardFixture(t)
+	d.createBlock = make(chan struct{})
+	d.listBlock = make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-d.listBlock:
+		default:
+			close(d.listBlock)
+		}
+	})
+
+	posted := make(chan func(), 8)
+	model.post = func(fn func()) { posted <- fn }
+	if err := model.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban): %v", err)
+	}
+	model.taskComposerOpen.Set(true)
+	model.taskDraft.Set("Async single create")
+
+	model.createTask()
+	// Second click while work.create is still in flight must be ignored.
+	model.createTask()
+
+	close(d.createBlock)
+	select {
+	case apply := <-posted:
+		apply()
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for work.create UI callback")
+	}
+
+	if model.taskComposerOpen.Peek() {
+		t.Error("composer stayed open while slow follow-up work.list was still blocked")
+	}
+	if got := model.taskDraft.Peek(); got != "" {
+		t.Errorf("taskDraft = %q, want empty immediately after work.create", got)
+	}
+	if _, ok := model.Shell().Stage().Kanban().Card("work-created"); !ok {
+		t.Fatal("confirmed card missing from board before slow work.list returned")
+	}
+
+	d.mu.Lock()
+	createdCount := len(d.created)
+	d.mu.Unlock()
+	if createdCount != 1 {
+		t.Fatalf("work.create was called %d times, want 1", createdCount)
+	}
+
+	close(d.listBlock)
+	select {
+	case apply := <-posted:
+		apply()
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for follow-up work.list callback")
 	}
 }

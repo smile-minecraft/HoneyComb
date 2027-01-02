@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -218,11 +219,17 @@ func (m *Model) refreshRegistry() {
 		unsupported = true
 	}
 	if current, err := link.WorkBeeModelGet(ctx); err == nil {
+		m.live.mu.Lock()
+		m.live.snapshot.WorkBeeModel = current.Model
+		m.live.mu.Unlock()
 		m.registry.workbee.Set(current.Model)
 	} else if m.unsupportedError(err) {
 		unsupported = true
 	}
 	if agents, err := link.ACPList(ctx); err == nil {
+		m.live.mu.Lock()
+		m.live.snapshot.Agents = slices.Clone(agents)
+		m.live.mu.Unlock()
 		m.registry.agents.Set(agents)
 	} else if m.unsupportedError(err) {
 		unsupported = true
@@ -457,6 +464,9 @@ func (m *Model) selectWorkBeeModel(model string) {
 			}
 			return err
 		}
+		m.live.mu.Lock()
+		m.live.snapshot.WorkBeeModel = model
+		m.live.mu.Unlock()
 		m.registry.workbee.Set(model)
 		m.registry.notice.Set(m.tf("WorkBee now runs %s.", model))
 		return nil
