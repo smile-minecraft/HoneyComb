@@ -81,6 +81,194 @@ func TestSessionNewAcceptsACPMCPServers(t *testing.T) {
 	}
 }
 
+func TestSessionLoadMCPServersSemantics(t *testing.T) {
+	dataDir := t.TempDir()
+	worktree := t.TempDir()
+	now := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	defaultServers := []protocol.MCPServerSpec{
+		{Name: "default-mcp", Command: "default-bin", Args: []string{"--serve"}, Env: map[string]string{"ROLE": "default"}},
+	}
+
+	broker := newTestBroker(t, &stubClient{answer: "ok"})
+	server, client := startServer(t, broker, func(cfg *Config) {
+		cfg.DataDir = dataDir
+		cfg.Defaults.MCPServers = defaultServers
+		cfg.Now = func() time.Time { return now }
+	})
+
+	sessionID := client.mustStartSession(map[string]any{"cwd": worktree})
+	initial, ok := server.SessionSnapshot(sessionID)
+	if !ok || len(initial.MCPServers) != 1 || initial.MCPServers[0].Name != "default-mcp" {
+		t.Fatalf("initial MCPServers = %+v (found %v), want default-mcp", initial.MCPServers, ok)
+	}
+
+	// 1. Omitting mcpServers preserves the existing session MCP servers and UpdatedAt.
+	now = now.Add(time.Minute)
+	_ = resultOf(t, client.call(MethodSessionLoad, map[string]any{"sessionId": sessionID}))
+	afterOmit, ok := server.SessionSnapshot(sessionID)
+	if !ok || len(afterOmit.MCPServers) != 1 || afterOmit.MCPServers[0].Name != "default-mcp" {
+		t.Fatalf("after omit MCPServers = %+v (found %v), want default-mcp preserved", afterOmit.MCPServers, ok)
+	}
+	if !afterOmit.UpdatedAt.Equal(initial.UpdatedAt) {
+		t.Fatalf("after omit UpdatedAt = %v, want unchanged %v", afterOmit.UpdatedAt, initial.UpdatedAt)
+	}
+
+	// 2. Providing non-empty mcpServers refreshes the session and updates UpdatedAt.
+	now = now.Add(time.Minute)
+	_ = resultOf(t, client.call(MethodSessionLoad, map[string]any{
+		"sessionId": sessionID,
+		"mcpServers": []map[string]any{
+			{
+				"name":    "refreshed-mcp",
+				"command": "refreshed-bin",
+				"args":    []string{"--mode=fast"},
+				"env":     []map[string]string{{"name": "TOKEN", "value": "abc"}},
+			},
+		},
+	}))
+	afterRefresh, ok := server.SessionSnapshot(sessionID)
+	if !ok || len(afterRefresh.MCPServers) != 1 || afterRefresh.MCPServers[0].Name != "refreshed-mcp" || afterRefresh.MCPServers[0].Env["TOKEN"] != "abc" {
+		t.Fatalf("after refresh MCPServers = %+v (found %v), want refreshed-mcp", afterRefresh.MCPServers, ok)
+	}
+	if !afterRefresh.UpdatedAt.Equal(now) {
+		t.Fatalf("after refresh UpdatedAt = %v, want %v", afterRefresh.UpdatedAt, now)
+	}
+	diskRefresh, err := readSnapshot(dataDir, sessionID)
+	if err != nil {
+		t.Fatalf("readSnapshot after refresh: %v", err)
+	}
+	if len(diskRefresh.MCPServers) != 1 || diskRefresh.MCPServers[0].Name != "refreshed-mcp" {
+		t.Fatalf("disk MCPServers after refresh = %+v, want refreshed-mcp", diskRefresh.MCPServers)
+	}
+
+	// 3. Providing an explicit empty array clears MCP servers instead of falling back to Defaults.MCPServers.
+	now = now.Add(time.Minute)
+	_ = resultOf(t, client.call(MethodSessionLoad, map[string]any{
+		"sessionId":  sessionID,
+		"mcpServers": []map[string]any{},
+	}))
+	afterClear, ok := server.SessionSnapshot(sessionID)
+	if !ok || len(afterClear.MCPServers) != 0 {
+		t.Fatalf("after clear MCPServers = %+v (found %v), want empty slice", afterClear.MCPServers, ok)
+	}
+	if !afterClear.UpdatedAt.Equal(now) {
+		t.Fatalf("after clear UpdatedAt = %v, want %v", afterClear.UpdatedAt, now)
+	}
+	diskClear, err := readSnapshot(dataDir, sessionID)
+	if err != nil {
+		t.Fatalf("readSnapshot after clear: %v", err)
+	}
+	if len(diskClear.MCPServers) != 0 {
+		t.Fatalf("disk MCPServers after clear = %+v, want empty", diskClear.MCPServers)
+	}
+}
+
+func TestSessionMCPServersValidation(t *testing.T) {
+	dataDir := t.TempDir()
+	worktree := t.TempDir()
+	broker := newTestBroker(t, &stubClient{answer: "ok"})
+	server, client := startServer(t, broker, func(cfg *Config) {
+		cfg.DataDir = dataDir
+	})
+
+	invalidNewPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "missing server name",
+			raw:  `{"jsonrpc":"2.0","id":101,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"command":"broker"}]}}`,
+		},
+		{
+			name: "missing command and url",
+			raw:  `{"jsonrpc":"2.0","id":102,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"name":"broker"}]}}`,
+		},
+		{
+			name: "empty env name in array",
+			raw:  `{"jsonrpc":"2.0","id":103,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"name":"broker","command":"broker","env":[{"name":"","value":"1"}]}]}}`,
+		},
+		{
+			name: "duplicate env name in array",
+			raw:  `{"jsonrpc":"2.0","id":104,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"name":"broker","command":"broker","env":[{"name":"A","value":"1"},{"name":"A","value":"2"}]}]}}`,
+		},
+		{
+			name: "empty header name in object",
+			raw:  `{"jsonrpc":"2.0","id":105,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"name":"remote","url":"https://example.com/mcp","headers":{"   ":"v"}}]}}`,
+		},
+		{
+			name: "duplicate header name in object",
+			raw:  `{"jsonrpc":"2.0","id":106,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"name":"remote","url":"https://example.com/mcp","headers":{"X-A":"1","X-A":"2"}}]}}`,
+		},
+		{
+			name: "empty env value rejected by Validate",
+			raw:  `{"jsonrpc":"2.0","id":107,"method":"session/new","params":{"cwd":` + jsonQuote(worktree) + `,"mcpServers":[{"name":"broker","command":"broker","env":[{"name":"A","value":""}]}]}}`,
+		},
+	}
+
+	for i, tc := range invalidNewPayloads {
+		id := float64(101 + i)
+		client.writeLine(tc.raw)
+		resp := client.response(id)
+		rpcErr := errorOf(t, resp)
+		if code := errorCode(t, rpcErr); code != codeInvalidParams {
+			t.Fatalf("session/new %s: error code = %d, want %d (err: %v)", tc.name, code, codeInvalidParams, rpcErr)
+		}
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dataDir, SessionDirName))
+	if err != nil {
+		t.Fatalf("ReadDir sessions: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("invalid session/new wrote %d snapshot(s), want 0", len(entries))
+	}
+
+	// Create a valid session and verify invalid session/load returns invalidParams without mutating it.
+	sessionID := client.mustStartSession(map[string]any{
+		"cwd": worktree,
+		"mcpServers": []map[string]any{
+			{"name": "valid-mcp", "command": "valid-bin"},
+		},
+	})
+
+	invalidLoadPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "missing transport",
+			raw:  `{"jsonrpc":"2.0","id":201,"method":"session/load","params":{"sessionId":` + jsonQuote(sessionID) + `,"mcpServers":[{"name":"bad"}]}}`,
+		},
+		{
+			name: "duplicate env name",
+			raw:  `{"jsonrpc":"2.0","id":202,"method":"session/load","params":{"sessionId":` + jsonQuote(sessionID) + `,"mcpServers":[{"name":"bad","command":"bin","env":[{"name":"K","value":"1"},{"name":"K","value":"2"}]}]}}`,
+		},
+		{
+			name: "empty header name",
+			raw:  `{"jsonrpc":"2.0","id":203,"method":"session/load","params":{"sessionId":` + jsonQuote(sessionID) + `,"mcpServers":[{"name":"bad","url":"https://example.com/mcp","headers":[{"name":"","value":"1"}]}]}}`,
+		},
+	}
+
+	for i, tc := range invalidLoadPayloads {
+		id := float64(201 + i)
+		client.writeLine(tc.raw)
+		resp := client.response(id)
+		rpcErr := errorOf(t, resp)
+		if code := errorCode(t, rpcErr); code != codeInvalidParams {
+			t.Fatalf("session/load %s: error code = %d, want %d (err: %v)", tc.name, code, codeInvalidParams, rpcErr)
+		}
+	}
+
+	snapshot, ok := server.SessionSnapshot(sessionID)
+	if !ok || len(snapshot.MCPServers) != 1 || snapshot.MCPServers[0].Name != "valid-mcp" {
+		t.Fatalf("session MCPServers after invalid loads = %+v (found %v), want valid-mcp preserved", snapshot.MCPServers, ok)
+	}
+}
+
+func jsonQuote(value string) string {
+	return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`
+}
+
 func TestSessionPromptStreamsUpdatesAndStripsTrackingComment(t *testing.T) {
 	worktree := t.TempDir()
 	dataDir := t.TempDir()

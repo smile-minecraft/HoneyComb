@@ -23,6 +23,15 @@ func testGovernance(maxTokens, maxTail, minReclaim int64) *governance {
 	})
 }
 
+// windowFor sizes the context window of cfg so that the fixed prompt prefix plus
+// transcript tokens fill percent of it.
+func windowFor(t *testing.T, cfg Config, transcript int64, percent float64) int64 {
+	t.Helper()
+	probe := newSession(t, cfg)
+	used := probe.governance.prefixTokens(probe.SystemPrompt(), probe.registry.Defs()) + transcript
+	return int64(float64(used) / percent * 100)
+}
+
 // assistantCallMessage builds an assistant message with one tool call.
 func assistantCallMessage(t *testing.T, id, name string, args any) llm.Message {
 	t.Helper()
@@ -303,7 +312,8 @@ func TestLoopPrunesAt65PercentAndEmitsAnEvent(t *testing.T) {
 	events := &recordingEventSink{}
 	cfg := env.config(t, protocol.RoleWorker, client)
 	cfg.Events = events
-	cfg.Context = ContextConfig{MaxTokens: 3000, MaxTailTokens: 300, MinPruneReclaimTokens: 100}
+	cfg.Context = ContextConfig{MaxTailTokens: 300, MinPruneReclaimTokens: 100}
+	cfg.Context.MaxTokens = windowFor(t, cfg, 2050, 70)
 	session := newSession(t, cfg)
 
 	outcome, err := session.Run(context.Background())
@@ -375,7 +385,8 @@ func TestLoopSkipsPruningBelowTheReclaimMinimum(t *testing.T) {
 	events := &recordingEventSink{}
 	cfg := env.config(t, protocol.RoleWorker, client)
 	cfg.Events = events
-	cfg.Context = ContextConfig{MaxTokens: 3000, MaxTailTokens: 300, MinPruneReclaimTokens: 100000}
+	cfg.Context = ContextConfig{MaxTailTokens: 300, MinPruneReclaimTokens: 100000}
+	cfg.Context.MaxTokens = windowFor(t, cfg, 2050, 70)
 	session := newSession(t, cfg)
 
 	outcome, err := session.Run(context.Background())
@@ -409,7 +420,8 @@ func TestLoopCompactsAt80Percent(t *testing.T) {
 	events := &recordingEventSink{}
 	cfg := env.config(t, protocol.RoleWorker, client)
 	cfg.Events = events
-	cfg.Context = ContextConfig{MaxTokens: 2400, MaxTailTokens: 300, MinPruneReclaimTokens: 100}
+	cfg.Context = ContextConfig{MaxTailTokens: 300, MinPruneReclaimTokens: 100}
+	cfg.Context.MaxTokens = windowFor(t, cfg, 2050, 85)
 	session := newSession(t, cfg)
 
 	outcome, err := session.Run(context.Background())
@@ -469,7 +481,8 @@ func TestLoopCompactionSummaryKeepsModifiedFiles(t *testing.T) {
 		scriptedTurn{text: "done", stopReason: "end_turn"},
 	)
 	cfg := env.config(t, protocol.RoleWorker, client)
-	cfg.Context = ContextConfig{MaxTokens: 2400, MaxTailTokens: 300, MinPruneReclaimTokens: 100}
+	cfg.Context = ContextConfig{MaxTailTokens: 300, MinPruneReclaimTokens: 100}
+	cfg.Context.MaxTokens = windowFor(t, cfg, 2050, 85)
 	session := newSession(t, cfg)
 
 	outcome, err := session.Run(context.Background())

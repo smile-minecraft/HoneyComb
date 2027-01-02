@@ -293,11 +293,11 @@ func TestCheckpointFiresAfterGovernedPrune(t *testing.T) {
 	// One token per byte keeps the usage of this small transcript predictable:
 	// it stays inside the prune band and never reaches the compact threshold.
 	cfg.Context = ContextConfig{
-		MaxTokens:             3000,
 		MaxTailTokens:         1,
 		MinPruneReclaimTokens: 1,
 		Tokenizer:             func(text string) int64 { return int64(len(text)) },
 	}
+	cfg.Context.MaxTokens = windowFor(t, cfg, 2200, 70)
 	session := newSession(t, cfg)
 
 	outcome, err := session.Run(context.Background())

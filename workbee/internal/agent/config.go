@@ -121,8 +121,8 @@ type ContextConfig struct {
 	// MinPruneReclaimTokens is the smallest batch reclaim that justifies a
 	// prune. Zero uses DefaultMinPruneReclaimTokens.
 	MinPruneReclaimTokens int64
-	// Tokenizer estimates the tokens of one text. Nil uses a byte based
-	// heuristic that matches the usual four characters per token.
+	// Tokenizer estimates the tokens of one text. Nil uses
+	// EstimateTokens. Provider reported usage calibrates either one.
 	Tokenizer func(string) int64
 }
 
