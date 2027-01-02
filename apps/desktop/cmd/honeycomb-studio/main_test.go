@@ -11,12 +11,40 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/apptest"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio"
 )
+
+func TestProjectFolderPickerUsesWindow(t *testing.T) {
+	apptest.Reset()
+	window := mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func() {})})
+	t.Cleanup(window.Close)
+	dir := t.TempDir()
+	apptest.AnswerOpen([]string{dir})
+	apptest.AnswerOpen(nil)
+
+	for _, want := range []string{dir, ""} {
+		got, err := pickProjectFolder(window, i18n.LocaleEN)
+		if err != nil || got != want {
+			t.Fatalf("pickProjectFolder = %q, %v; want %q, nil", got, err, want)
+		}
+	}
+	dialogs := apptest.Dialogs()
+	if len(dialogs) != 2 {
+		t.Fatalf("showed %d dialogs, want 2", len(dialogs))
+	}
+	for _, dialog := range dialogs {
+		if dialog.Open == nil || dialog.Open.Parent != window || !dialog.Open.Directory {
+			t.Errorf("want a folder dialog owned by the Studio window, got %+v", dialog.Open)
+		}
+	}
+}
 
 func TestVersionFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer

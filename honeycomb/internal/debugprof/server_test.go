@@ -83,13 +83,37 @@ func fetch(t *testing.T, path, request string) (*http.Response, []byte) {
 // TestNewValidatesTheSocketPath pins that a TCP address never reaches a
 // listener: the constructor refuses it before anything binds.
 func TestNewValidatesTheSocketPath(t *testing.T) {
-	for _, path := range []string{"", "   ", "tcp://127.0.0.1:6060", "127.0.0.1:6060", "localhost:6060", ":6060", "pprof.sock", "unix:///tmp/pprof.sock"} {
+	tooLong := filepath.Join(shortSocketDir(t), strings.Repeat("x", 110), "pprof.sock")
+	for _, path := range []string{"", "   ", "tcp://127.0.0.1:6060", "127.0.0.1:6060", "localhost:6060", ":6060", "pprof.sock", "unix:///tmp/pprof.sock", tooLong} {
 		if _, err := New(Options{Path: path}); err == nil {
 			t.Errorf("New(%q) error = nil, want a refusal", path)
 		}
 	}
-	if _, err := New(Options{Path: filepath.Join(t.TempDir(), "pprof.sock")}); err != nil {
+	if _, err := New(Options{Path: filepath.Join(shortSocketDir(t), "pprof.sock")}); err != nil {
 		t.Errorf("New(absolute path) error = %v, want it accepted", err)
+	}
+}
+
+func TestCheckSocketPathLength(t *testing.T) {
+	cases := []struct {
+		goos    string
+		length  int
+		wantErr bool
+	}{
+		{goos: "darwin", length: 103, wantErr: false},
+		{goos: "darwin", length: 104, wantErr: true},
+		{goos: "linux", length: 107, wantErr: false},
+		{goos: "linux", length: 108, wantErr: true},
+		{goos: "windows", length: 107, wantErr: false},
+		{goos: "windows", length: 108, wantErr: true},
+		{goos: "freebsd", length: 200, wantErr: false},
+	}
+	for _, tc := range cases {
+		path := "/" + strings.Repeat("a", tc.length-1)
+		err := checkSocketPathLength(path, tc.goos)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("checkSocketPathLength(len=%d, %q) err = %v, wantErr = %v", tc.length, tc.goos, err, tc.wantErr)
+		}
 	}
 }
 

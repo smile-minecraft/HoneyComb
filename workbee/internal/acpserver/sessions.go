@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +86,7 @@ func (s SessionSnapshot) clone() SessionSnapshot {
 	out := s
 	out.ScopePaths = append([]string(nil), s.ScopePaths...)
 	out.AllowedPresets = append([]string(nil), s.AllowedPresets...)
-	out.MCPServers = append([]protocol.MCPServerSpec(nil), s.MCPServers...)
+	out.MCPServers = cloneMCPServers(s.MCPServers)
 	out.Turns = append([]Turn(nil), s.Turns...)
 	out.CheckpointMessages = copyMessages(s.CheckpointMessages)
 	if s.Tracking != nil {
@@ -105,13 +106,40 @@ type sessionState struct {
 
 // newSessionState wraps a snapshot.
 func newSessionState(snapshot SessionSnapshot) *sessionState {
-	return &sessionState{snapshot: snapshot}
+	return &sessionState{snapshot: snapshot.clone()}
 }
 
-func (s *sessionState) setMCPServers(servers []protocol.MCPServerSpec) {
+func (s *sessionState) setMCPServers(servers []protocol.MCPServerSpec, now time.Time) SessionSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.snapshot.MCPServers = servers
+	s.snapshot.MCPServers = cloneMCPServers(servers)
+	s.snapshot.UpdatedAt = now
+	return s.snapshot.clone()
+}
+
+// cloneMCPServers deep copies MCP server specs including slices and maps.
+func cloneMCPServers(servers []protocol.MCPServerSpec) []protocol.MCPServerSpec {
+	if len(servers) == 0 {
+		return nil
+	}
+	out := make([]protocol.MCPServerSpec, len(servers))
+	for i, spec := range servers {
+		copied := spec
+		if len(spec.Args) > 0 {
+			copied.Args = append([]string(nil), spec.Args...)
+		} else if spec.Args != nil {
+			copied.Args = []string{}
+		}
+		if len(spec.Scopes) > 0 {
+			copied.Scopes = append([]string(nil), spec.Scopes...)
+		} else if spec.Scopes != nil {
+			copied.Scopes = []string{}
+		}
+		copied.Env = maps.Clone(spec.Env)
+		copied.Headers = maps.Clone(spec.Headers)
+		out[i] = copied
+	}
+	return out
 }
 
 // sessionID reports the identifier of the session without copying it.
@@ -250,6 +278,7 @@ const defaultMaxSessions = 50
 // the snapshot on disk stays, so session/load resumes the session.
 type sessionStore struct {
 	mu       sync.Mutex
+	saveMu   sync.Mutex
 	sessions map[string]*sessionState
 	// recency orders the live sessions from most to least recently used and
 	// index maps a session id to its place in that order.
@@ -470,6 +499,8 @@ func (st *sessionStore) save(session *sessionState) error {
 	if st.dir == "" {
 		return nil
 	}
+	st.saveMu.Lock()
+	defer st.saveMu.Unlock()
 	snapshot := session.Snapshot()
 	if !validSessionID(snapshot.SessionID) {
 		return fmt.Errorf("acpserver: refusing to persist an invalid session id %q", snapshot.SessionID)

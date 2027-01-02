@@ -142,6 +142,11 @@ func TestQuittingAsksWhileAnAgentWorks(t *testing.T) {
 	if asked := len(apptest.Dialogs()); asked != 2 {
 		t.Errorf("asked %d times, want once per quit", asked)
 	}
+	for _, dialog := range apptest.Dialogs() {
+		if dialog.Message == nil || dialog.Message.Parent != desk.window {
+			t.Errorf("quit confirmation is not owned by the Studio window: %+v", dialog.Message)
+		}
+	}
 }
 
 // scriptDaemon makes a shell script the daemon Studio starts. It adds a line to
