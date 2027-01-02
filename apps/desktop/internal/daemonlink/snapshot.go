@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -35,74 +34,23 @@ const allNotifications = 500
 
 // Load reads every Studio read model. Health and the work list are required;
 // any other read model an older daemon does not serve is recorded in Missing.
+//
+// While a SubscribeStream is connected on the Link, Load re-reads only the
+// sections invalidated by gateway events or local mutations since the last
+// load, avoiding full paginated work.list reloads on unrelated events.
 func (l *Link) Load(ctx context.Context) (Snapshot, error) {
-	var snap Snapshot
-	health, err := l.Health(ctx)
+	if ctx != nil && ctx.Err() != nil {
+		return Snapshot{}, ctx.Err()
+	}
+	plan := l.cache.plan(false)
+	if plan.sections == 0 {
+		return plan.base, nil
+	}
+	snap, err := l.refreshSections(ctx, plan.base, plan.sections)
 	if err != nil {
-		return snap, err
+		return Snapshot{}, err
 	}
-	snap.Health = health
-	optional := func(name, method string, params, out any) error {
-		err := l.Call(ctx, method, params, out)
-		if err != nil && IsMethodNotFound(err) {
-			snap.Missing = append(snap.Missing, name)
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("daemonlink: load %s: %w", name, err)
-		}
-		return nil
-	}
-	if err := optional("projects", MethodProjectList, nil, &snap.Projects); err != nil {
-		return snap, err
-	}
-	// Project selection happens locally. Read every page before filtering.
-	const pageSize = 500
-	snap.Work = []Work{}
-	for {
-		var page []Work
-		params := map[string]int{"limit": pageSize, "offset": len(snap.Work)}
-		if err := l.Call(ctx, MethodWorkList, params, &page); err != nil {
-			return snap, fmt.Errorf("daemonlink: load work: %w", err)
-		}
-		// An older daemon ignores offset and repeats the first page.
-		if len(snap.Work) > 0 && len(page) > 0 && page[0].WorkID == snap.Work[0].WorkID {
-			break
-		}
-		snap.Work = append(snap.Work, page...)
-		if len(page) < pageSize {
-			break
-		}
-	}
-	for _, step := range []struct {
-		name, method string
-		params, out  any
-	}{
-		{"sessions", MethodSessionList, nil, &snap.Sessions},
-		{"bots", MethodBotList, nil, &snap.Bots},
-		{"notifications", MethodNotificationsList, map[string]int{"limit": allNotifications}, &snap.Notifications},
-		{"badge", MethodBadgeState, nil, &snap.Badge},
-		{"plugins", MethodPluginContributions, nil, &snap.Plugins},
-		{"theme", MethodThemeGet, nil, &snap.Theme},
-		{"accounts", MethodAccountList, nil, &snap.Accounts},
-	} {
-		if err := optional(step.name, step.method, step.params, step.out); err != nil {
-			return snap, err
-		}
-	}
-	l.markWaiting(ctx, snap.Sessions)
-	if snap.Agents, err = l.ACPList(ctx); err != nil {
-		if !IsMethodNotFound(err) {
-			return snap, fmt.Errorf("daemonlink: load agents: %w", err)
-		}
-		snap.Missing = append(snap.Missing, "agents")
-	}
-	model, err := l.WorkBeeModelGet(ctx)
-	if err != nil && !IsMethodNotFound(err) {
-		return snap, fmt.Errorf("daemonlink: load the WorkBee model: %w", err)
-	}
-	snap.WorkBeeModel = model.Model
-	sort.SliceStable(snap.Projects, func(i, j int) bool { return snap.Projects[i].CreatedAt.Before(snap.Projects[j].CreatedAt) })
+	l.cache.commit(plan, plan.sections, snap)
 	return snap, nil
 }
 
