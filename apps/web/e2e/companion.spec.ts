@@ -347,3 +347,184 @@ test('mobile (390x844): pairing, responsive drawer, new session, kanban, zero ov
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('streaming session.state updates and in-flight draft preservation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { consoleErrors, pageErrors } = attachErrorCollector(page);
+
+  let serverSocket:
+    | { send: (data: string) => void }
+    | null = null;
+  let streamingDraft = '';
+
+  await page.routeWebSocket(/\/ws\?/, (ws) => {
+    const server = ws.connectToServer();
+    serverSocket = {
+      send: (data: string) => ws.send(data),
+    };
+    ws.onMessage((message) => {
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      ws.send(message);
+    });
+  });
+
+  await page.route('**/rpc', async (route) => {
+    const body = route.request().postData() ?? '';
+    if (body.includes('"session.state"') && streamingDraft) {
+      const parsed = JSON.parse(body) as { id?: number | string };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsed.id ?? 1,
+          result: {
+            sessionId: seededSessionId,
+            agentName: 'HoneyComb Lead',
+            status: 'running',
+            draft: streamingDraft,
+          },
+        }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(daemon.baseURL, { waitUntil: 'networkidle' });
+  const code = await mintPairingCode('Stream Playwright');
+  await page.getByTestId('pairing-code-input').fill(code);
+  await page.getByTestId('device-name-input').fill('Stream Playwright');
+  await page.getByTestId('pair-submit-btn').click();
+
+  await expect(page.getByTestId('connection-status-pill')).toContainText('Live');
+  await expect(page.getByTestId('active-session-title')).toContainText(
+    'Gateway Protocol Audit',
+  );
+
+  // Trigger a live session.state event and confirm the streaming draft renders.
+  streamingDraft = 'Live streaming chunk from session.state event';
+  expect(serverSocket).not.toBeNull();
+  serverSocket!.send(
+    JSON.stringify({
+      seq: 9001,
+      type: 'session.state',
+      payload: { sessionId: seededSessionId },
+      timestamp: new Date().toISOString(),
+    }),
+  );
+  await expect(page.getByTestId('streaming-draft')).toContainText(
+    'Live streaming chunk from session.state event',
+  );
+
+  // Clear mock streaming state and verify newly typed draft survives an in-flight send.
+  streamingDraft = '';
+  serverSocket!.send(
+    JSON.stringify({
+      seq: 9002,
+      type: 'session.updated',
+      payload: { sessionId: seededSessionId },
+      timestamp: new Date().toISOString(),
+    }),
+  );
+  await expect(page.getByTestId('streaming-draft')).toBeHidden();
+
+  let releaseSend!: () => void;
+  const sendHeld = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  let heldOnce = true;
+  await page.route('**/rpc', async (route) => {
+    const body = route.request().postData() ?? '';
+    if (heldOnce && body.includes('"session.send"')) {
+      heldOnce = false;
+      await sendHeld;
+    }
+    await route.continue();
+  });
+
+  const composer = page.getByTestId('chat-composer-input');
+  await composer.fill('First message');
+  await page.getByTestId('chat-send-btn').click();
+
+  // While the first send is still in flight, type a brand new draft.
+  await composer.fill('Follow-up typed while sending');
+  releaseSend();
+
+  await expect(page.getByTestId('chat-transcript')).toContainText(
+    'First message',
+  );
+  await expect(composer).toHaveValue('Follow-up typed while sending');
+
+  await page.unroute('**/rpc');
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('daemon restart with new bootId rewinds cursor and replays all new events', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { consoleErrors, pageErrors } = attachErrorCollector(page);
+
+  await page.goto(daemon.baseURL, { waitUntil: 'networkidle' });
+  const code = await mintPairingCode('Restart Playwright');
+  await page.getByTestId('pairing-code-input').fill(code);
+  await page.getByTestId('device-name-input').fill('Restart Playwright');
+  await page.getByTestId('pair-submit-btn').click();
+
+  await expect(page.getByTestId('connection-status-pill')).toContainText('Live');
+  await expect(page.getByTestId('active-session-title')).toContainText(
+    'Gateway Protocol Audit',
+  );
+
+  // Record bootId before restart and advance the event cursor on boot #1.
+  const healthBefore = await daemon.localRPC<{ bootId: string }>('system.health');
+  await daemon.localRPC('session.send', {
+    sessionId: seededSessionId,
+    role: 'agent',
+    author: 'HoneyComb Lead',
+    text: 'Pre-restart event marker',
+  });
+  await expect(page.getByTestId('chat-transcript')).toContainText(
+    'Pre-restart event marker',
+  );
+
+  // Restart honeycombd on the same address/dataDir -> brand new bootId, seq resets to 1.
+  await daemon.restart();
+  const healthAfter = await daemon.localRPC<{ bootId: string }>('system.health');
+  expect(healthAfter.bootId).toBeTruthy();
+  expect(healthAfter.bootId).not.toBe(healthBefore.bootId);
+
+  // Emit early events on the new boot immediately after restart.
+  const postRestartMessages = [
+    'Post-restart event #1 (must not be skipped)',
+    'Post-restart event #2 (bootId cursor reset)',
+    'Post-restart event #3 (replay complete)',
+  ];
+  for (const text of postRestartMessages) {
+    await daemon.localRPC('session.send', {
+      sessionId: seededSessionId,
+      role: 'agent',
+      author: 'HoneyComb Lead',
+      text,
+    });
+  }
+
+  // Browser reconnects, detects new bootId, rewinds cursor to 0, and receives all events.
+  await expect(page.getByTestId('connection-status-pill')).toContainText('Live', {
+    timeout: 20_000,
+  });
+  for (const text of postRestartMessages) {
+    await expect(page.getByTestId('chat-transcript')).toContainText(text, {
+      timeout: 20_000,
+    });
+  }
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

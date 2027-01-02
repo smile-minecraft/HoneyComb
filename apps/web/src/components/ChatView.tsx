@@ -149,6 +149,10 @@ export function ChatView({
   canCreateSession,
 }: ChatViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const draftTextRef = useRef(draftText);
+  draftTextRef.current = draftText;
+  const activeSessionIdRef = useRef<string | null>(session?.id ?? null);
+  activeSessionIdRef.current = session?.id ?? null;
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -223,16 +227,31 @@ export function ChatView({
   }
 
   async function submitDraft() {
-    const text = draftText.trim();
+    const rawSubmitted = draftText;
+    const text = rawSubmitted.trim();
     if (!text || !session || sending) return;
+    const targetSessionId = session.id;
     setSending(true);
     setSendError(null);
     try {
       await onSendMessage(text);
-      onDraftChange('');
+      if (activeSessionIdRef.current === targetSessionId) {
+        const currentDraft = draftTextRef.current;
+        if (currentDraft === rawSubmitted) {
+          onDraftChange('');
+        } else if (currentDraft.startsWith(rawSubmitted)) {
+          onDraftChange(currentDraft.slice(rawSubmitted.length).trimStart());
+        }
+      }
       setPinnedToBottom(true);
     } catch (err) {
-      // Preserve draft text on failure so user never loses their prompt.
+      // Preserve draft text on failure without clobbering newer input typed while waiting.
+      if (
+        activeSessionIdRef.current === targetSessionId &&
+        draftTextRef.current === ''
+      ) {
+        onDraftChange(rawSubmitted);
+      }
       setSendError(
         err instanceof Error ? err.message : 'Message failed to send',
       );

@@ -97,6 +97,9 @@ export function App() {
   const queuedMessagesRef = useRef<SessionMessage[]>([]);
   const msgFlushRafRef = useRef<number | null>(null);
   const stateRefreshRafRef = useRef<number | null>(null);
+  const stateRequestGenRef = useRef(0);
+  const stateFetchInFlightRef = useRef(false);
+  const stateFetchPendingSessionRef = useRef<string | null>(null);
 
   const handleSelectTheme = useCallback((next: ThemeId) => {
     setTheme(next);
@@ -142,7 +145,10 @@ export function App() {
         gateway.listProjects(),
         gateway.listSessions(),
       ]);
-      if (healthRes) setHealth(healthRes);
+      if (healthRes) {
+        setHealth(healthRes);
+        streamRef.current?.observeBootId(healthRes.bootId);
+      }
       setProjects(projectList);
       setSessions(sessionList);
       setActiveSessionId((prev) => {
@@ -192,6 +198,7 @@ export function App() {
   const refreshActiveSessionData = useCallback(
     async (sessionId: string) => {
       if (!auth) return;
+      const stateGen = ++stateRequestGenRef.current;
       setLoadingMessages(true);
       try {
         const [msgs, state, snap] = await Promise.all([
@@ -201,7 +208,9 @@ export function App() {
         ]);
         if (activeSessionIdRef.current !== sessionId) return;
         setMessagesBySession((prev) => ({ ...prev, [sessionId]: msgs }));
-        setSessionState(state);
+        if (stateRequestGenRef.current === stateGen) {
+          setSessionState(state);
+        }
         setArtifacts(snap?.artifacts ?? []);
       } catch (err) {
         handleRPCError(err);
@@ -242,19 +251,36 @@ export function App() {
 
   const scheduleSessionStateRefresh = useCallback(
     (sessionId: string) => {
+      if (stateFetchInFlightRef.current) {
+        stateFetchPendingSessionRef.current = sessionId;
+        return;
+      }
       if (stateRefreshRafRef.current !== null) return;
       stateRefreshRafRef.current = window.requestAnimationFrame(() => {
         stateRefreshRafRef.current = null;
         if (activeSessionIdRef.current !== sessionId) return;
+        stateFetchInFlightRef.current = true;
+        const gen = ++stateRequestGenRef.current;
         void gateway
           .getSessionState(sessionId)
           .then((state) => {
-            if (activeSessionIdRef.current === sessionId) {
+            if (
+              activeSessionIdRef.current === sessionId &&
+              stateRequestGenRef.current === gen
+            ) {
               setSessionState(state);
             }
           })
           .catch(() => {
             // Keep last known state on transient poll failure.
+          })
+          .finally(() => {
+            stateFetchInFlightRef.current = false;
+            const pendingSession = stateFetchPendingSessionRef.current;
+            stateFetchPendingSessionRef.current = null;
+            if (pendingSession && pendingSession === activeSessionIdRef.current) {
+              scheduleSessionStateRefresh(pendingSession);
+            }
           });
       });
     },
@@ -271,6 +297,7 @@ export function App() {
           }
           break;
         }
+        case 'session.state':
         case 'session.updated': {
           const p = ev.payload as { sessionId?: string } | undefined;
           if (p?.sessionId && p.sessionId === activeSessionIdRef.current) {
@@ -331,6 +358,20 @@ export function App() {
       onUnauthorized: () => {
         handleUnauthorized('Device token was revoked or is no longer valid.');
       },
+      probeBootId: async () => {
+        try {
+          const h = await gateway.systemHealth();
+          if (h?.bootId) return h.bootId;
+        } catch {
+          // Fall back to HTTP event log bootId probe.
+        }
+        try {
+          const events = await gateway.listEventsHTTP(0);
+          return events.find((e) => Boolean(e.bootId))?.bootId ?? null;
+        } catch {
+          return null;
+        }
+      },
     });
     streamRef.current = stream;
     stream.start();
@@ -366,6 +407,8 @@ export function App() {
 
   // Load messages and live state when switching active session.
   useEffect(() => {
+    stateRequestGenRef.current += 1;
+    stateFetchPendingSessionRef.current = null;
     setSessionState(null);
     setArtifacts([]);
     if (!auth || !activeSessionId) {

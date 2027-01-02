@@ -12,6 +12,7 @@ export interface LiveDaemon {
   projectDir: string;
   baseCommit: string;
   localRPC: <T = unknown>(method: string, params?: unknown) => Promise<T>;
+  restart: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -151,37 +152,57 @@ export async function startLiveDaemon(): Promise<LiveDaemon> {
   const socketPath = path.join(dataDir, 'honeycombd.sock');
 
   const stderrLines: string[] = [];
-  const child: ChildProcess = spawn(
-    binaryPath,
-    [
-      '-addr',
-      addr,
-      '-web-dir',
-      distDir,
-      '-data-dir',
-      dataDir,
-      '-socket',
-      socketPath,
-      '-agent',
-      'none',
-      '-credential-key',
-      'file',
-    ],
-    {
-      cwd: repoRoot,
-      env: { ...process.env },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
 
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderrLines.push(chunk.toString('utf8'));
-  });
+  function spawnDaemon(): ChildProcess {
+    const proc = spawn(
+      binaryPath,
+      [
+        '-addr',
+        addr,
+        '-web-dir',
+        distDir,
+        '-data-dir',
+        dataDir,
+        '-socket',
+        socketPath,
+        '-agent',
+        'none',
+        '-credential-key',
+        'file',
+      ],
+      {
+        cwd: repoRoot,
+        env: { ...process.env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrLines.push(chunk.toString('utf8'));
+    });
+    return proc;
+  }
+
+  async function stopChild(proc: ChildProcess): Promise<void> {
+    if (proc.exitCode !== null || proc.killed) return;
+    proc.kill('SIGTERM');
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        proc.kill('SIGKILL');
+        resolve();
+      }, 4000);
+      proc.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  let child: ChildProcess = spawnDaemon();
 
   try {
     await waitForHealth(baseURL);
   } catch (err) {
-    child.kill('SIGTERM');
+    await stopChild(child);
     throw new Error(
       `${String(err)}\nhoneycombd stderr:\n${stderrLines.join('')}`,
     );
@@ -190,20 +211,21 @@ export async function startLiveDaemon(): Promise<LiveDaemon> {
   const localRPC = <T = unknown>(method: string, params?: unknown) =>
     callUnixRPC<T>(socketPath, method, params);
 
-  async function close(): Promise<void> {
-    if (!child.killed) {
-      child.kill('SIGTERM');
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL');
-          resolve();
-        }, 4000);
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+  async function restart(): Promise<void> {
+    await stopChild(child);
+    child = spawnDaemon();
+    try {
+      await waitForHealth(baseURL);
+    } catch (err) {
+      await stopChild(child);
+      throw new Error(
+        `restart failed: ${String(err)}\nhoneycombd stderr:\n${stderrLines.join('')}`,
+      );
     }
+  }
+
+  async function close(): Promise<void> {
+    await stopChild(child);
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 
@@ -214,6 +236,7 @@ export async function startLiveDaemon(): Promise<LiveDaemon> {
     projectDir,
     baseCommit,
     localRPC,
+    restart,
     close,
   };
 }
