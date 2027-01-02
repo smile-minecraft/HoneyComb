@@ -16,7 +16,7 @@ import (
 )
 
 // projectAccents alternate the rail accent of consecutive projects.
-var projectAccents = []string{"accentHoney", "accentBot", "statusReview", "statusSuccess"}
+var projectAccents = []string{rail.TokenAccentHoney, rail.TokenAccentBot}
 
 // Workspace converts the structural read models into the shell workspace. The
 // bots of this computer travel as the domain state the shell caches, so a bot

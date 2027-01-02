@@ -673,3 +673,23 @@ func TestMigrateReplayAndDryRunWithNumericEntryIDs(t *testing.T) {
 		t.Fatalf("replay dry run = (%+v, %v), warnings=%v; want 4 skipped and 0 failed", replayDry, err, replayDry.Warnings)
 	}
 }
+
+func TestMigrateNormalizesLegacyLease(t *testing.T) {
+	source := legacyDB(t, append(legacyFixture(), `UPDATE work_items SET lease_expires_at = '2026-01-02T03:04:05.097Z' WHERE work_id='work-legacy-2'`)...)
+	target := filepath.Join(t.TempDir(), "hivework.db")
+	if _, err := Migrate(context.Background(), Options{SourcePath: source, TargetPath: target, DomainSlug: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var stamp string
+	if err := db.QueryRow(`SELECT lease_expires_at FROM work_items WHERE work_id='work-legacy-2'`).Scan(&stamp); err != nil {
+		t.Fatal(err)
+	}
+	if stamp != "2026-01-02T03:04:05.097000Z" {
+		t.Fatalf("lease timestamp = %q, want %q", stamp, "2026-01-02T03:04:05.097000Z")
+	}
+}

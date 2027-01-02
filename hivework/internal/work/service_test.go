@@ -300,6 +300,14 @@ func TestListWorkFilters(t *testing.T) {
 		t.Fatalf("ListWork(parent) = %v, want only the child", children)
 	}
 
+	page, err := f.svc.ListWork(f.ctx, ListInput{Limit: 1, Offset: 1})
+	if err != nil || len(page) != 1 || page[0].WorkID != all[1].WorkID {
+		t.Fatalf("second page: %v %v", page, err)
+	}
+
+	_, err = f.svc.ListWork(f.ctx, ListInput{Offset: -1})
+	expectCode(t, err, CodeInvalidArgument)
+
 	limited, err := f.svc.ListWork(f.ctx, ListInput{Limit: 1})
 	if err != nil {
 		t.Fatalf("ListWork(limit) error = %v", err)
@@ -450,5 +458,28 @@ func TestRefreshBaseCommitWithoutWorktreeIsANoop(t *testing.T) {
 	}
 	if calls := f.git.diffCalls; len(calls) != 0 {
 		t.Errorf("git diff calls = %v, want none", calls)
+	}
+}
+
+func TestImportedLeasePrecision(t *testing.T) {
+	got, err := parseStamp("2026-12-18T17:53:21.097Z")
+	if err != nil || formatStamp(got) != "2026-12-18T17:53:21.097000Z" {
+		t.Fatalf("legacy lease: %v %v", got, err)
+	}
+
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "legacy lease row"})
+	if _, err := f.store.DB().ExecContext(f.ctx,
+		`UPDATE work_items SET lease_expires_at = ? WHERE work_id = ?`,
+		"2026-12-18T17:53:21.097Z", created.WorkID,
+	); err != nil {
+		t.Fatalf("update legacy lease: %v", err)
+	}
+	listed, err := f.svc.ListWork(f.ctx, ListInput{})
+	if err != nil {
+		t.Fatalf("ListWork() with legacy millisecond lease error = %v", err)
+	}
+	if len(listed) != 1 || listed[0].LeaseExpiresAt == nil || formatStamp(*listed[0].LeaseExpiresAt) != "2026-12-18T17:53:21.097000Z" {
+		t.Fatalf("listed = %+v, want normalized lease", listed)
 	}
 }
