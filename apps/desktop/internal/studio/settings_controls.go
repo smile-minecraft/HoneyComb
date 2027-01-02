@@ -1,13 +1,11 @@
 package studio
 
 import (
-	"strconv"
-	"strings"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	studiosettings "github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio/settings"
 )
 
 // settingsNumbers holds the text of the numeric fields the settings panel
@@ -61,60 +59,19 @@ type settingsStepper struct {
 }
 
 // numberStepper draws a "− value ＋" control: a minus button, an editable field
-// with the value in it and the unit beside it, and a plus button. Enter, or the
-// focus leaving the field, commits what was typed; a text that is not a whole
-// number within low and high writes nothing and puts the value in use back in
-// the field. The field follows the value as it changes elsewhere, as a
-// keyboard shortcut or a reset does.
+// with the value in it and the unit beside it, and a plus button.
 func (m *Model) numberStepper(cfg settingsStepper) {
-	show := func() { cfg.field.Set(strconv.Itoa(cfg.value())) }
-	ui.Watch(func() int { return cfg.value() }, func(value, _ int) {
-		cfg.field.Set(strconv.Itoa(value))
-	})
-	commit := func() {
-		if value, ok := parseStepperValue(cfg.field.Peek(), cfg.low, cfg.high); ok {
-			cfg.commit(value)
-		}
-		show()
-	}
-	press := func(direction int) {
-		cfg.step(direction)
-		show()
-	}
-	stepBtn := func(plus bool, label string, onClick func()) {
-		btn := asButton(ui.Row()).Label(label).Tooltip(label).Style(
-			s.Width(30), s.Height(30), s.NoShrink(true), s.Radius(cornerControl),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(m.tok("bgCanvas")),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-			s.Cursor(s.CursorPointer),
-		).OnClick(onClick)
-		m.hoverFill(btn, cornerControl)
-		btn.Children(func() {
-			ui.Box().Style(s.Width(12), s.Height(12)).Draw(func(p *ui.Painter, r ui.Rect) {
-				cx := r.X + r.W/2
-				cy := r.Y + r.H/2
-				half := float32(4.2)
-				var path ui.Path
-				path.MoveTo(cx-half, cy)
-				path.LineTo(cx+half, cy)
-				if plus {
-					path.MoveTo(cx, cy-half)
-					path.LineTo(cx, cy+half)
-				}
-				p.StrokePath(&path, 1.5, m.tok("textPrimary")())
-			})
-		})
-	}
-	ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		stepBtn(false, cfg.smaller(), func() { press(-1) })
-		in := ui.TextInput(cfg.field)
-		in.Label(cfg.label)
-		in.OnSubmit(commit)
-		in.OnFocusLeave(commit)
-		in.Style(m.uiText(13, s.FontWeight(s.Semibold)), s.Width(48), s.Height(30), s.MinWidth(0), s.Radius(cornerControl), s.TextAlign(s.Center))
-		ui.Text(cfg.unit).Style(m.metaText(), s.Padding(0, 2), s.TextColor(m.tok("textSecondary")))
-		stepBtn(true, cfg.larger(), func() { press(1) })
+	studiosettings.NumberStepper(m.uiTheme(), studiosettings.Stepper{
+		Field:   cfg.field,
+		Label:   cfg.label,
+		Unit:    cfg.unit,
+		Smaller: cfg.smaller,
+		Larger:  cfg.larger,
+		Low:     cfg.low,
+		High:    cfg.high,
+		Value:   cfg.value,
+		Step:    cfg.step,
+		Commit:  cfg.commit,
 	})
 }
 
@@ -122,15 +79,7 @@ func (m *Model) numberStepper(cfg settingsStepper) {
 // low and high. Any other text is refused, so a half-typed or out-of-range
 // number never reaches the settings.
 func parseStepperValue(text string, low, high int) (int, bool) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || strings.HasPrefix(trimmed, "+") {
-		return 0, false
-	}
-	value, err := strconv.Atoi(trimmed)
-	if err != nil || value < low || value > high {
-		return 0, false
-	}
-	return value, true
+	return studiosettings.ParseStepperValue(text, low, high)
 }
 
 // A pick is committed only by choosing a menu row. Filtering the menu never

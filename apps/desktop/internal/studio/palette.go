@@ -13,6 +13,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studioparts"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/uikit"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -218,22 +219,48 @@ func (p *Palette) UITheme() *ui.Theme {
 	return themed
 }
 
+// uikitColors projects the Studio palette into a uikit.Colors snapshot.
+func (p *Palette) uikitColors() uikit.Colors {
+	if p == nil {
+		return uikit.DefaultDarkColors()
+	}
+	return uikit.Colors{
+		Dark:          p.Dark,
+		Rail:          p.Rail,
+		Sidebar:       p.Sidebar,
+		Canvas:        p.Canvas,
+		Surface:       p.Surface,
+		Elevated:      p.Elevated,
+		Hover:         p.Hover,
+		Active:        p.Active,
+		Hairline:      p.Hairline,
+		Border:        p.Border,
+		Text:          p.Text,
+		TextSecondary: p.TextSecondary,
+		Muted:         p.Muted,
+		Honey:         p.Honey,
+		Danger:        p.Danger,
+		Token:         p.Token,
+	}
+}
+
+// uiTheme binds the model's reactive palette and typography roles into a
+// uikit.Theme for reusable components and extracted panel subpackages.
+func (m *Model) uiTheme() uikit.Theme {
+	return uikit.Theme{
+		Colors:   func() uikit.Colors { return m.pal.Get().uikitColors() },
+		Peek:     func() uikit.Colors { return m.pal.Peek().uikitColors() },
+		UIText:   m.uiText,
+		BodyText: m.bodyText,
+		MetaText: m.metaText,
+		MonoText: m.monoText,
+	}
+}
+
 // panelShadow follows the live palette, including open popovers, using soft
 // layered Jelly shadows.
 func (m *Model) panelShadow() s.Attr {
-	return s.Dynamic(func() s.Attr {
-		pal := m.pal.Get()
-		if pal.Dark {
-			return s.Shadow(
-				s.BoxShadow{Y: 4, Blur: 14, Color: pal.Rail.Alpha(0.45)},
-				s.BoxShadow{Y: 16, Blur: 44, Color: pal.Rail.Alpha(0.68)},
-			)
-		}
-		return s.Shadow(
-			s.BoxShadow{Y: 3, Blur: 10, Color: pal.Text.Alpha(0.08)},
-			s.BoxShadow{Y: 14, Blur: 36, Color: pal.Text.Alpha(0.14)},
-		)
-	})
+	return uikit.PanelShadow(m.uiTheme())
 }
 
 // EditorTheme builds the code editor and diff viewer colours from the window

@@ -128,3 +128,39 @@ func TestDraftPersistenceDropsASentConversation(t *testing.T) {
 		t.Fatalf("draft of the second conversation = %q, want %q", got, want)
 	}
 }
+
+// TestFailedSendRestoresTextToOriginalSession proves a send failure returns the
+// unsent message to the conversation it belonged to without overwriting the
+// active conversation's draft.
+func TestFailedSendRestoresTextToOriginalSession(t *testing.T) {
+	for _, other := range []string{"", "next draft"} {
+		host := newPlanCardFakeHost(t)
+		host.failSend("offline")
+		m := planCardLiveModel(t, host)
+		t.Cleanup(m.Close)
+		list := m.Shell().Sessions()
+		choose := func(i int) {
+			if _, err := m.Shell().SelectChannel(list[i].ID); err != nil {
+				t.Fatal(err)
+			}
+			m.refresh()
+		}
+		choose(0)
+		pending := make(chan func(), 2)
+		m.post = func(f func()) { pending <- f }
+		m.sendMessageAttachments("message for A", nil)
+		apply := <-pending
+		m.post = nil
+		choose(1)
+		m.setComposerDraft(other)
+		m.refresh()
+		apply()
+		if got := m.composerDraft.Peek(); got != other {
+			t.Fatalf("session B draft = %q, want %q (message for A leaked into B)", got, other)
+		}
+		choose(0)
+		if got := m.composerDraft.Peek(); got != "message for A" {
+			t.Fatalf("session A draft = %q, want %q", got, "message for A")
+		}
+	}
+}

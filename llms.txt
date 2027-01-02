@@ -17,3 +17,37 @@
 - [CONTRIBUTING.md](./CONTRIBUTING.md): Pure-Go multi-module architecture, dependency rules, coding/UI standards, CI jobs, and verification gates.
 - [SECURITY.md](./SECURITY.md): How to report a vulnerability and which versions receive fixes.
 - [LICENSE](./LICENSE): MIT License.
+
+## Desktop UI Kit (`apps/desktop/internal/uikit`)
+
+Use `apps/desktop/internal/uikit` instead of hand-crafting raw MyGo buttons, tabs, badges, shadows, and spring transitions in desktop panels. `uikit` sits above `apps/desktop/internal/studioparts` (reusing its low-level color/contrast helpers), binds to a narrow `uikit.Theme`, and never imports `studio`.
+
+### Core Building Blocks
+
+- Radii & motion: `CornerControl`, `CornerCard`, `CornerPanel`, `CornerPill`, `ButtonMotion`, `DiscMotion`, `RowMotion`, `PanelEnter`
+- Surface & hover: `Theme`, `Colors`, `SoftBorder`, `CardShadow`, `PanelShadow`, `ChipShadow`, `PillTrack`, `HoverFill`, `InsetRing`
+- Accessible controls: `AsButton`, `AsChoice`, `AsSwitch`, `TabRow`, `PrimaryButton`, `PillButton`, `Tab`, `SegmentTab`, `Badge`, `SectionHeading`, `SectionHint`, `SectionGroup`
+
+### Usage Example
+
+```go
+// Bind a narrow uikit.Theme from your panel or model:
+th := uikit.Theme{
+	Colors:   func() uikit.Colors { return currentPaletteColors() },
+	UIText:   uiTextAttr,
+	BodyText: bodyTextAttr,
+	MetaText: metaTextAttr,
+}
+
+uikit.SectionHeading(th, func() string { return t("Workspace") })
+uikit.SectionGroup("Workspace actions", func() {
+	uikit.PrimaryButton(th, "Create", func() string { return t("Create") }, onCreate)
+	uikit.PillButton(th, "Cancel", func() string { return t("Cancel") }, nil, onCancel)
+	uikit.Badge(th, "3", false, "signalRed")
+})
+
+uikit.TabRow().Style(s.Gap(4), s.Padding(3), s.Radius(uikit.CornerPill), uikit.PillTrack(th)).Children(func() {
+	uikit.SegmentTab(th, "Board", isBoard, openBoard)
+	uikit.SegmentTab(th, "Map", isMap, openMap)
+})
+```

@@ -75,6 +75,11 @@ type Link struct {
 	closeMu     sync.Mutex
 	closing     map[*PTY]struct{}
 	closingDone chan struct{}
+
+	// cache tracks Snapshot sections invalidated by an active SubscribeStream
+	// or local mutating RPCs so Load skips unchanged sections such as
+	// paginated work.list.
+	cache snapshotCache
 }
 
 // Dial builds a link to endpoint. It does not contact the daemon; Health does.
@@ -191,6 +196,9 @@ func (l *Link) roundTrip(ctx context.Context, method string, params any) (json.R
 	if decoded.Error != nil {
 		return nil, decoded.Error
 	}
+	if mask := mutationMaskForMethod(method); mask != 0 {
+		l.cache.invalidate(mask)
+	}
 	return decoded.Result, nil
 }
 
@@ -261,11 +269,25 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 			told, connected = true, now
 			opts.OnConnected(now)
 		}
+		streamUp := false
+		setStreamUp := func(up bool) {
+			if streamUp == up {
+				return
+			}
+			streamUp = up
+			if up {
+				l.cache.streamConnected()
+			} else {
+				l.cache.streamDisconnected()
+			}
+		}
+		defer setStreamUp(false)
 		for ctx.Err() == nil {
 			l.alignCursor(ctx, &bootID, &last, notify)
 			conn, err := l.websocketDial(ctx, "/ws?last_seq="+strconv.FormatInt(last, 10))
 			if err == nil {
 				backoff = 100 * time.Millisecond
+				setStreamUp(true)
 				tell(true)
 				for {
 					_, data, rerr := conn.Read(ctx)
@@ -280,6 +302,7 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 						reset := EventCursorReset{PreviousBootID: bootID, BootID: ev.BootID}
 						bootID = ev.BootID
 						last = 0
+						l.cache.invalidate(SectionAll)
 						notify(reset)
 					} else if ev.BootID != "" {
 						bootID = ev.BootID
@@ -293,6 +316,7 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 					default:
 						last = ev.Seq
 					}
+					l.cache.noteEvent(RefreshMaskForEvent(ev))
 					select {
 					case out <- ev:
 					case <-ctx.Done():
@@ -302,6 +326,7 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 				}
 				_ = conn.CloseNow()
 			}
+			setStreamUp(false)
 			tell(false)
 			select {
 			case <-ctx.Done():
@@ -336,6 +361,7 @@ func (l *Link) alignCursor(ctx context.Context, bootID *string, last *int64, not
 		return
 	}
 	if protocol.ShouldResetEventCursor(*bootID, snapshot.BootID) {
+		l.cache.invalidate(SectionAll)
 		notify(EventCursorReset{PreviousBootID: *bootID, BootID: snapshot.BootID})
 		*bootID = snapshot.BootID
 		*last = 0
@@ -345,6 +371,7 @@ func (l *Link) alignCursor(ctx context.Context, bootID *string, last *int64, not
 		*bootID = snapshot.BootID
 	}
 	if snapshot.LastSeq < *last {
+		l.cache.invalidate(SectionAll)
 		*last = snapshot.LastSeq
 	}
 }

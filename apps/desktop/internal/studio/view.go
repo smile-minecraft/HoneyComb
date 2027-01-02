@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/uikit"
 )
 
 // fillBox stretches an element across its parent. Text styles are built per
@@ -231,19 +232,15 @@ func (m *Model) tok(name string) func() s.Color {
 
 // asButton makes an element of ours a button: Tab reaches it, Enter and Space
 // press it, and assistive technology calls it one.
-func asButton(el ui.Element) ui.Element { return el.Focusable().Role(ui.RoleButton) }
+func asButton(el ui.Element) ui.Element { return uikit.AsButton(el) }
 
 // asChoice makes an element one choice of several, of which one is taken.
-func asChoice(el ui.Element, taken bool) ui.Element {
-	return el.Focusable().Role(ui.RoleRadio).Checked(taken)
-}
+func asChoice(el ui.Element, taken bool) ui.Element { return uikit.AsChoice(el, taken) }
 
 // asSwitch makes a button one that turns something on and off. Assistive
 // technology reads its name, that it is a switch, and which way it is set; the
 // name says what it switches and never which way.
-func asSwitch(el ui.Element, on func() bool) ui.Element {
-	return el.Role(ui.RoleSwitch).Checked(on)
-}
+func asSwitch(el ui.Element, on func() bool) ui.Element { return uikit.AsSwitch(el, on) }
 
 // captioned groups what build draws under a name for assistive technology. A
 // text says itself: a label of its own would be read in its place.
@@ -253,21 +250,12 @@ func captioned(label string, build func()) ui.Element {
 
 // insetRing draws the focus ring inside of an element that reaches to the edges
 // of what clips it.
-func insetRing(el ui.Element) { el.FocusRingOffset(-2) }
+func insetRing(el ui.Element) { uikit.InsetRing(el) }
 
 // hoverFill paints the palette hover wash over an element under the pointer. One
 // with square corners goes from edge to edge.
 func (m *Model) hoverFill(el ui.Element, radius float32) ui.Element {
-	if radius == 0 {
-		insetRing(el)
-	}
-	return el.Draw(func(p *ui.Painter, r ui.Rect) {
-		if p.Pressed() {
-			p.Fill(r, m.pal.Peek().Active, radius)
-		} else if p.Hovered() {
-			p.Fill(r, m.pal.Peek().Hover, radius)
-		}
-	})
+	return uikit.HoverFill(el, m.uiTheme(), radius)
 }
 
 // iconCache holds the parsed line icons, keyed by the controllers' icon keys.
@@ -334,48 +322,8 @@ func (m *Model) drawIcon(key string, size float32, style s.Attr) {
 // badgeView draws a cooled tint-and-shade counter badge, or a dot for a badge
 // without a count. Keeping unread notifications subdued preserves full solid
 // red strictly for urgent errors or blocked nodes.
-func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
-	if dot {
-		return ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok(bg)))
-	}
-	isAlert := bg == "signalRed"
-	pill := ui.Row().Style(
-		s.MinWidth(18), s.Height(18), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(func() s.Color {
-			pal := m.pal.Get()
-			if isAlert {
-				if pal.Dark {
-					return pal.Danger.Alpha(0.16).Over(pal.Sidebar)
-				}
-				return pal.Danger.Alpha(0.12).Over(pal.Sidebar)
-			}
-			return pal.Surface
-		}),
-		s.BorderWidth(1), s.BorderColor(func() s.Color {
-			pal := m.pal.Get()
-			if isAlert {
-				return pal.Danger.Alpha(0.28)
-			}
-			return pal.Border
-		}),
-	)
-	if len(label) <= 1 {
-		pill.Style(s.Width(18))
-	} else {
-		pill.Style(s.Padding(0, 5))
-	}
-	return pill.Children(func() {
-		ui.Text(label).Style(m.uiText(10, s.FontFeatures("tnum")), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
-			pal := m.pal.Get()
-			if isAlert {
-				if pal.Dark {
-					return pal.Danger.Mix(pal.Text, 0.38)
-				}
-				return pal.Danger.Mix(pal.Text, 0.16)
-			}
-			return pal.TextSecondary
-		}))
-	})
+func (m *Model) badgeView(label string, dot bool, bg, _ string) ui.Element {
+	return uikit.Badge(m.uiTheme(), label, dot, bg)
 }
 
 // railBadgeView draws a cooled counter badge composited over the rail surface
@@ -449,88 +397,21 @@ func (m *Model) iconButton(icon, label string, active func() bool, onClick func(
 // chipFill is the ground of a small label. The colour of a label is in its
 // ground alone: a coloured word on its own tint does not read on a light theme.
 func (m *Model) chipFill(token string) func() s.Color {
-	return func() s.Color { return m.pal.Get().Token(token).Alpha(0.16) }
+	return m.uiTheme().ChipFill(token)
 }
 
 // segmentTab draws one raised pill choice inside a segmented control track.
 func (m *Model) segmentTab(label string, active func() bool, onClick func()) ui.Element {
-	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(label).Style(
-		s.Height(26), s.Padding(0, 11), s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
-		s.Background(func() s.Color {
-			if !active() {
-				return s.Transparent
-			}
-			pal := m.pal.Get()
-			if pal.Dark {
-				return pal.Elevated
-			}
-			return pal.Canvas
-		}),
-		jellyButtonMotion(),
-	).OnClick(onClick)
-	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		if active() {
-			return
-		}
-		if p.Pressed() {
-			p.Fill(r, m.pal.Peek().Active, 13)
-		} else if p.Hovered() {
-			p.Fill(r, m.pal.Peek().Hover, 13)
-		}
-	})
-	el.Children(func() {
-		ui.Text(label).Style(
-			m.uiText(11, s.SingleLine(true), s.MinWidth(0), s.Shrink(1)),
-			s.FontWeight(func() s.Weight {
-				if active() {
-					return s.Semibold
-				}
-				return s.Medium
-			}),
-			s.TextColor(func() s.Color {
-				if active() {
-					return m.pal.Get().Text
-				}
-				return m.pal.Get().TextSecondary
-			}),
-		)
-	})
-	return el
+	return uikit.SegmentTab(m.uiTheme(), label, active, onClick)
 }
 
 // tabRow is a row of tabs. Tab stops at the open one, and the arrow keys move
 // among them.
-func tabRow() ui.Element { return ui.Row().Role(ui.RoleTabList).FocusGroup(ui.Horizontal) }
+func tabRow() ui.Element { return uikit.TabRow() }
 
 // tab draws one choice of a row of choices as a soft Jelly pill tab.
 func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element {
-	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(label).Style(
-		s.Height(tabHeight), s.Padding(0, 12), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Background(func() s.Color {
-			if active() {
-				pal := m.pal.Get()
-				return pal.Honey.Alpha(0.16).Over(pal.Surface)
-			}
-			return s.Transparent
-		}),
-		jellyButtonMotion(),
-	).OnClick(onClick)
-	m.hoverFill(el, 16)
-	el.Children(func() {
-		ui.Text(label).Style(m.uiText(12, s.SingleLine(true)), s.FontWeight(func() s.Weight {
-			if active() {
-				return s.Semibold
-			}
-			return s.Medium
-		}), s.TextColor(func() s.Color {
-			if active() {
-				return m.pal.Get().Text
-			}
-			return m.pal.Get().TextSecondary
-		}))
-	})
-	return el
+	return uikit.Tab(m.uiTheme(), label, active, onClick)
 }
 
 // tabMark draws a soft rounded pill wash behind an open or hovered tab.
@@ -558,19 +439,7 @@ func (m *Model) buttonInk(background, foreground string) func() s.Color {
 
 // primaryButton is the one thing to do in a dialog or on an empty page.
 func (m *Model) primaryButton(label string, onClick func()) ui.Element {
-	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(34), s.Padding(5, 18), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Background(m.tok("accentHoney")),
-		m.jellyChipShadow(),
-		jellyButtonMotion(),
-	).OnClick(onClick)
-	m.hoverFill(el, 17)
-	el.Children(func() {
-		ui.Text(m.tDyn(label)).Style(m.uiText(14), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
-			return readableOn(m.pal.Get().Honey)
-		}))
-	})
-	return el
+	return uikit.PrimaryButton(m.uiTheme(), label, m.tDyn(label), onClick)
 }
 
 // textButton draws a small button with a word on it.
@@ -580,32 +449,7 @@ func (m *Model) textButton(label string, active func() bool, onClick func()) ui.
 
 // textButtonDyn draws a soft Jelly pill button whose label updates reactively.
 func (m *Model) textButtonDyn(label func() string, active func() bool, onClick func()) ui.Element {
-	el := asButton(ui.Row()).Label(label()).Style(
-		s.MinHeight(30), s.Padding(4, 12), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Background(func() s.Color {
-			pal := m.pal.Get()
-			if active() {
-				return pal.Honey.Alpha(0.18).Over(pal.Active)
-			}
-			return pal.Text.Alpha(0.055)
-		}),
-		jellyButtonMotion(),
-	).OnClick(onClick)
-	m.hoverFill(el, 15)
-	el.Children(func() {
-		ui.Text(label).Style(m.uiText(13), s.SingleLine(true), s.MinWidth(0), s.FontWeight(func() s.Weight {
-			if active() {
-				return s.Semibold
-			}
-			return s.Medium
-		}), s.TextColor(func() s.Color {
-			if active() {
-				return m.pal.Get().Text
-			}
-			return m.pal.Get().TextSecondary
-		}))
-	})
-	return el
+	return uikit.PillButton(m.uiTheme(), label(), label, active, onClick)
 }
 
 // current tells assistive technology which entry of a list is the open one.

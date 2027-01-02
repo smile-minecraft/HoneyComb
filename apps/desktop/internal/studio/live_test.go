@@ -510,3 +510,39 @@ func TestOpeningASessionNeverLooksEmptyFirst(t *testing.T) {
 		return tt.HasText("Initial live transcript message")
 	}, "the transcript of the session")
 }
+
+// TestThreePlusProjectsUseSupportedRailAccents proves a workspace with three or
+// more projects normalizes every rail slot to a supported accent token so
+// initial shell assembly and subsequent snapshot reloads both succeed.
+func TestThreePlusProjectsUseSupportedRailAccents(t *testing.T) {
+	snap := daemonlink.Snapshot{
+		Projects: []daemonlink.Project{
+			{ID: "p1", Name: "Alpha", RootPath: t.TempDir()},
+			{ID: "p2", Name: "Beta", RootPath: t.TempDir()},
+			{ID: "p3", Name: "Gamma", RootPath: t.TempDir()},
+			{ID: "p4", Name: "Delta", RootPath: t.TempDir()},
+		},
+	}
+	ws := snapshotWorkspace(snap)
+	if len(ws.Projects) != 4 {
+		t.Fatalf("len(ws.Projects) = %d, want 4", len(ws.Projects))
+	}
+	shell, err := app.NewShell(app.Options{
+		Config:   app.DefaultConfig(),
+		Projects: ws.Projects,
+		Platform: app.PlatformMacOS,
+		Now:      fixedNow,
+	})
+	if err != nil {
+		t.Fatalf("app.NewShell with 4 projects failed: %v", err)
+	}
+	for i, slot := range ws.Projects {
+		want := supportedRailAccents[i%len(supportedRailAccents)]
+		if slot.Accent != want {
+			t.Errorf("project %q accent = %q, want %q", slot.ID, slot.Accent, want)
+		}
+	}
+	if err := shell.ReplaceWorkspace(snapshotWorkspace(snap)); err != nil {
+		t.Fatalf("ReplaceWorkspace with 4 projects failed: %v", err)
+	}
+}
