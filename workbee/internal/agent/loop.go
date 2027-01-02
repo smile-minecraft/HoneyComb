@@ -306,10 +306,17 @@ func (s *Session) classifyStepError(ctx context.Context, err error) (string, str
 	}
 }
 
-// applyGovernance measures the transcript and applies the context policy.
+// contextTokens returns the calibrated size of the next model request: the
+// system prompt, the tool definitions and messages.
+func (s *Session) contextTokens(messages []llm.Message) int64 {
+	raw := s.governance.requestTokens(s.SystemPrompt(), s.registry.Defs(), messages)
+	return s.governance.calibration.apply(raw)
+}
+
+// applyGovernance measures the next request and applies the context policy.
 func (s *Session) applyGovernance(ctx context.Context) error {
 	messages := s.Messages()
-	used := s.governance.transcriptTokens(messages)
+	used := s.contextTokens(messages)
 	decision := s.governance.decide(used)
 
 	switch decision.Action {
@@ -332,7 +339,9 @@ func (s *Session) applyGovernance(ctx context.Context) error {
 		s.checkpoint(ctx, "")
 	case actionCompact:
 		compacted, stats, applied := s.governance.compact(s.cfg.Goal, messages)
-		if !applied {
+		// A large fixed prefix can hold the usage above the threshold on its
+		// own. Trading history for a longer summary would not help then.
+		if !applied || s.contextTokens(compacted) >= used {
 			return nil
 		}
 		s.replaceMessages(compacted)
@@ -383,10 +392,11 @@ func (s *Session) runStep(ctx context.Context) (stepResult, error) {
 		})
 	}
 
+	messages := s.Messages()
 	events, err := s.cfg.LLM.Stream(ctx, llm.StreamRequest{
 		Model:    s.cfg.Model,
 		System:   system,
-		Messages: s.Messages(),
+		Messages: messages,
 		Tools:    tools,
 	})
 	if err != nil {
@@ -396,6 +406,9 @@ func (s *Session) runStep(ctx context.Context) (stepResult, error) {
 	if err != nil {
 		return stepResult{}, err
 	}
+
+	s.governance.calibration.observe(
+		s.governance.requestTokens(system, tools, messages), int64(outcome.usage.InputTokens))
 
 	cost := llm.EstimateCostUSD(s.cfg.Model, outcome.usage)
 	s.count(func(c *Counters) {
@@ -569,7 +582,7 @@ func (s *Session) replaceMessages(messages []llm.Message) {
 // ContextThreshold returns the measured context usage with the governance
 // thresholds, the locked prefix hash and the drift and compaction counters.
 func (s *Session) ContextThreshold() protocol.ContextThreshold {
-	used := s.governance.transcriptTokens(s.Messages())
+	used := s.contextTokens(s.Messages())
 	threshold := s.governance.threshold(used)
 	counters := s.Counters()
 	threshold.PromptPrefixHash = s.LockedPrefixHash()

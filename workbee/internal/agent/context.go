@@ -14,29 +14,25 @@ const (
 	// messageOverheadTokens approximates the per message framing cost of a chat
 	// transcript.
 	messageOverheadTokens int64 = 4
+	// toolOverheadTokens approximates the framing cost of one tool definition.
+	toolOverheadTokens int64 = 8
 	// minPruneCandidateBytes is the smallest tool output worth replacing. Tiny
 	// outputs gain nothing and would churn the transcript.
 	minPruneCandidateBytes = 512
 )
 
-// EstimateTokens is the default token estimator: about four bytes per token,
-// which is close enough for the usual English and source code mix.
-func EstimateTokens(text string) int64 {
-	if len(text) == 0 {
-		return 0
-	}
-	return int64((len(text) + 3) / 4)
-}
-
-// governance applies the context window policy to a transcript. It owns the
+// governance applies the context window policy to a session. It owns the
 // 65 percent prune threshold and the 80 percent compaction threshold described
 // by protocol.ContextThreshold.
 type governance struct {
-	cfg ContextConfig
+	cfg         ContextConfig
+	calibration *tokenCalibration
 }
 
 // newGovernance builds the governance policy for a normalized context config.
-func newGovernance(cfg ContextConfig) *governance { return &governance{cfg: cfg} }
+func newGovernance(cfg ContextConfig) *governance {
+	return &governance{cfg: cfg, calibration: newTokenCalibration()}
+}
 
 // tokenize estimates the tokens of one text with the configured tokenizer.
 func (g *governance) tokenize(text string) int64 {
@@ -70,7 +66,7 @@ func (g *governance) messageTokens(msg llm.Message) int64 {
 	return total
 }
 
-// transcriptTokens estimates the tokens of a whole transcript.
+// transcriptTokens is the uncalibrated estimate of a whole transcript.
 func (g *governance) transcriptTokens(messages []llm.Message) int64 {
 	total := int64(0)
 	for _, msg := range messages {
@@ -134,7 +130,7 @@ func (g *governance) tailStart(messages []llm.Message) int {
 	total := int64(0)
 	for i := len(messages) - 1; i >= 0; i-- {
 		total += g.messageTokens(messages[i])
-		if total >= g.cfg.MaxTailTokens {
+		if g.calibration.apply(total) >= g.cfg.MaxTailTokens {
 			return i
 		}
 	}
@@ -171,7 +167,7 @@ type pruneStats struct {
 // least MinPruneReclaimTokens.
 func (g *governance) prune(messages []llm.Message) ([]llm.Message, pruneStats) {
 	start := g.tailStart(messages)
-	stats := pruneStats{TailTokens: g.transcriptTokens(messages[start:])}
+	stats := pruneStats{TailTokens: g.calibration.apply(g.transcriptTokens(messages[start:]))}
 	if start == 0 {
 		stats.Skipped = true
 		stats.Reason = "transcript fits inside the protected tail"
@@ -189,6 +185,7 @@ func (g *governance) prune(messages []llm.Message) ([]llm.Message, pruneStats) {
 			reclaim += g.tokenize(content) - g.tokenize(placeholder)
 		}
 	}
+	reclaim = g.calibration.apply(reclaim)
 	stats.ReclaimTokens = reclaim
 	if reclaim < g.cfg.MinPruneReclaimTokens {
 		stats.Skipped = true
