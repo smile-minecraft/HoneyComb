@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionstore"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -185,5 +187,81 @@ func TestLoadSessionsRecordsInterruptionNoticeForRunningSession(t *testing.T) {
 	}
 	if len(msgsAgain) != 2 {
 		t.Fatalf("Messages(running) on second restart len = %d, want 2 (no duplicate notice)", len(msgsAgain))
+	}
+}
+
+func TestLoadSessionsCrashBetweenNoticeAppendAndMetadataSaveAvoidsDuplicateID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sessionsFileName)
+	now := time.Date(2026, 7, 2, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	store, err := loadSessions(path, clock)
+	if err != nil {
+		t.Fatalf("loadSessions() error = %v", err)
+	}
+	reserved, err := store.Reserve(client.SessionCreate{ProjectID: "proj-1", Title: "Crash recovery", Running: true})
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	sess, _, err := store.Add(reserved, &client.SessionSend{SessionID: reserved.ID, Text: "start"})
+	if err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	// Simulate crash after appending interruption notice to transcript but
+	// before updating SQLite Running=false and NextID.
+	rawStore, err := sessionstore.Open(context.Background(), sessionstore.Options{
+		IndexPath:     filepath.Join(dir, sessionsIndexFileName),
+		TranscriptDir: filepath.Join(dir, sessionsTranscriptDir),
+		LegacyPath:    path,
+		Now:           clock,
+	})
+	if err != nil {
+		t.Fatalf("sessionstore.Open() error = %v", err)
+	}
+	nextBefore, err := rawStore.NextID(context.Background())
+	if err != nil {
+		t.Fatalf("NextID() error = %v", err)
+	}
+	if err := rawStore.AppendMessages(context.Background(), sess.ID, client.SessionMessage{
+		ID:        "msg-99",
+		SessionID: sess.ID,
+		Role:      client.SessionRoleSystem,
+		Author:    "HoneyComb",
+		Text:      interruptedTurnNotice,
+		CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	if err := rawStore.Close(); err != nil {
+		t.Fatalf("rawStore.Close() error = %v", err)
+	}
+	if nextBefore >= 99 {
+		t.Fatalf("unexpected initial NextID = %d", nextBefore)
+	}
+
+	recovered, err := loadSessions(path, clock)
+	if err != nil {
+		t.Fatalf("loadSessions(recovery) error = %v", err)
+	}
+	defer func() { _ = recovered.Close() }()
+
+	msgs, err := recovered.Messages(sess.ID, 0)
+	if err != nil {
+		t.Fatalf("Messages() error = %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("Messages() len = %d, want 2 (no duplicate interruption notice): %+v", len(msgs), msgs)
+	}
+	followUp, err := recovered.Send(client.SessionSend{SessionID: sess.ID, Text: "after recovery"}, nil)
+	if err != nil {
+		t.Fatalf("Send() after recovery error = %v", err)
+	}
+	if followUp.ID == "msg-99" {
+		t.Fatalf("followUp.ID = %q collided with recovered notice ID", followUp.ID)
 	}
 }

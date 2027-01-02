@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -133,6 +134,11 @@ func loadSessions(path string, now func() time.Time) (*sessionStore, error) {
 	var interrupted []int
 	for _, snapshot := range snapshots {
 		record := recordFromSession(snapshot.Record, snapshot.Messages, snapshot.WorkGroups)
+		for _, msg := range record.Messages {
+			if n, ok := parseMessageIDSeq(msg.ID); ok && n > store.state.NextID {
+				store.state.NextID = n
+			}
+		}
 		wasRunning := record.Session.Running
 		// No agent survives its daemon, so a session that was working when an
 		// earlier one died is not working now.
@@ -145,23 +151,45 @@ func loadSessions(path string, now func() time.Time) (*sessionStore, error) {
 	}
 	for _, index := range interrupted {
 		record := &store.state.Sessions[index]
-		notice := store.stampLocked(client.SessionMessage{
-			Role:   client.SessionRoleSystem,
-			Author: "HoneyComb",
-			Text:   interruptedTurnNotice,
-		}, record.Session.ID)
-		record.Messages = append(record.Messages, notice)
-		if len(record.Messages) > maxMessagesPerSession {
-			record.Messages = append([]client.SessionMessage(nil), record.Messages[len(record.Messages)-maxMessagesPerSession:]...)
+		if !hasTrailingInterruptionNotice(record.Messages) {
+			notice := store.stampLocked(client.SessionMessage{
+				Role:   client.SessionRoleSystem,
+				Author: "HoneyComb",
+				Text:   interruptedTurnNotice,
+			}, record.Session.ID)
+			record.Messages = append(record.Messages, notice)
+			if len(record.Messages) > maxMessagesPerSession {
+				record.Messages = append([]client.SessionMessage(nil), record.Messages[len(record.Messages)-maxMessagesPerSession:]...)
+			}
+			record.Session.UpdatedAt = notice.CreatedAt
 		}
 		record.Session.MessageCount = len(record.Messages)
-		record.Session.UpdatedAt = notice.CreatedAt
 		if err := store.persistLocked(record.Session.ID); err != nil {
 			_ = storage.Close()
 			return nil, fmt.Errorf("honeycombd: record interrupted session %s: %w", record.Session.ID, err)
 		}
 	}
 	return store, nil
+}
+
+func parseMessageIDSeq(id string) (int64, bool) {
+	raw, ok := strings.CutPrefix(id, "msg-")
+	if !ok || raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func hasTrailingInterruptionNotice(messages []client.SessionMessage) bool {
+	if len(messages) == 0 {
+		return false
+	}
+	last := messages[len(messages)-1]
+	return last.Role == client.SessionRoleSystem && last.Text == interruptedTurnNotice
 }
 
 // Close flushes what was appended and stops the session store. The daemon calls
