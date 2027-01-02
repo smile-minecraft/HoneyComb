@@ -417,10 +417,16 @@ export function App() {
         await gateway.steerSession(activeSessionId, text, sessionState?.turn?.id);
       } catch (err) {
         if (err instanceof GatewayRPCError && err.isMethodNotFound) {
-          const msg = await gateway.sendMessage(activeSessionId, text);
-          enqueueIncomingMessage(msg);
+          try {
+            const msg = await gateway.sendMessage(activeSessionId, text);
+            enqueueIncomingMessage(msg);
+          } catch (fallbackErr) {
+            handleRPCError(fallbackErr);
+            throw fallbackErr;
+          }
         } else {
-          if (!handleRPCError(err)) throw err;
+          handleRPCError(err);
+          throw err;
         }
       }
       scheduleSessionStateRefresh(activeSessionId);
@@ -432,7 +438,8 @@ export function App() {
       enqueueIncomingMessage(msg);
       scheduleSessionStateRefresh(activeSessionId);
     } catch (err) {
-      if (!handleRPCError(err)) throw err;
+      handleRPCError(err);
+      throw err;
     }
   }
 
