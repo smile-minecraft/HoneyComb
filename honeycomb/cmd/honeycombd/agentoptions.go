@@ -331,8 +331,20 @@ func (d *Daemon) applyPrelude(launch *agentsession.Launch, stored agentsession.S
 	case record.Session.ParentID != "":
 		role = protocol.RunRoleWorker
 	}
-	hasCapBroker := hasLaunchMCPServer(launch.MCPServers, capServerName) || launch.Env[capTokenEnv] != ""
-	hasDispatch := hasLaunchMCPServer(launch.MCPServers, dispatchServerName)
+	// Standard providers statically known not to support dynamic MCP (and with
+	// no isolated config adapter) will not receive launch.MCPServers over
+	// session/new, so only an account-level bridge (HONEYCOMB_CAP_TOKEN) counts
+	// as mounted for their prelude. Catalog and custom providers keep optimistic
+	// detection based on launch.MCPServers because their support is negotiated
+	// during initialize.
+	canMountDynamicMCP := true
+	if caps, err := d.acp.matrix.Lookup(stored.Agent); err == nil {
+		if _, knownStandard := d.acp.standard[stored.Agent]; knownStandard && !caps.SupportsDynamicMCP && !caps.SupportsIsolatedMCPConfig {
+			canMountDynamicMCP = false
+		}
+	}
+	hasCapBroker := (canMountDynamicMCP && hasLaunchMCPServer(launch.MCPServers, capServerName)) || launch.Env[capTokenEnv] != ""
+	hasDispatch := canMountDynamicMCP && hasLaunchMCPServer(launch.MCPServers, dispatchServerName)
 	// Only a lead with the capability broker mounted carries the skill index.
 	var skills capbroker.CompiledIndex
 	if role == protocol.RunRoleLead && hasCapBroker {

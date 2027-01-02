@@ -898,4 +898,31 @@ func TestCatalogAgentReceivesCapAndDispatchServersAndConditionalPrelude(t *testi
 	if !strings.Contains(launchOff.Prelude, "hivework_*") {
 		t.Fatalf("launch.Prelude with cap broker on must keep hivework_* guidance:\n%s", launchOff.Prelude)
 	}
+
+	// Standard provider without dynamic MCP or native account bridge (e.g.
+	// openclaw) must not be told to call hivework_* or dispatch tools.
+	openClawSess, _, err := d.daemon.sessions.Add(client.Session{
+		ID:        "openclaw-no-mcp",
+		ProjectID: d.project.ID,
+		Agent:     "openclaw",
+	}, nil)
+	if err != nil {
+		t.Fatalf("sessions.Add(openclaw) error = %v", err)
+	}
+	openClawLaunch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID:          openClawSess.ID,
+		Agent:       "openclaw",
+		ProjectRoot: d.daemon.projectRoot(d.project.ID),
+	})
+	if err != nil {
+		t.Fatalf("launchFor(openclaw) error = %v", err)
+	}
+	t.Cleanup(func() {
+		if openClawLaunch.Ended != nil {
+			openClawLaunch.Ended()
+		}
+	})
+	if strings.Contains(openClawLaunch.Prelude, "hivework_") || strings.Contains(openClawLaunch.Prelude, "start_swarm_batch") || strings.Contains(openClawLaunch.Prelude, "## Skill index") {
+		t.Fatalf("launch.Prelude for standard non-dynamic-MCP provider must omit unmounted tool rules:\n%s", openClawLaunch.Prelude)
+	}
 }
