@@ -7,7 +7,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studioparts"
 )
 
-const defaultTabHeight = 30
+const defaultTabHeight = 32
 
 // AsButton configures an element as a keyboard-focusable button.
 func AsButton(el ui.Element) ui.Element { return el.Focusable().Role(ui.RoleButton) }

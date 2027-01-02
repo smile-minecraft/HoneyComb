@@ -2,7 +2,8 @@
 // springs, surface shadows, and accessible control primitives shared across
 // HoneyComb Studio panels.
 //
-// Like studioparts, uikit is a leaf package: nothing here imports studio.
-// Panels pass a lightweight Theme binding so every component follows live
-// theme switches and typography settings without coupling to *studio.Model.
+// uikit sits above apps/desktop/internal/studioparts (reusing its low-level
+// color/contrast helpers) and never imports studio. Panels pass a lightweight
+// Theme binding so every component follows live theme switches and typography
+// settings without coupling to *studio.Model.
 package uikit

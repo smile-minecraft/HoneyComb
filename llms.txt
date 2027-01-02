@@ -20,7 +20,7 @@
 
 ## Desktop UI Kit (`apps/desktop/internal/uikit`)
 
-Use `apps/desktop/internal/uikit` instead of hand-crafting raw MyGo buttons, tabs, badges, shadows, and spring transitions in desktop panels. `uikit` is a leaf package (like `apps/desktop/internal/studioparts`) that binds to a narrow `uikit.Theme` and never imports `studio`.
+Use `apps/desktop/internal/uikit` instead of hand-crafting raw MyGo buttons, tabs, badges, shadows, and spring transitions in desktop panels. `uikit` sits above `apps/desktop/internal/studioparts` (reusing its low-level color/contrast helpers), binds to a narrow `uikit.Theme`, and never imports `studio`.
 
 ### Core Building Blocks
 

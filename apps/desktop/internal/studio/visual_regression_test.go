@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -58,6 +59,17 @@ func TestInteractiveVisualRegression(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
+	windowBounds := ui.Rect{W: DefaultWindowWidth, H: DefaultWindowHeight}
+	assertInWindow := func(name, label string, r ui.Rect) {
+		t.Helper()
+		if r.W <= 0 || r.H <= 0 {
+			t.Fatalf("%s: %q has zero-sized bounds %+v", name, label, r)
+		}
+		if r.X < 0 || r.Y < 0 || r.X+r.W > windowBounds.W+1 || r.Y+r.H > windowBounds.H+1 {
+			t.Fatalf("%s: %q bounds %+v exceed window %+v", name, label, r, windowBounds)
+		}
+	}
+
 	snapshotDir := os.Getenv("HONEYCOMB_UI_SNAPSHOT_DIR")
 	assertFrame := func(name string) {
 		t.Helper()
@@ -65,6 +77,9 @@ func TestInteractiveVisualRegression(t *testing.T) {
 		img := tt.Image()
 		if !isNonEmptyRenderedImage(img) {
 			t.Fatalf("%s: rendered image is empty or uniform", name)
+		}
+		if img.Bounds().Dx() != DefaultWindowWidth || img.Bounds().Dy() != DefaultWindowHeight {
+			t.Fatalf("%s: image size = %dx%d, want %dx%d", name, img.Bounds().Dx(), img.Bounds().Dy(), DefaultWindowWidth, DefaultWindowHeight)
 		}
 		if snapshotDir != "" {
 			if err := os.MkdirAll(snapshotDir, 0o755); err != nil {
@@ -113,6 +128,14 @@ func TestInteractiveVisualRegression(t *testing.T) {
 	if !tt.HasText("Add task") {
 		t.Fatalf("task board composer missing Add task button in %v", tt.Texts())
 	}
+	addTaskRect, ok := tt.Find("Add task")
+	if !ok {
+		t.Fatal("02-task-board: Add task button not found in layout")
+	}
+	assertInWindow("02-task-board", "Add task", addTaskRect)
+	if addTaskRect.H < 24 {
+		t.Fatalf("02-task-board: Add task button height = %.1f, want >= 24", addTaskRect.H)
+	}
 	model.closeTaskComposer()
 
 	// 3. Failed send preserves unsent draft in its original conversation.
@@ -156,6 +179,63 @@ func TestInteractiveVisualRegression(t *testing.T) {
 	}
 	if !tt.HasText("Appearance") {
 		t.Fatalf("settings overlay missing Appearance label in %v", tt.Texts())
+	}
+	// Verify settings section tabs preserve >= tabHeight (32px) hit area, stay
+	// within window bounds, and do not overlap sibling tabs in the tab row.
+	var sectionTabRects []ui.Rect
+	var sectionTabNames []string
+	for _, info := range tt.AccessAll() {
+		if info.Role != ui.RoleTab || info.Offscreen {
+			continue
+		}
+		assertInWindow("04-settings", info.Name, info.Bounds)
+		if strings.HasPrefix(info.Name, "Settings section ") {
+			if info.Bounds.H < tabHeight {
+				t.Fatalf("04-settings: settings tab %q height = %.1f, want >= %d", info.Name, info.Bounds.H, tabHeight)
+			}
+			sectionTabRects = append(sectionTabRects, info.Bounds)
+			sectionTabNames = append(sectionTabNames, info.Name)
+		}
+	}
+	if len(sectionTabRects) < 2 {
+		t.Fatalf("04-settings: expected at least 2 Appearance section tabs, found %v", sectionTabNames)
+	}
+	for i := 0; i < len(sectionTabRects); i++ {
+		for j := i + 1; j < len(sectionTabRects); j++ {
+			if !sectionTabRects[i].Intersect(sectionTabRects[j]).Empty() {
+				t.Fatalf("04-settings: tabs %q (%+v) and %q (%+v) overlap",
+					sectionTabNames[i], sectionTabRects[i], sectionTabNames[j], sectionTabRects[j])
+			}
+		}
+	}
+}
+
+// TestStudioTabHeightMatchesFrameConstant guards against silent tab hit-area
+// regressions between uikit.Tab and studio's frame.go tabHeight constant (32px).
+func TestStudioTabHeightMatchesFrameConstant(t *testing.T) {
+	model := standaloneWindow(t)
+	tt := ui.NewTester(func() {
+		tabRow().Children(func() {
+			model.tab("Overview", func() bool { return true }, func() {})
+			model.tab("Details", func() bool { return false }, func() {})
+		})
+	}, 360, 80)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	overview, okA := tt.Find("Overview")
+	details, okB := tt.Find("Details")
+	if !okA || !okB {
+		t.Fatalf("tabs missing from layout: overview=%v details=%v", okA, okB)
+	}
+	if overview.H != tabHeight || details.H != tabHeight {
+		t.Fatalf("tab heights = (%.1f, %.1f), want %d", overview.H, details.H, tabHeight)
+	}
+	if overview.W <= 0 || details.W <= 0 {
+		t.Fatalf("tab has zero width: overview=%+v details=%+v", overview, details)
+	}
+	if !overview.Intersect(details).Empty() {
+		t.Fatalf("tabs overlap: overview=%+v details=%+v", overview, details)
 	}
 }
 

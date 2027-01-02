@@ -57,6 +57,28 @@ func TestUIKitComponentsRenderAndRespond(t *testing.T) {
 	if got := activeTab.Peek(); got != "Map" {
 		t.Fatalf("activeTab = %q, want Map", got)
 	}
+	tabRect, ok := tt.Find("Overview")
+	if !ok {
+		t.Fatal("Overview tab not found in layout")
+	}
+	if tabRect.W <= 0 || tabRect.H < defaultTabHeight {
+		t.Fatalf("Overview tab bounds = %+v, want W>0 and H>=%d", tabRect, defaultTabHeight)
+	}
+	boardRect, okBoard := tt.Find("Board")
+	mapRect, okMap := tt.Find("Map")
+	if !okBoard || !okMap {
+		t.Fatalf("segment tabs missing: board=%v map=%v", okBoard, okMap)
+	}
+	if boardRect.W <= 0 || boardRect.H <= 0 || mapRect.W <= 0 || mapRect.H <= 0 {
+		t.Fatalf("segment tab has zero size: board=%+v map=%+v", boardRect, mapRect)
+	}
+	if !boardRect.Intersect(mapRect).Empty() {
+		t.Fatalf("segment tabs overlap: board=%+v map=%+v", boardRect, mapRect)
+	}
+	launchRect, ok := tt.Find("Launch")
+	if !ok || launchRect.W <= 0 || launchRect.H < 34 {
+		t.Fatalf("Launch button bounds = %+v (ok=%v), want W>0 and H>=34", launchRect, ok)
+	}
 	img := tt.Image()
 	if img == nil || img.Bounds().Empty() {
 		t.Fatal("rendered image is empty")
