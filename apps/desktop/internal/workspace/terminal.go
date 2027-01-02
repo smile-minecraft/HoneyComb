@@ -29,6 +29,8 @@ type Cell struct {
 	Bold         bool
 	Inverse      bool
 	Continuation bool
+	// Wrapped marks the last cell of a row whose line goes on in the next row.
+	Wrapped bool
 }
 
 // blank is the empty cell.
@@ -68,6 +70,9 @@ type Screen struct {
 	alt        [][]Cell
 	altActive  bool
 	scrollback [][]Cell
+	// dropped counts the lines that left the scrollback for good, so a line
+	// keeps its number while the screen scrolls.
+	dropped int
 
 	cx, cy           int
 	savedX, savedY   int
@@ -376,12 +381,17 @@ func (s *Screen) print(r rune) {
 		return
 	}
 	if s.wrapPending {
+		s.grid()[s.cy][s.cols-1].Wrapped = true
 		s.cx = 0
 		s.lineFeed()
 		s.wrapPending = false
 	}
 	if width == 2 && s.cx == s.cols-1 {
-		s.grid()[s.cy][s.cx] = s.styled(' ')
+		// The cell holds nothing the program wrote: the character that did not
+		// fit starts the next row.
+		gap := s.styled(0)
+		gap.Wrapped = true
+		s.grid()[s.cy][s.cx] = gap
 		s.cx = 0
 		s.lineFeed()
 	}
@@ -417,7 +427,7 @@ func (s *Screen) clearWide(row []Cell, x int) {
 func (s *Screen) styled(r rune) Cell {
 	cell := s.pen
 	cell.R = r
-	cell.Continuation = false
+	cell.Continuation, cell.Wrapped = false, false
 	return cell
 }
 
@@ -437,6 +447,7 @@ func (s *Screen) lineFeed() {
 func (s *Screen) pushScrollback(row []Cell) {
 	s.scrollback = append(s.scrollback, append([]Cell(nil), row...))
 	if len(s.scrollback) > MaxScrollback {
+		s.dropped += len(s.scrollback) - MaxScrollback
 		s.scrollback = append([][]Cell(nil), s.scrollback[len(s.scrollback)-MaxScrollback:]...)
 	}
 }
@@ -654,6 +665,7 @@ func (s *Screen) eraseDisplay(mode int) {
 			grid[y] = newRow(s.cols)
 		}
 		if mode == 3 {
+			s.dropped += len(s.scrollback)
 			s.scrollback = nil
 		}
 	}

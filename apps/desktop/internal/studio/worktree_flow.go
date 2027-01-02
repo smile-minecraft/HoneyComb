@@ -11,7 +11,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
 
 // worktreeUI is the Own working copy switch of a new conversation and the
@@ -44,6 +46,32 @@ type worktreeUI struct {
 	// parked are the first messages of conversations that could not be made
 	// after the person went on to something else. Each waits for New session.
 	parked []parkedMessage
+	// panel lists the working copies of the open project.
+	panel worktreePanel
+}
+
+// worktreePanel is the dialog that lists the working copies of a project, merges
+// them into the branch of the project folder and cleans them up.
+type worktreePanel struct {
+	open    *ui.Signal[bool]
+	project string
+	// gen tells which answer is the current one.
+	gen     uint64
+	loading bool
+	list    daemonlink.SessionWorktreeList
+	errText string
+	// notice says what the last merge or cleanup did.
+	notice string
+	// asking is the copy a merge or a cleanup waits for a yes about, and
+	// merging which of the two it is.
+	asking  *daemonlink.SessionWorktreeEntry
+	merging bool
+	busy    bool
+	// shown is the copy whose changed files are listed, and changes those files.
+	shown      string
+	changes    []deck.FileEntry
+	changesErr string
+	reading    bool
 }
 
 // parkedMessage is what a conversation that could not be made was to begin
@@ -327,6 +355,7 @@ func (m *Model) newConversationWorktreeHint() {
 			return
 		}
 		if m.worktreeCanCreate() {
+			m.textButtonDyn(m.tDyn("Manage worktrees"), never, m.openWorktreePanel).Label(m.t("Manage worktrees"))
 			return
 		}
 		reason := m.worktreeUnavailableReason()
@@ -334,5 +363,407 @@ func (m *Model) newConversationWorktreeHint() {
 			return
 		}
 		ui.Text(reason).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+	})
+}
+
+// worktreePanelSignal is whether the dialog is open.
+func (m *Model) worktreePanelSignal() *ui.Signal[bool] {
+	if m.worktree.panel.open == nil {
+		m.worktree.panel.open = ui.NewSignal(false)
+	}
+	return m.worktree.panel.open
+}
+
+// worktreePanelEntry is the way into the dialog from the Files panel: the branch
+// the shown folder is on, and the button that lists every working copy.
+func (m *Model) worktreePanelEntry() {
+	ui.Dynamic(func() {
+		m.read()
+		if m.mode != ModeLive || m.ws.root == "" {
+			return
+		}
+		branch := m.ws.tree.Branch
+		ui.Row().Style(s.MinHeight(38), s.NoShrink(true), s.Padding(4, 12), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+			m.iconView("branch", 13, "textMuted")
+			ui.Text(branch).Tooltip(branch).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+			m.textButtonDyn(m.tDyn("Worktrees"), never, m.openWorktreePanel).Label(m.t("Manage worktrees"))
+		})
+	})
+}
+
+// openWorktreePanel opens the dialog on the open project.
+func (m *Model) openWorktreePanel() {
+	open := m.worktreePanelSignal()
+	p := &m.worktree.panel
+	if p.busy {
+		open.Set(true)
+		return
+	}
+	*p = worktreePanel{open: open, gen: p.gen, project: m.shell.Rail().ActiveProjectID()}
+	open.Set(true)
+	m.loadWorktrees()
+}
+
+// loadWorktrees reads the working copies of the project of the dialog.
+func (m *Model) loadWorktrees() {
+	p := &m.worktree.panel
+	p.gen++
+	gen, project, link := p.gen, p.project, m.registryLink()
+	if link == nil {
+		p.errText = m.t(errNoDaemon.Error())
+		m.refresh()
+		return
+	}
+	p.loading = true
+	m.refresh()
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		list, err := link.SessionWorktrees(ctx, project)
+		return func() {
+			if gen != p.gen {
+				return
+			}
+			p.loading = false
+			if err != nil {
+				p.errText = m.tf("Could not list the worktrees: %s", reason(err))
+			} else {
+				p.list = list
+			}
+			m.refresh()
+		}
+	})
+}
+
+// askWorktree turns the dialog to the question before a merge or a cleanup.
+func (m *Model) askWorktree(entry daemonlink.SessionWorktreeEntry, merging bool) {
+	p := &m.worktree.panel
+	p.asking, p.merging, p.errText, p.notice = &entry, merging, "", ""
+	m.refresh()
+}
+
+// answerWorktree does what the question of the dialog asked about.
+func (m *Model) answerWorktree() {
+	p := &m.worktree.panel
+	link := m.registryLink()
+	if p.asking == nil || p.busy {
+		return
+	}
+	if link == nil {
+		p.errText = m.t(errNoDaemon.Error())
+		m.refresh()
+		return
+	}
+	entry, merging, project, target := *p.asking, p.merging, p.project, p.list.Target
+	p.busy, p.errText = true, ""
+	m.refresh()
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), worktreeAskTimeout)
+		defer cancel()
+		var merged daemonlink.SessionWorktreeMerge
+		var gone daemonlink.SessionWorktreeDiscarded
+		var err error
+		if merging {
+			merged, err = link.MergeSessionWorktree(ctx, project, entry.SessionID, target)
+		} else {
+			gone, err = link.DiscardSessionWorktree(ctx, project, entry.SessionID)
+		}
+		return func() {
+			p.busy = false
+			if err != nil {
+				p.errText = m.tf("Could not merge the worktree: %s", reason(err))
+				if !merging {
+					p.errText = m.tf("Could not remove the worktree: %s", reason(err))
+				}
+				if !p.open.Peek() {
+					m.status.Set(p.errText)
+				}
+				m.refresh()
+				return
+			}
+			notice := m.tf("Merged %d commits from %s into %s.", merged.Commits, merged.Branch, merged.Target)
+			if !merging {
+				dropEdits(entry.Path)
+				notice = m.tf("Removed the worktree at %s.", entry.Path)
+				if gone.Worktree != nil && gone.Worktree.Notice != "" {
+					notice += " " + fullSentence(gone.Worktree.Notice)
+				}
+			}
+			p.asking, p.notice = nil, notice
+			if !p.open.Peek() {
+				m.status.Set(notice)
+			}
+			for _, ws := range m.workspaces {
+				m.refreshWorkspacePresence(ws)
+				m.invalidateWorkspaceFor(ws)
+			}
+			m.loadWorktrees()
+		}
+	})
+}
+
+// toggleWorktreeChanges lists the files a copy changed, or folds them away.
+func (m *Model) toggleWorktreeChanges(entry daemonlink.SessionWorktreeEntry) {
+	p := &m.worktree.panel
+	if p.shown == entry.SessionID {
+		p.shown = ""
+		m.refresh()
+		return
+	}
+	p.shown, p.changes, p.changesErr, p.reading = entry.SessionID, nil, "", true
+	target := p.list.Target
+	m.refresh()
+	m.async(func() func() {
+		changes, err := worktreeChanges(entry.Path, target)
+		return func() {
+			if p.shown != entry.SessionID {
+				return
+			}
+			p.reading, p.changes = false, changes
+			if err != nil {
+				p.changesErr = m.tf("Could not read the changes: %s", err.Error())
+			}
+			m.refresh()
+		}
+	})
+}
+
+// worktreeChanges lists the files of a copy that differ from target: what its
+// commits changed, and what no commit holds yet.
+func worktreeChanges(path, target string) ([]deck.FileEntry, error) {
+	ctx := context.Background()
+	changes, err := workspace.Changed(ctx, path)
+	if err != nil || target == "" {
+		return changes, err
+	}
+	committed, err := workspace.BranchChanges(ctx, path, target)
+	if err != nil {
+		return changes, err
+	}
+	for _, entry := range committed {
+		if !slices.ContainsFunc(changes, func(have deck.FileEntry) bool { return have.Path == entry.Path }) {
+			changes = append(changes, entry)
+		}
+	}
+	slices.SortFunc(changes, func(a, b deck.FileEntry) int { return strings.Compare(a.Path, b.Path) })
+	return changes, nil
+}
+
+// openWorktreeSession leaves the dialog for the conversation of a copy.
+func (m *Model) openWorktreeSession(id string) {
+	m.worktreePanelSignal().Set(false)
+	m.act(func() error {
+		_, err := m.shell.SelectChannel(id)
+		return err
+	})
+}
+
+// worktreePanelView draws the dialog.
+func (m *Model) worktreePanelView() {
+	ui.Dialog(m.worktreePanelSignal(), func(panel ui.Element) {
+		panel.Label("Worktrees").Style(
+			s.Width(560), s.MaxWidth(s.Percent(92)), s.MaxHeight(s.Percent(86)), s.Padding(16), s.Gap(10), s.Radius(cornerPanel),
+			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		)
+		ui.Dynamic(func() {
+			m.read()
+			if m.worktree.panel.asking != nil {
+				m.worktreeQuestion(&m.worktree.panel)
+				return
+			}
+			m.worktreeList(&m.worktree.panel)
+		})
+	})
+}
+
+func (m *Model) worktreeLine(text, color string) {
+	ui.Text(text).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok(color)))
+}
+
+func (m *Model) worktreeTitle(text string) {
+	ui.Text(text).Style(m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
+}
+
+// worktreeList draws every working copy with what can be done about it.
+func (m *Model) worktreeList(p *worktreePanel) {
+	m.worktreeTitle(m.t("Worktrees"))
+	switch {
+	case p.list.Target != "":
+		m.worktreeLine(m.tf("Worktrees merge into %s, the branch the project folder is on.", p.list.Target), "textSecondary")
+	case p.list.TargetReason != "":
+		m.worktreeLine(fullSentence(p.list.TargetReason), "signalRed")
+	}
+	if p.notice != "" {
+		m.worktreeLine(p.notice, "accentHoney")
+	}
+	if p.errText != "" {
+		m.worktreeLine(p.errText, "signalRed")
+	}
+	switch {
+	case p.loading && len(p.list.Worktrees) == 0:
+		m.worktreeLine(m.t("Reading the worktrees..."), "textMuted")
+	case p.errText == "" && len(p.list.Worktrees) == 0:
+		m.worktreeLine(m.t("This project has no worktrees. A new session with its own working copy makes one."), "textMuted")
+	}
+	ui.ScrollView().Label("Worktree list").Style(s.Shrink(1), s.MinHeight(0), s.MaxHeight(420)).Children(func() {
+		ui.Column().Style(s.Gap(10)).Children(func() {
+			for _, entry := range p.list.Worktrees {
+				m.worktreeEntry(p, entry)
+			}
+		})
+	})
+	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.NoShrink(true), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+		m.textButtonDyn(m.tDyn("Refresh"), never, func() {
+			p.errText, p.notice = "", ""
+			m.loadWorktrees()
+		}).Label(m.t("Refresh worktrees")).Disabled(p.loading)
+		m.primaryButton("Done", func() { p.open.Set(false) })
+	})
+}
+
+// worktreeEntryTitle names a copy by its conversation.
+func (m *Model) worktreeEntryTitle(entry daemonlink.SessionWorktreeEntry) string {
+	switch {
+	case entry.Orphaned:
+		return m.t("Worktree of a deleted session")
+	case entry.SessionTitle != "":
+		return entry.SessionTitle
+	}
+	return entry.SessionID
+}
+
+// worktreeMergeBlock is why a copy cannot be merged now, empty when it can.
+func (m *Model) worktreeMergeBlock(p *worktreePanel, entry daemonlink.SessionWorktreeEntry) string {
+	switch {
+	case entry.Problem:
+		return fullSentence(entry.Reason)
+	case p.list.Target == "":
+		return m.t("The project folder is not on a branch to merge into.")
+	case entry.Branch == "":
+		return m.t("This worktree is not on a branch.")
+	case entry.Busy:
+		return m.t("An agent is working in this worktree.")
+	case entry.Dirty || entry.Untracked:
+		return m.t("Commit the changes in this worktree before merging it.")
+	}
+	return ""
+}
+
+func (m *Model) worktreeEntry(p *worktreePanel, entry daemonlink.SessionWorktreeEntry) {
+	title := m.worktreeEntryTitle(entry)
+	ui.Column().Label("Worktree "+title).Style(s.Gap(5), s.Padding(10), s.Radius(cornerControl), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		ui.Text(title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+		branch := entry.Branch
+		if branch == "" {
+			branch = m.t("No branch")
+		}
+		ui.Text(branch).Tooltip(entry.Path).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		if !entry.Problem {
+			standing := m.tf("%d commits to merge, %d behind", entry.Ahead, entry.Behind)
+			if entry.Ahead == 0 {
+				standing = m.t("No commits left to merge")
+			}
+			m.worktreeLine(standing, "textMuted")
+		}
+		block := m.worktreeMergeBlock(p, entry)
+		if block != "" {
+			m.worktreeLine(block, "textSecondary")
+		}
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			m.textButtonDyn(m.tDyn("View changes"), func() bool { return p.shown == entry.SessionID }, func() {
+				m.toggleWorktreeChanges(entry)
+			}).Label(m.tf("View changes of %s", title)).Disabled(entry.Problem)
+			if !entry.Orphaned {
+				m.textButtonDyn(m.tDyn("Open session"), never, func() { m.openWorktreeSession(entry.SessionID) }).Label(m.tf("Open session %s", title))
+			}
+			m.textButtonDyn(m.tDyn("Merge"), never, func() { m.askWorktree(entry, true) }).
+				Label(m.tf("Merge %s", title)).Disabled(block != "" || entry.Ahead == 0)
+			m.textButtonDyn(m.tDyn("Clean up"), never, func() { m.askWorktree(entry, false) }).
+				Label(m.tf("Clean up %s", title)).Disabled(entry.Problem)
+		})
+		if p.shown != entry.SessionID {
+			return
+		}
+		switch {
+		case p.reading:
+			m.worktreeLine(m.t("Reading the changes..."), "textMuted")
+		case p.changesErr != "":
+			m.worktreeLine(p.changesErr, "signalRed")
+		case len(p.changes) == 0:
+			m.worktreeLine(m.t("No changed files."), "textMuted")
+		}
+		const listed = 40
+		for i, change := range p.changes {
+			if i == listed {
+				m.worktreeLine(m.tf("and %d more files", len(p.changes)-listed), "textMuted")
+				break
+			}
+			ui.Text(change.Status.Badge()+"  "+change.Path).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		}
+	})
+}
+
+// worktreeQuestion asks before a merge or a cleanup, with what it will do.
+func (m *Model) worktreeQuestion(p *worktreePanel) {
+	entry := *p.asking
+	title := m.worktreeEntryTitle(entry)
+	unsaved := unsavedEdits(entry.Path)
+	if p.merging {
+		m.worktreeTitle(m.tf("Merge %s into %s?", entry.Branch, p.list.Target))
+		m.worktreeLine(m.tf("%d commits are merged in the project folder. If the project folder has uncommitted changes or the branches conflict, nothing is changed.", entry.Ahead), "textSecondary")
+		m.worktreeLine(m.t("The worktree stays until you clean it up."), "textSecondary")
+		if len(unsaved) > 0 {
+			m.worktreeLine(m.tf("Text in the editor is not saved and will not be merged: %s", strings.Join(unsaved, ", ")), "signalRed")
+		}
+	} else {
+		m.worktreeTitle(m.tf("Remove the worktree of %s?", quoteTitle(title)))
+		m.worktreeLine(m.tf("The folder %s and its branch %s are deleted for good.", entry.Path, entry.Branch), "signalRed")
+		var holds []string
+		for _, hold := range []struct {
+			there bool
+			text  string
+		}{
+			{entry.Dirty, "Uncommitted changes in tracked files"},
+			{entry.Untracked, "Untracked files"},
+			{entry.Ignored, "Ignored files, such as .env"},
+			{entry.Ahead > 0, "Commits that are not merged yet"},
+			{len(unsaved) > 0, "Text in the editor that is not saved"},
+		} {
+			if hold.there {
+				holds = append(holds, m.t(hold.text))
+			}
+		}
+		if len(holds) > 0 {
+			m.worktreeLine(m.t("The working copy still holds:"), "textSecondary")
+			for _, hold := range holds {
+				m.worktreeLine(hold, "signalRed")
+			}
+		}
+		if entry.Busy {
+			m.worktreeLine(m.t("An agent is working in this worktree and will be stopped."), "signalRed")
+		}
+		if len(entry.SharedBy) > 0 {
+			m.worktreeLine(m.tf("%d other sessions work in this worktree too.", len(entry.SharedBy)), "signalRed")
+		}
+		if !entry.Orphaned {
+			m.worktreeLine(m.t("The conversation stays readable, but its agent can no longer work in it."), "textSecondary")
+		}
+	}
+	if p.errText != "" {
+		m.worktreeLine(p.errText, "signalRed")
+	}
+	if p.busy {
+		m.worktreeLine(m.t("Working..."), "textMuted")
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.NoShrink(true), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+		m.textButtonDyn(m.tDyn("Cancel"), never, func() {
+			p.asking, p.errText = nil, ""
+			m.refresh()
+		}).Disabled(p.busy)
+		action := "Remove worktree"
+		if p.merging {
+			action = "Merge worktree"
+		}
+		m.primaryButton(action, m.answerWorktree).Disabled(p.busy)
 	})
 }

@@ -390,7 +390,7 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 // Every terminal the daemon starts passes through here, which is where the exit
 // callback of the PTY manager is installed as well.
 func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
-	d.watchTerminalExits()
+	d.setTerminalExitHook()
 	if ptyID == "" || sessionID == "" {
 		return
 	}
@@ -402,7 +402,17 @@ func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
 	d.ptySessions[ptyID] = sessionID
 }
 
-// watchTerminalExits installs the exit callback of the PTY manager, so a shell
+// watchTerminalExits is what the boot of the daemon asks of this file, once and
+// before a listener serves a call: the exit callback of the terminals, and the
+// methods that list, merge and clean up the working copies.
+func (d *Daemon) watchTerminalExits() {
+	d.setTerminalExitHook()
+	if err := d.registerSessionWorktreeMethods(); err != nil {
+		d.logger.Error("the working copy methods were not installed", "error", err)
+	}
+}
+
+// setTerminalExitHook installs the exit callback of the PTY manager, so a shell
 // that ends on its own - the operator typed exit, the command finished, the
 // process died - leaves both registries of the daemon instead of staying in
 // them until something else closes a terminal that is already gone. That is the
@@ -411,7 +421,7 @@ func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
 //
 // The manager guards the callback with its own lock, so installing it again on
 // the next pty.start sets the same callback and races with nothing.
-func (d *Daemon) watchTerminalExits() {
+func (d *Daemon) setTerminalExitHook() {
 	if d.pty == nil {
 		return
 	}
