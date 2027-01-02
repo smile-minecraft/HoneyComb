@@ -186,7 +186,7 @@ func (m *Model) stageHeaderView() {
 func (m *Model) stageBranchDiffPill() {
 	ui.Dynamic(func() {
 		shell := m.read()
-		if shell.Stage().View() != stage.ViewConversation || shell.DeckBanned() {
+		if shell.Stage().View() != stage.ViewConversation || shell.DeckBanned() || m.newConversationOpen() {
 			return
 		}
 		branch := m.currentUsageBranch()
@@ -248,7 +248,7 @@ func (m *Model) stageBranchDiffPill() {
 func (m *Model) stageTerminalButton() {
 	ui.Show(func() bool {
 		shell := m.read()
-		return shell.Stage().View() == stage.ViewConversation && !shell.DeckBanned()
+		return shell.Stage().View() == stage.ViewConversation && !shell.DeckBanned() && !m.newConversationOpen()
 	}, func() {
 		button := m.iconButton("terminal", "Toggle terminal", func() bool {
 			shell := m.read()
