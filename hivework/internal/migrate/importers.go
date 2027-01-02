@@ -593,7 +593,9 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 	if lease != "" {
 		parsed, ok := parseSourceTime(lease)
 		if !ok {
-			return fmt.Errorf("migrate: invalid lease timestamp for work %q", workID)
+			s.builder.warn("%s: work %q skipped because lease_expires_at %q is not a valid timestamp", s.workTable, workID, lease)
+			report.Failed++
+			return nil
 		}
 		lease = s.stamp(parsed)
 	}

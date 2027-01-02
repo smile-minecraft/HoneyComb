@@ -701,3 +701,15 @@ func TestMigrateNormalizesLegacyLease(t *testing.T) {
 		t.Fatal("parseSourceTime accepted a malformed date prefix as a unix timestamp")
 	}
 }
+
+func TestMigrateSkipsWorkRowWithInvalidLease(t *testing.T) {
+	source := legacyDB(t, append(legacyFixture(), `UPDATE work_items SET lease_expires_at = 'not-a-timestamp' WHERE work_id='work-legacy-2'`)...)
+	target := filepath.Join(t.TempDir(), "hivework.db")
+	report, err := Migrate(context.Background(), Options{SourcePath: source, TargetPath: target, DomainSlug: "work"})
+	if err != nil {
+		t.Fatalf("Migrate() error = %v, want per-row skip instead of aborting transaction", err)
+	}
+	if report.Failed == 0 || report.Migrated == 0 {
+		t.Fatalf("report = %+v, want failed >= 1 and other rows migrated", report)
+	}
+}
