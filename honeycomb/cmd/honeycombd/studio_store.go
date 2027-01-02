@@ -476,13 +476,14 @@ func (s *sessionStore) clearConversation(id string) (client.Session, error) {
 	record.Session.MessageCount = 0
 	record.Session.Running = false
 	record.Session.UpdatedAt = s.now().UTC()
-	if err := s.persistLocked(id); err != nil {
-		s.state.Sessions[index] = previous
-		return client.Session{}, err
-	}
 	if err := s.storage.ReplaceWorkGroups(context.Background(), id, nil); err != nil {
 		s.state.Sessions[index] = previous
 		return client.Session{}, fmt.Errorf("honeycombd: clear work groups of %s: %w", id, err)
+	}
+	if err := s.persistLocked(id); err != nil {
+		s.state.Sessions[index] = previous
+		_ = s.storage.ReplaceWorkGroups(context.Background(), id, previous.WorkGroups)
+		return client.Session{}, err
 	}
 	return record.shown(), nil
 }
