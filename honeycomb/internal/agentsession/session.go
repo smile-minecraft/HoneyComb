@@ -968,19 +968,8 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	if err == nil {
 		err = stored
 	}
-	if runErr := s.m.cfg.Store.SetRunning(s.id, false); err == nil {
-		err = runErr
-	}
 
-	status, problem := StatusIdle, ""
-	if err != nil && !errors.Is(err, ErrStopped) && !errors.Is(err, ErrClosed) {
-		status, problem = StatusFailed, sentence(err)
-		if signedOut(err) {
-			problem = signInError(s.agentName()).Error()
-		} else if reason := failedRun(err); reason != "" {
-			problem = reason
-		}
-	}
+	endedAt := s.m.cfg.Now().UTC()
 	moment := MomentFailed
 	switch {
 	case stopped, rejected && errors.Is(err, ErrStopped), errors.Is(err, ErrClosed):
@@ -996,12 +985,38 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	case MomentStopped:
 		groupStatus = protocol.TurnStatusCancelled
 	}
-	endedAt := s.m.cfg.Now().UTC()
+
+	s.mu.Lock()
+	current.finalize(groupStatus, endedAt)
+	persistedGroup := current.view(s.id)
+	s.mu.Unlock()
+
+	if persistedGroup != nil {
+		if wgs, ok := s.m.cfg.Store.(WorkGroupStore); ok {
+			if wgErr := wgs.RecordWorkGroup(s.id, *persistedGroup); err == nil {
+				err = wgErr
+			}
+		}
+	}
+	if runErr := s.m.cfg.Store.SetRunning(s.id, false); err == nil {
+		err = runErr
+	}
+
+	status, problem := StatusIdle, ""
+	if err != nil && !errors.Is(err, ErrStopped) && !errors.Is(err, ErrClosed) {
+		status, problem = StatusFailed, sentence(err)
+		if signedOut(err) {
+			problem = signInError(s.agentName()).Error()
+		} else if reason := failedRun(err); reason != "" {
+			problem = reason
+		}
+		if moment == MomentDone {
+			moment = MomentFailed
+		}
+	}
 
 	s.mu.Lock()
 	s.outcome = moment
-	current.finalize(groupStatus, endedAt)
-	persistedGroup := current.view(s.id)
 	if stored == nil {
 		// The transcript holds the reply now.
 		current.draft.Reset()
@@ -1017,11 +1032,6 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	s.status, s.err, s.active = status, problem, false
 	s.lastActiveAt = endedAt
 	s.mu.Unlock()
-	if persistedGroup != nil {
-		if wgs, ok := s.m.cfg.Store.(WorkGroupStore); ok {
-			_ = wgs.RecordWorkGroup(s.id, *persistedGroup)
-		}
-	}
 	msg.Settle(err)
 	s.publish(TopicUpdated)
 	s.announce(moment)
