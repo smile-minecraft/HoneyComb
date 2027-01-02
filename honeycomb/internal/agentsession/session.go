@@ -499,6 +499,12 @@ func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.Se
 		return err
 	}
 	s.mu.Lock()
+	if current.stopped {
+		// The stop found the turn before its prompt went out, so the agent was
+		// given nothing that would have to be taken back.
+		s.mu.Unlock()
+		return ErrStopped
+	}
 	current.client, current.acpSession = s.link.client, s.link.sessionID
 	s.mu.Unlock()
 	s.setStatus(StatusRunning, "")
@@ -1052,8 +1058,14 @@ func (s *session) stop(onlyDispatched bool) error {
 // askToStop tells a running turn to end: the agent is asked first, and a
 // process that does not listen is closed once its grace is over. A turn that
 // is still starting has no agent to tell yet, so its context ends here.
+//
+// An agent hears of a turn only with the prompt of that turn, so asking it to
+// cancel one it was not given is a request it drops: the turn would run until
+// the grace of a polite stop is over. The context of a turn whose prompt is not
+// on the wire ends here instead, and the prompt that follows carries the cancel
+// with it.
 func (s *session) askToStop(current *turn, client *acp.Client, acpSession string) {
-	if client == nil {
+	if client == nil || client.CurrentTurnID(acpSession) == "" {
 		// Still starting: there is no turn to end politely.
 		current.cancel()
 		return
