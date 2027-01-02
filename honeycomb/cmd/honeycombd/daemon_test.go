@@ -19,15 +19,25 @@ import (
 )
 
 func TestLongDataDirectoryNeedsShortSocket(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+	dir := filepath.Join(shortSocketDir(t), strings.Repeat("x", 110))
 	cfg := Config{DataDir: dir}
-	if _, err := cfg.normalized(); !errors.Is(err, client.ErrInvalidConfig) ||
+	daemon, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v, want to allow construction before binding", err)
+	}
+	t.Cleanup(func() { _ = daemon.Close(testContext(t)) })
+	if err := daemon.Start(startContext(t)); !errors.Is(err, client.ErrInvalidConfig) ||
 		!strings.Contains(err.Error(), "HONEYCOMB_SOCKET") {
-		t.Fatalf("default socket error = %v, want the socket override", err)
+		t.Fatalf("Start() with default socket error = %v, want the socket override", err)
 	}
 	cfg.SocketPath = filepath.Join(shortSocketDir(t), testSocketName)
-	if normalized, err := cfg.normalized(); err != nil || normalized.SocketPath != cfg.SocketPath {
-		t.Fatalf("explicit socket = %q, %v; want %q", normalized.SocketPath, err, cfg.SocketPath)
+	short, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() with explicit socket error = %v", err)
+	}
+	t.Cleanup(func() { _ = short.Close(testContext(t)) })
+	if err := short.Start(startContext(t)); err != nil {
+		t.Fatalf("Start() with explicit socket error = %v", err)
 	}
 }
 

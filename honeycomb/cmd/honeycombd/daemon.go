@@ -126,9 +126,6 @@ func (c Config) normalized() (Config, error) {
 		}
 		c.SocketPath = socketPath
 	}
-	if err := client.CheckSocketPathLength(c.SocketPath); err != nil {
-		return Config{}, err
-	}
 	if strings.TrimSpace(c.DBPath) == "" {
 		c.DBPath = filepath.Join(dataDir, databaseFileName)
 	} else {
@@ -753,6 +750,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 			return errors.Join(err, closeErr)
 		}
 		return err
+	}
+
+	if err := client.CheckSocketPathLength(d.cfg.SocketPath); err != nil {
+		return fail(err)
 	}
 
 	// The two-pool concurrency quota of the stored settings is the one this
