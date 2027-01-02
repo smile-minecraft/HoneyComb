@@ -298,6 +298,7 @@ func (d *Daemon) handleWorkList(ctx context.Context, params json.RawMessage) (an
 		return nil, &gateway.RPCError{Code: codeInternalError, Message: "the runtime opened no engine"}
 	}
 	items, err := hiveEngine.ListWork(ctx, engine.ListWorkInput{
+		Offset:    filter.Offset,
 		ProjectID: filter.ProjectID,
 		ParentID:  filter.ParentID,
 		Owner:     filter.Owner,

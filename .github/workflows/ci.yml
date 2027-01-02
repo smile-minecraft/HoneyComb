@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, labeled]
   schedule:
     # Weekly known-vulnerability sweep: the vulnerability database changes
     # without the repository changing, so one scheduled run re-scans every
@@ -27,6 +28,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -36,10 +39,24 @@ jobs:
       - name: Run repository guard rails
         run: bash scripts/check.sh
 
-  test:
-    name: Test (race, all modules)
+  test-shard:
+    name: Test shard (${{ matrix.name }})
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: protocol+hivework
+            packages: ./pkg/protocol/... ./hivework/...
+          - name: workbee
+            packages: ./workbee/...
+          - name: honeycomb-core
+            packages: ./honeycomb/internal/... ./honeycomb/pkg/...
+          - name: honeycomb-cmd
+            packages: ./honeycomb/cmd/...
+          - name: apps
+            packages: ./apps/desktop/... ./apps/mobile/...
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -52,18 +69,24 @@ jobs:
       - name: Run race-enabled tests
         env:
           CGO_ENABLED: "1"
+        run: go test -race -timeout 30m ${{ matrix.packages }}
+
+  test:
+    name: Test (race, all modules)
+    needs: [test-shard]
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all race test shards succeeded
         run: |
-          go test -race -timeout 30m \
-            ./pkg/protocol/... \
-            ./hivework/... \
-            ./workbee/... \
-            ./honeycomb/... \
-            ./apps/desktop/... \
-            ./apps/mobile/...
+          if [ "${{ needs.test-shard.result }}" != "success" ]; then
+            echo "race test shards did not all succeed (result: ${{ needs.test-shard.result }})" >&2
+            exit 1
+          fi
 
   test-windows:
     name: Test (windows-latest, CGO_ENABLED=0)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -90,7 +113,7 @@ jobs:
             ./apps/mobile/...
 
   script-tests:
-    name: Script tests (companion packaging, release configuration, pure-Go suite)
+    name: Script tests (companion packaging, release configuration, dev verify)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
@@ -112,9 +135,26 @@ jobs:
       - name: Test the release configuration and documentation contracts
         shell: bash
         run: bash scripts/release-config_test.sh
-      - name: Run the pure-Go unit test suite
+      - name: Test the incremental development verification scripts
         shell: bash
-        run: bash scripts/test.sh
+        run: bash scripts/dev-verify_test.sh
+
+  golden-path:
+    name: Golden path E2E (zero-mock CLI + daemon)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: '**/go.sum'
+      - name: Run zero-mock golden-path E2E verification
+        shell: bash
+        run: bash scripts/e2e-golden.sh
 
   standalone-isolation:
     name: Standalone isolation (GOWORK=off)
@@ -171,7 +211,7 @@ jobs:
 
   wasm:
     name: WebAssembly build (js/wasm, CGO_ENABLED=0)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -214,7 +254,7 @@ jobs:
 
   release-snapshot:
     name: GoReleaser snapshot (darwin/linux/windows, CGO_ENABLED=0)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -238,7 +278,7 @@ jobs:
 
   studio-package-smoke:
     name: Studio package smoke (macOS, ad-hoc, no secrets)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -275,7 +315,7 @@ jobs:
 
   host-smoke:
     name: Host smoke (${{ matrix.os }}, release CLIs)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

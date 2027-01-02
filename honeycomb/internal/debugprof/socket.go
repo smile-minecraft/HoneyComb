@@ -69,6 +69,25 @@ func ValidateSocketPath(path string) error {
 	if strings.ContainsRune(trimmed, 0) {
 		return fmt.Errorf("debugprof: %q holds a NUL byte", path)
 	}
+	if err := checkSocketPathLength(trimmed, runtime.GOOS); err != nil {
+		return err
+	}
+	return nil
+}
+
+func checkSocketPathLength(path, goos string) error {
+	var maxBytes int
+	switch goos {
+	case "darwin":
+		maxBytes = 103
+	case "linux", "windows":
+		maxBytes = 107
+	default:
+		return nil
+	}
+	if len(path) > maxBytes {
+		return fmt.Errorf("debugprof: socket path %q is too long (%d bytes; maximum %d on %s)", path, len(path), maxBytes, goos)
+	}
 	return nil
 }
 

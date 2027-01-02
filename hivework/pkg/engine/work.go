@@ -65,6 +65,7 @@ func (e *engine) ListWork(ctx context.Context, in ListWorkInput) ([]Work, error)
 		statuses = append(statuses, status)
 	}
 	items, err := e.work.ListWork(ctx, work.ListInput{
+		Offset:    in.Offset,
 		ProjectID: in.ProjectID,
 		ParentID:  in.ParentID,
 		Owner:     in.Owner,
