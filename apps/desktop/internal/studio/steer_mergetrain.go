@@ -109,6 +109,15 @@ func (m *Model) steerComposer() {
 		m.refresh()
 		return
 	}
+	if !m.steerSupportsInFlight() {
+		// Providers without native in-flight steering queue the message via
+		// session.send so the running turn finishes without being interrupted.
+		m.composerNotice.Set(m.t("The steer message was queued for the next turn."))
+		m.setComposerDraft("")
+		m.sendMessage(text)
+		m.refresh()
+		return
+	}
 	sessionID := m.run.session
 	req := protocol.SteerRequest{
 		SessionID: sessionID,
@@ -116,9 +125,8 @@ func (m *Model) steerComposer() {
 		Text:      text,
 		Mode:      protocol.SteerDeliveryInFlight,
 	}
-	if !m.steerSupportsInFlight() || req.RunID == "" {
-		// Providers without native in-flight steering (or a turn without a run
-		// id yet) queue the message for after the current turn.
+	if req.RunID == "" {
+		// The turn has not named its run yet, so the text waits for it.
 		req.Mode = protocol.SteerDeliveryQueued
 	}
 	if err := req.Validate(); err != nil {

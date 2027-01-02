@@ -292,7 +292,7 @@ func TestSteerShowsQueueForNonNativeSteerProvider(t *testing.T) {
 		agent:         "codex",
 		supportsSteer: &noSteer,
 	}
-	model, tt, sessionID := openSteerWindow(t, stub)
+	model, tt, _ := openSteerWindow(t, stub)
 
 	if err := tt.Focus("Message composer"); err != nil {
 		t.Fatal(err)
@@ -306,12 +306,13 @@ func TestSteerShowsQueueForNonNativeSteerProvider(t *testing.T) {
 	}
 	click(t, tt, "Queue for next turn")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return len(stub.recordedSteers()) == 1
-	}, "the queued request to reach the daemon")
-	got := stub.recordedSteers()[0]
-	if got.SessionID != sessionID || got.RunID != "run-1" || got.Text != "check edge cases after this turn" ||
-		got.Mode != protocol.SteerDeliveryQueued {
-		t.Errorf("steer request = %+v, want queued delivery for codex", got)
+		return len(stub.recordedSends()) == 1
+	}, "the queued message to be sent via session.send without interrupting")
+	if len(stub.recordedSteers()) != 0 {
+		t.Fatalf("session.steer calls = %v, want none for non-native steer provider", stub.recordedSteers())
+	}
+	if got := stub.recordedSends()[0]; got != "check edge cases after this turn" {
+		t.Errorf("queued send text = %q, want %q", got, "check edge cases after this turn")
 	}
 	waitUntil(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("The steer message was queued for the next turn.")
